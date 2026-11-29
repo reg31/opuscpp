@@ -138,11 +138,19 @@ inline void resampler_up2_hq(std::int32_t* state, std::int16_t* out, const std::
     v = filter.template operator()<false>(v, s1, c1);
     v = filter.template operator()<true>(v, s2, c2);
 #if defined(OPUSCPP_SIMD_NEON)
-    const auto round = [](std::int32_t sample) noexcept {
-      return static_cast<std::int16_t>(std::clamp(((sample >> 9) + 1) >> 1, -32768, 32767));
-    };
-    out[2 * i] = round(low(v));
-    out[2 * i + 1] = round(high(v));
+    if constexpr (std::endian::native == std::endian::little) {
+      const auto rounded = vrshr_n_s32(v, 10);
+      const auto bounded = vmin_s32(vmax_s32(rounded, vdup_n_s32(-32768)), vdup_n_s32(32767));
+      const auto narrowed = vmovn_s32(vcombine_s32(bounded, bounded));
+      const auto packed = vget_lane_u32(vreinterpret_u32_s16(narrowed), 0);
+      std::memcpy(out + 2 * i, &packed, sizeof(packed));
+    } else {
+      const auto round = [](std::int32_t sample) noexcept {
+        return static_cast<std::int16_t>(std::clamp(((sample >> 9) + 1) >> 1, -32768, 32767));
+      };
+      out[2 * i] = round(low(v));
+      out[2 * i + 1] = round(high(v));
+    }
 #else
     const auto rounded = _mm_srai_epi32(_mm_add_epi32(_mm_srai_epi32(v, 9), _mm_set1_epi32(1)), 1);
     const auto packed_lanes = _mm_shuffle_epi32(rounded, _MM_SHUFFLE(2, 0, 2, 0));
