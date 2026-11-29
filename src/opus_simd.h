@@ -200,7 +200,11 @@ struct FirThreePhases {
 #endif
 
 struct DecoderLpcTaps {
+#if defined(OPUSCPP_SIMD_NEON)
+  std::array<std::int32_t, 12> older{};
+#else
   std::array<std::int16_t, 16> older{};
+#endif
   std::array<std::int16_t, 4> newest{};
 };
 
@@ -212,7 +216,7 @@ inline DecoderLpcTaps prepare_decoder_lpc(const std::int16_t* coefficients) noex
     taps.older[slots[i]] = coefficients[15 - i];
 #else
   for (int i = 0; i < 12; ++i)
-    taps.older[i] = coefficients[15 - i];
+    taps.older[i] = static_cast<std::int32_t>(coefficients[15 - i]) * 32768;
 #endif
   for (int i = 0; i < 4; ++i)
     taps.newest[i] = coefficients[i];
@@ -221,13 +225,12 @@ inline DecoderLpcTaps prepare_decoder_lpc(const std::int16_t* coefficients) noex
 
 [[nodiscard]] inline std::int32_t decoder_lpc16(const std::int32_t* end, const DecoderLpcTaps& taps) noexcept {
 #if defined(OPUSCPP_SIMD_NEON)
-  const auto terms = [](int32x4_t a, int32x4_t b, const std::int16_t* p) {
-    const auto h = vcombine_s16(vshrn_n_s32(a, 16), vshrn_n_s32(b, 16));
-    const auto l = vreinterpretq_u16_s16(vcombine_s16(vmovn_s32(a), vmovn_s32(b)));
-    return lpc_terms(h, l, vld1q_s16(p));
-  };
-  const auto older = sum_words(vaddq_s32(terms(vld1q_s32(end - 16), vld1q_s32(end - 12), taps.older.data()),
-                                         terms(vld1q_s32(end - 8), vdupq_n_s32(0), taps.older.data() + 8)));
+  const auto* coefficients = taps.older.data();
+  // SQDMULH with coefficients scaled by 2^15 gives the signed product shifted by 16.
+  const auto a = vqdmulhq_s32(vld1q_s32(end - 16), vld1q_s32(coefficients));
+  const auto b = vqdmulhq_s32(vld1q_s32(end - 12), vld1q_s32(coefficients + 4));
+  const auto c = vqdmulhq_s32(vld1q_s32(end - 8), vld1q_s32(coefficients + 8));
+  const auto older = sum_words(vaddq_s32(vaddq_s32(a, b), c));
 #else
   const auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(end - 16));
   const auto b = _mm256_zextsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(end - 8)));
