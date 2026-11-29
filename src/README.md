@@ -32,6 +32,12 @@ paired forward pitch FFT and 0.96% / 1.04% / 1.14% less for the 5–7-lag correl
 at 16, 24 and 48 kbps, respectively. Both variants matched the ARM baseline on packet
 bytes and decoded PCM.
 
+A9 Pro decoder tests also measured 3.3–5.8% less CPU time on Hybrid and wideband SILK
+after vectorizing the twelve older LPC taps. The four newest taps remain scalar. Packed
+2× upsampler output saved 7.2–16.5% across seven workloads using the resampler. Together
+the changes saved 10.6–18.7% on those workloads. Both changes matched PCM16 and float
+PCM on the eight decoder workloads and all 24 RFC 8251 streams.
+
 The CELT decode body's 128-byte alignment controls code placement in GCC and
 Clang AVX2 builds. The subframe call boundary preserves
 floating-point status in the tested AArch64 Clang build. The cause of the
