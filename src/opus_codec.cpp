@@ -1658,12 +1658,13 @@ static void convert_decoder_pcm16(const float* input, opus_int16* output, std::s
   }
 }
 
-template <std::size_t Capacity, bool CouldUseGrid>
-static int decode_pcm16_fallback(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_int16* pcm, int frame_size, int decode_fec) {
+template <std::size_t Capacity>
+static int decode_pcm16_fallback(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_int16* pcm, int frame_size, int decode_fec,
+                                 bool could_use_grid) {
   std::array<opus_res, Capacity> output;
   const int ret = decode_native(st, data, len, output.data(), frame_size, decode_fec);
   if (ret > 0) {
-    convert_decoder_pcm16(output.data(), pcm, static_cast<std::size_t>(ret * st->channels), CouldUseGrid && !st->prev_redundancy);
+    convert_decoder_pcm16(output.data(), pcm, static_cast<std::size_t>(ret * st->channels), could_use_grid && !st->prev_redundancy);
   }
   return ret;
 }
@@ -1694,15 +1695,12 @@ static int decode_to_output(OpusDecoder* st, const unsigned char* data, opus_int
                              st->prev_mode == opus_mode_silk_only && !st->prev_redundancy;
     const int pcm16_capacity_scale = st->channels == 1 ? celt_max_channels : 1;
     if (output_bound <= OPUS_FRAME_SIZE_5MS * pcm16_capacity_scale) {
-      return steady_silk ? decode_pcm16_fallback<OPUS_FRAME_SIZE_5MS * celt_max_channels, true>(st, data, len, pcm, frame_size, decode_fec)
-                         : decode_pcm16_fallback<OPUS_FRAME_SIZE_5MS * celt_max_channels, false>(st, data, len, pcm, frame_size, decode_fec);
+      return decode_pcm16_fallback<OPUS_FRAME_SIZE_5MS * celt_max_channels>(st, data, len, pcm, frame_size, decode_fec, steady_silk);
     }
     if (output_bound <= celt_max_frame_samples * pcm16_capacity_scale) {
-      return steady_silk ? decode_pcm16_fallback<celt_max_frame_samples * celt_max_channels, true>(st, data, len, pcm, frame_size, decode_fec)
-                         : decode_pcm16_fallback<celt_max_frame_samples * celt_max_channels, false>(st, data, len, pcm, frame_size, decode_fec);
+      return decode_pcm16_fallback<celt_max_frame_samples * celt_max_channels>(st, data, len, pcm, frame_size, decode_fec, steady_silk);
     }
-    return steady_silk ? decode_pcm16_fallback<opus_max_pcm_samples, true>(st, data, len, pcm, frame_size, decode_fec)
-                       : decode_pcm16_fallback<opus_max_pcm_samples, false>(st, data, len, pcm, frame_size, decode_fec);
+    return decode_pcm16_fallback<opus_max_pcm_samples>(st, data, len, pcm, frame_size, decode_fec, steady_silk);
   }
 }
 
@@ -2322,30 +2320,23 @@ static void silk_gains_dequant(opus_int32 gain_Q16[4], const opus_int8 ind[4], o
   }
 }
 
-template <typename SampleAt>
-[[nodiscard]] static auto silk_shifted_sum_sqr(const std::size_t count, const int shft, const opus_int32 initial, SampleAt sample_at) noexcept
+[[nodiscard]] static auto silk_shifted_sum_sqr(std::span<const opus_int16> samples, const int shft, const opus_int32 initial = 0) noexcept
     -> opus_int32 {
   auto energy = initial;
+  const auto count = samples.size();
   const auto even_count = count & ~std::size_t{1};
   for (std::size_t index = 0; index < even_count; index += 2) {
-    const auto first = static_cast<opus_int32>(sample_at(index));
+    const auto first = static_cast<opus_int32>(samples[index]);
     auto pair_energy = first * first;
-    const auto second = static_cast<opus_int32>(sample_at(index + 1));
+    const auto second = static_cast<opus_int32>(samples[index + 1]);
     pair_energy = wrap_add(pair_energy, second * second);
     energy = wrap_add(energy, static_cast<opus_int32>(static_cast<opus_uint32>(pair_energy) >> shft));
   }
   if (even_count != count) {
-    const auto tail = static_cast<opus_int32>(sample_at(even_count));
+    const auto tail = static_cast<opus_int32>(samples[even_count]);
     energy = wrap_add(energy, (tail * tail) >> shft);
   }
   return energy;
-}
-
-[[nodiscard]] static auto silk_shifted_sum_sqr(std::span<const opus_int16> samples, const int shft, const opus_int32 initial = 0) noexcept
-    -> opus_int32 {
-  return silk_shifted_sum_sqr(samples.size(), shft, initial, [samples](std::size_t index) {
-    return samples[index];
-  });
 }
 
 static void silk_sum_sqr_shift(opus_int32* energy, int* shift, const opus_int16* x, int len, const int initial_shift, opus_int32 nrg) {
@@ -5054,7 +5045,7 @@ extern constinit const std::array<opus_val16, celt_default_nb_ebands> celt_noise
 
 static inline void quant_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const celt_glog* rounding_bias, std::span<std::byte, 1275> intra_bytes);
 template <bool Encode>
-static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* prev_quant, const int* extra_quant, ec_ctx* coder, int C);
+static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* extra_quant, ec_ctx* coder, int C);
 
 template <bool Encode>
 static void process_energy_finalise(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C);
@@ -8628,7 +8619,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     restore_energy_stage();
   }
 
-  process_fine_energy<true>(start, end, oldBandE, error, nullptr, fine_quant.data(), enc, C);
+  process_fine_energy<true>(start, end, oldBandE, error, fine_quant.data(), enc, C);
 
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
     quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
@@ -9475,7 +9466,7 @@ static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char
   opus_int32 balance;
   const int codedBands = clt_compute_allocation(start, end, offsets.data(), cap.data(), alloc_trim, &intensity, &dual_stereo, bits,
                                                 &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, dec, 0, 0, 0);
-  process_fine_energy<false>(start, end, oldBandE, nullptr, nullptr, fine_quant.data(), dec, C);
+  process_fine_energy<false>(start, end, oldBandE, nullptr, fine_quant.data(), dec, C);
   const bool postfilter_history = st->postfilter_gain_old != 0 || st->postfilter_gain != 0 || postfilter_gain != 0;
   const int period_span = std::max({15, static_cast<int>(st->postfilter_period_old), static_cast<int>(st->postfilter_period), postfilter_pitch}) + 2;
   bool backup = decoder.cache_backup[0] != nullptr;
@@ -10429,9 +10420,7 @@ template <int Count>
   }
   return _mm256_testz_si256(invalid, invalid) != 0;
 }
-#endif
 
-#if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
 struct pitch_fft_complex8 {
   __m256 r, i;
 };
@@ -13023,25 +13012,23 @@ static void quant_coarse_energy(int start, int end, const celt_glog* eBands, cel
 constexpr std::array<float, 9> fine_power_decision_bias{0.f, 0.084962502121925354f, 0.043106608092784882f, 0.021633801981806755f, 0.010827038437128067f, 0.0054147890768945217f, 0.0027075533289462328f, 0.001353796455077827f, 0.00067690073046833277f};
 
 template <bool Encode>
-static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* prev_quant, const int* extra_quant, ec_ctx* coder, int C) {
+static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* extra_quant, ec_ctx* coder, int C) {
   int fine_bits_left = static_cast<opus_int32>(coder->storage * 8) - ec_tell(coder);
   for (int i = start; i < end; ++i) {
     const auto extra_bits = extra_quant[i];
     if (extra_bits <= 0 || C * extra_bits > fine_bits_left) {
       continue;
     }
-    const auto prev = prev_quant == nullptr ? 0 : prev_quant[i];
     const auto bins = 1 << extra_bits;
     for (int c = 0; c < C; ++c) {
       int q2 = 0;
       if constexpr (Encode) {
-        q2 = floor_to_int_reference<true>((error[i + c * celt_default_nb_ebands] * (1 << prev) + .5f) * bins - fine_power_decision_bias[prev + extra_bits], extra_bits);
+        q2 = floor_to_int_reference<true>((error[i + c * celt_default_nb_ebands] + .5f) * bins - fine_power_decision_bias[extra_bits], extra_bits);
         ec_enc_bits(coder, q2, extra_bits);
       } else {
         q2 = ec_dec_bits(coder, extra_bits);
       }
-      auto offset = (q2 + .5f) * (1 << (14 - extra_bits)) * (1.f / 16384) - .5f;
-      offset *= (1 << (14 - prev)) * (1.f / 16384);
+      const auto offset = (q2 + .5f) * (1 << (14 - extra_bits)) * (1.f / 16384) - .5f;
       oldEBands[i + c * celt_default_nb_ebands] += offset;
       if constexpr (Encode) {
         error[i + c * celt_default_nb_ebands] -= offset;
@@ -13908,10 +13895,7 @@ static void silk_encode_index_body(ec_ctx* coder, const SideInfoIndices& indices
   for (int i = 1; i < nb_subfr; ++i)
     ec_enc_icdf(coder, indices.GainsIndices[i], silk_delta_gain_iCDF.data(), 8);
   ec_enc_icdf(coder, indices.NLSFIndices[0], silk_nlsf_cb1_icdf(codebook, indices.signalType), 8);
-  {
-    opus_uint8 pred_Q8[16];
-    silk_NLSF_unpack(ec_ix, pred_Q8, codebook, indices.NLSFIndices[0]);
-  }
+  silk_NLSF_unpack_entropy(ec_ix, codebook, indices.NLSFIndices[0]);
   for (int i = 0; i < codebook->order; ++i) {
     const int index = indices.NLSFIndices[i + 1];
     const int base = std::clamp(index + 4, 0, 8);
@@ -19533,7 +19517,7 @@ static bool silk_Encode(void* encState, silk_EncControlStruct* encControl, const
         }
         if (channelRate_bps > 0) {
           auto initial_target_bps = channelRate_bps;
-          if (!prefillFlag && psRangeEnc != nullptr) {
+          if (!prefillFlag) {
             const auto available_bits = std::max<opus_int32>(0, maxBits - static_cast<opus_int32>(ec_tell(psRangeEnc)));
             const auto capacity_samples = static_cast<opus_int64>(available_bits) * state_Fxx[n].sCmn.fs_kHz * 1000;
             if (static_cast<opus_int64>(initial_target_bps) * state_Fxx[n].sCmn.frame_length > capacity_samples)
