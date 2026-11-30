@@ -84,7 +84,7 @@ inline void resampler_up2_hq(std::int32_t* state, std::int16_t* out, const std::
     return vsub_s32(a, b);
   };
   const auto mul = [](Pair a, Pair b) {
-    return vshrn_n_s64(vmull_s32(a, b), 16);
+    return vqdmulh_s32(a, b);
   };
   const auto low = [](Pair a) {
     return vget_lane_s32(a, 0);
@@ -117,9 +117,19 @@ inline void resampler_up2_hq(std::int32_t* state, std::int16_t* out, const std::
   };
 #endif
   Pair s0 = pair(state[0], state[3]), s1 = pair(state[1], state[4]), s2 = pair(state[2], state[5]);
+#if defined(OPUSCPP_SIMD_NEON)
+  const auto coefficient_pair = [&](int i) {
+    // SQDMULH doubles the product before taking its high 32 bits.
+    return vshl_n_s32(pair(early[i], late[i]), 15);
+  };
+  const auto c0 = coefficient_pair(0);
+  const auto c1 = coefficient_pair(1);
+  const auto c2 = coefficient_pair(2);
+#else
   const auto c0 = pair(early[0], late[0]);
   const auto c1 = pair(early[1], late[1]);
   const auto c2 = pair(early[2], late[2]);
+#endif
   const auto filter = [&]<bool Last>(Pair v, Pair& state, Pair c) {
     const auto delta = sub(v, state);
     auto scaled = mul(delta, c);
