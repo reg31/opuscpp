@@ -10272,16 +10272,18 @@ static void clt_mdct_forward_c(const mdct_lookup* l, float* in, float* out, cons
 static void clt_mdct_forward_energy_prefix(float* in, float* out, float* scratch, float* prefix, int end) {
   const auto* mode = celt_mode();
   clt_mdct_forward_c(&mode->mdct, in, out, mode->window, celt_default_overlap, 0, 1, scratch);
-  zero_n_items(prefix, static_cast<std::size_t>(celt_default_nb_ebands));
+  constexpr int prefix_bins = celt_max_frame_samples / 2;
+  int bin = 0;
   int band = 0;
-  for (int i = 0; i < 240; ++i) {
-    if (2 * i >= 8 * mode->eBands[band + 1])
-      ++band;
-    if (band < end) {
-      prefix[band] += out[2 * i] * out[2 * i];
-      prefix[band] += out[2 * i + 1] * out[2 * i + 1];
+  for (; band < end && bin < prefix_bins; ++band) {
+    const int stop = std::min(prefix_bins, 8 * mode->eBands[band + 1]);
+    float energy = 0.f;
+    for (; bin < stop; ++bin) {
+      energy += out[bin] * out[bin];
     }
+    prefix[band] = energy;
   }
+  zero_n_items(prefix + band, static_cast<std::size_t>(celt_default_nb_ebands - band));
 }
 
 static void clt_mdct_backward_transform(const mdct_lookup* l, const float* in, float* out, int overlap, int shift, int stride, float* scratch, int live_bins = -1) {
