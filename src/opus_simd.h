@@ -34,10 +34,6 @@ inline int32x4_t lpc_terms(int16x8_t h, uint16x8_t l, int16x8_t c) noexcept {
   return vpadalq_s16(upper, floor);
 }
 
-inline int32x4_t lpc_terms(const std::int16_t* high, const std::uint16_t* low, const std::int16_t* taps) noexcept {
-  return lpc_terms(vld1q_s16(high), vld1q_u16(low), vld1q_s16(taps));
-}
-
 inline std::int32_t sum_words(int32x4_t sum) noexcept {
   return std::bit_cast<std::int32_t>(vaddvq_u32(vreinterpretq_u32_s32(sum)));
 }
@@ -60,7 +56,8 @@ inline std::int32_t sum_words(__m256i sum) noexcept {
 [[nodiscard]] inline std::int32_t lpc16(const std::int16_t* high, const std::uint16_t* low,
                                         const std::int16_t* taps) noexcept {
 #if defined(OPUSCPP_SIMD_NEON)
-  const auto total = vaddq_s32(lpc_terms(high, low, taps), lpc_terms(high + 8, low + 8, taps + 8));
+  const auto total = vaddq_s32(lpc_terms(vld1q_s16(high), vld1q_u16(low), vld1q_s16(taps)),
+                               lpc_terms(vld1q_s16(high + 8), vld1q_u16(low + 8), vld1q_s16(taps + 8)));
   return sum_words(total);
 #else
   const auto h = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(high));
