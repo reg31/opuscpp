@@ -185,19 +185,15 @@ template <int Shift>
 }
 
 template <int Shift>
-  requires(Shift > 0)
+  requires(Shift > 0 && Shift < 32)
 [[nodiscard]] static auto saturating_left_shift(opus_int32 value) noexcept -> opus_int32 {
-  if constexpr (Shift < 32) {
-    if (value > (opus_int32_max >> Shift)) {
-      return opus_int32_max;
-    }
-    if (value < (opus_int32_min >> Shift)) {
-      return opus_int32_min;
-    }
-    return wrap_shift_left(value, Shift);
-  } else {
-    return saturate_int32(static_cast<opus_int64>(value) * (opus_int64{1} << Shift));
+  if (value > (opus_int32_max >> Shift)) {
+    return opus_int32_max;
   }
+  if (value < (opus_int32_min >> Shift)) {
+    return opus_int32_min;
+  }
+  return wrap_shift_left(value, Shift);
 }
 
 [[nodiscard]] static auto saturating_left_shift(opus_int32 value, int shift) noexcept -> opus_int32 {
@@ -565,18 +561,16 @@ struct SignalBwTemporal {
 
 struct classical_leak_record {
   float music_prob, activity_probability;
-  opus_uint8 leak_boost[19];
   opus_uint8 valid : 1;
   opus_uint8 bandwidth : 5;
 };
-static_assert(sizeof(classical_leak_record) == 28);
+static_assert(sizeof(classical_leak_record) == 12);
 struct classical_leak_info {
   float music_prob, music_prob_min, music_prob_max, activity_probability;
-  opus_uint8 leak_boost[19];
   opus_uint8 valid : 1;
   opus_uint8 bandwidth : 5;
 };
-static_assert(sizeof(classical_leak_info) == 36);
+static_assert(sizeof(classical_leak_info) == 20);
 static_assert([] {
   classical_leak_record record{};
   record.valid = 1;
@@ -12126,7 +12120,6 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
   float bandwidth_mask;
   int is_masked[19];
   float noise_floor;
-  float activity;
   float midE[8];
   float spec_variability = 0;
   float layer_out[32];
@@ -12137,7 +12130,6 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
 
   frame_tonality = 0;
   max_frame_tonality = 0;
-  activity = 0;
   frame_noisiness = 0;
   frame_stationarity = 0;
   if (!tonal->count) {
@@ -12337,7 +12329,7 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     relativeE = .5f;
   }
   frame_noisiness /= 18;
-  activity = frame_noisiness + (1 - frame_noisiness) * relativeE;
+  const float activity = frame_noisiness + (1 - frame_noisiness) * relativeE;
   frame_tonality = max_frame_tonality / (18 - 9);
   frame_tonality = std::max(frame_tonality, tonal->prev_tonality * .8f);
   tonal->prev_tonality = frame_tonality;
@@ -12489,7 +12481,7 @@ static void classical_leak_get_info(classical_leak_state* tonal, classical_leak_
   }
   const int pos0 = pos;
   const auto& record = tonal->info[pos];
-  *info_out = {.music_prob = record.music_prob, .music_prob_min = 0, .music_prob_max = 0, .activity_probability = record.activity_probability, .leak_boost = {}, .valid = record.valid, .bandwidth = record.bandwidth};
+  *info_out = {.music_prob = record.music_prob, .music_prob_min = 0, .music_prob_max = 0, .activity_probability = record.activity_probability, .valid = record.valid, .bandwidth = record.bandwidth};
   if (!info_out->valid) {
     return;
   }
@@ -16441,7 +16433,6 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
     const auto* buf_ptr = buf + (index_Q16 >> 16);
     const opus_int32 interpol_ind = static_cast<opus_int32>(((index_Q16 & 0xFFFF) * static_cast<opus_int64>(FIR_Fracs)) >> 16);
     const auto* leading = FIR_Coefs + half * interpol_ind;
-    const auto* trailing = FIR_Coefs + half * (FIR_Fracs - 1 - interpol_ind);
     accumulator res_Q6 = 0;
     if constexpr (Order != 18) {
       const opus_int32 next_index_Q16 = index_Q16 + index_increment_Q16;
@@ -16459,6 +16450,7 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
       }
     }
     if constexpr (Order == 18) {
+      const auto* trailing = FIR_Coefs + half * (FIR_Fracs - 1 - interpol_ind);
       for (int tap = 0; tap < half; ++tap) {
         res_Q6 = silk_mla_wb(res_Q6, buf_ptr[tap], leading[tap]);
         res_Q6 = silk_mla_wb(res_Q6, buf_ptr[Order - 1 - tap], trailing[tap]);
