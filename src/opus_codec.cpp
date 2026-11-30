@@ -10278,8 +10278,9 @@ static void clt_mdct_forward_energy_prefix(float* in, float* out, float* scratch
   for (; band < end && bin < prefix_bins; ++band) {
     const int stop = std::min(prefix_bins, 8 * mode->eBands[band + 1]);
     float energy = 0.f;
-    for (; bin < stop; ++bin) {
+    for (; bin < stop; bin += 2) {
       energy += out[bin] * out[bin];
+      energy += out[bin + 1] * out[bin + 1];
     }
     prefix[band] = energy;
   }
