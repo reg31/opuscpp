@@ -10320,7 +10320,30 @@ static void clt_mdct_backward_transform(const mdct_lookup* l, const float* in, f
   const float* res = celt_fft(first, first == work ? scratch : work, shift, live_tail != 0 ? live_bins : -1);
   float* yp0 = work;
   float* yp1 = yp0 + N2 - 2;
-  for (int i = 0; i < (N4 + 1) >> 1; ++i) {
+  int i = 0;
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
+  if (res == scratch && opuscpp_simd::finite_samples(res, N2)) {
+    const auto reverse = [](float32x4_t v) {
+      const auto adjacent = vrev64q_f32(v);
+      return vextq_f32(adjacent, adjacent, 2);
+    };
+    const int pairs = (N4 + 1) >> 1;
+    for (; i + 4 <= pairs; i += 4) {
+      const int back = N4 - i - 4;
+      const auto fr = vld1q_f32(res + i), fi = vld1q_f32(res + N4 + i);
+      const auto lr = vld1q_f32(res + back), li = vld1q_f32(res + N4 + back);
+      const auto first_cos = vld1q_f32(trig + i), first_sin = vld1q_f32(trig + N4 + i);
+      const auto last_cos = vld1q_f32(trig + back), last_sin = vld1q_f32(trig + N4 + back);
+      const float32x4x2_t front{{fi * first_cos + fr * first_sin, reverse(li * last_sin - lr * last_cos)}};
+      const float32x4x2_t rear{{li * last_cos + lr * last_sin, reverse(fi * first_sin - fr * first_cos)}};
+      vst2q_f32(work + 2 * i, front);
+      vst2q_f32(work + 2 * back, rear);
+    }
+    yp0 += 2 * i;
+    yp1 -= 2 * i;
+  }
+#endif
+  for (; i < (N4 + 1) >> 1; ++i) {
     const int mirror = N4 - i - 1;
     const float fr = res[i], fi = res[N4 + i], lr = res[mirror], li = res[N4 + mirror];
     yp0[0] = fi * trig[i] + fr * trig[N4 + i];
