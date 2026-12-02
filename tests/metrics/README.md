@@ -32,8 +32,8 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Workload | Encode ratios | Decode ratios |
 |---|---:|---:|
-| AUDIO | 1.19x to 1.26x | 1.25x to 2.15x |
-| Speech and FEC60 | 1.05x to 1.36x | 1.48x to 1.84x |
+| AUDIO | 1.19x to 1.29x | 1.27x to 2.16x |
+| Speech and FEC60 | 1.06x to 1.39x | 1.42x to 1.89x |
 
 [Durations, ratios and payload rates](speed_vs_official_intrinsics_60s.csv) · [Encode](encode_speed_vs_official.csv) · [Decode](decode_speed_vs_official.csv) · [Speech and FEC60 data](voice_speed_vs_official.csv).
 
@@ -43,10 +43,10 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | State | Private bytes/instance | Working-set bytes/instance | Official API bytes |
 |---|---:|---:|---:|
-| current_encoder_ch1 | 18688 | 19120 | Not exposed |
-| official_encoder_ch1 | 31744 | 31840 | 31668 |
+| current_encoder_ch1 | 18688 | 19136 | Not exposed |
+| official_encoder_ch1 | 31744 | 31856 | 31668 |
 | current_decoder_ch1 | 8592 | 8352 | Not exposed |
-| official_decoder_ch1 | 18416 | 18560 | 18468 |
+| official_decoder_ch1 | 18416 | 18576 | 18468 |
 | current_encoder_ch2 | 28992 | 28864 | Not exposed |
 | official_encoder_ch2 | 48880 | 48736 | 48684 |
 | current_decoder_ch2 | 17600 | 16224 | Not exposed |
@@ -60,7 +60,7 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Object | Text bytes | Data bytes | BSS bytes | Total bytes |
 |---|---:|---:|---:|---:|
-| host | 424876 | 0 | 20672 | 445548 |
+| host | 425688 | 0 | 20672 | 446360 |
 | android | 401771 | 152 | 20624 | 422547 |
 
 [Object-size data](binary_size.csv).
