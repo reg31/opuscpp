@@ -18302,7 +18302,7 @@ static float silk_burg_modified_FLP(float A[], const float x[], const float minI
 #if defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
             finite_row ? silk_inner_product_finite(x_ptr, x_ptr + lag, subfr_length - lag) :
 #endif
-                         silk_inner_product_FLP_c(x_ptr, x_ptr + lag, subfr_length - lag);
+                       silk_inner_product_FLP_c(x_ptr, x_ptr + lag, subfr_length - lag);
         C_first_row[lag - 1] += row_dot;
         if (capture_row)
           captured_last_two_C_first_row[lag - 1] += row_dot;
