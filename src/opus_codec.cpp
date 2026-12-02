@@ -17950,12 +17950,38 @@ static double silk_inner_product_FLP_c(const float* data1, const float* data2, i
   return silk_ordered_inner_product(0.0, data1, data2, dataSize);
 }
 
+#if defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
+static auto silk_finite_lag_pair(const float* samples, int length, int lag) -> std::array<double, 2> {
+  const float* const shifted = samples + lag;
+  const int count = length - lag;
+  const int common = (count - 1) & ~3;
+  auto result = vdupq_n_f64(0.0);
+  for (int i = 0; i < common; i += 4) {
+    // Each lane keeps the scalar group-of-four addition order. Products of
+    // finite binary32 values are exact in binary64, even with contraction off.
+    auto group = vmulq_n_f64(vcvt_f64_f32(vld1_f32(shifted + i)), samples[i]);
+    group = vfmaq_n_f64(group, vcvt_f64_f32(vld1_f32(shifted + i + 1)), samples[i + 1]);
+    group = vfmaq_n_f64(group, vcvt_f64_f32(vld1_f32(shifted + i + 2)), samples[i + 2]);
+    group = vfmaq_n_f64(group, vcvt_f64_f32(vld1_f32(shifted + i + 3)), samples[i + 3]);
+    result = vaddq_f64(result, group);
+  }
+  return {silk_ordered_inner_product(vgetq_lane_f64(result, 0), samples + common, shifted + common, count - common),
+          silk_ordered_inner_product(vgetq_lane_f64(result, 1), samples + common, shifted + common + 1, count - common - 1)};
+}
+#endif
+
 static void silk_autocorrelation_FLP(float* results, const float* inputData, int inputDataSize, int correlationCount) {
   correlationCount = std::min(correlationCount, inputDataSize);
 #if defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
   if (correlationCount > 1 && inputDataSize - correlationCount >= 15 &&
       opuscpp_simd::finite_samples(inputData, inputDataSize)) {
-    for (int lag = 0; lag < correlationCount; ++lag)
+    int lag = 0;
+    for (; lag + 1 < correlationCount; lag += 2) {
+      const auto pair = silk_finite_lag_pair(inputData, inputDataSize, lag);
+      results[lag] = static_cast<float>(pair[0]);
+      results[lag + 1] = static_cast<float>(pair[1]);
+    }
+    if (lag < correlationCount)
       results[lag] = static_cast<float>(silk_inner_product_finite(inputData, inputData + lag, inputDataSize - lag));
     return;
   }
@@ -18296,13 +18322,27 @@ static float silk_burg_modified_FLP(float A[], const float x[], const float minI
       const bool capture_row = captured_last_two_C_first_row != nullptr && s >= nb_subfr - 2;
 #if defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
       const bool finite_row = subfr_length - D >= 16 && opuscpp_simd::finite_samples(x_ptr, subfr_length);
+      if (finite_row) {
+        int lag = 1;
+        for (; lag + 1 <= D; lag += 2) {
+          const auto pair = silk_finite_lag_pair(x_ptr, subfr_length, lag);
+          for (int i = 0; i < 2; ++i) {
+            C_first_row[lag + i - 1] += pair[i];
+            if (capture_row)
+              captured_last_two_C_first_row[lag + i - 1] += pair[i];
+          }
+        }
+        if (lag <= D) {
+          const auto row_dot = silk_inner_product_finite(x_ptr, x_ptr + lag, subfr_length - lag);
+          C_first_row[lag - 1] += row_dot;
+          if (capture_row)
+            captured_last_two_C_first_row[lag - 1] += row_dot;
+        }
+        continue;
+      }
 #endif
       for (int lag = 1; lag <= D; ++lag) {
-        const double row_dot =
-#if defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
-            finite_row ? silk_inner_product_finite(x_ptr, x_ptr + lag, subfr_length - lag) :
-#endif
-                       silk_inner_product_FLP_c(x_ptr, x_ptr + lag, subfr_length - lag);
+        const double row_dot = silk_inner_product_FLP_c(x_ptr, x_ptr + lag, subfr_length - lag);
         C_first_row[lag - 1] += row_dot;
         if (capture_row)
           captured_last_two_C_first_row[lag - 1] += row_dot;
