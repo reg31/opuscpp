@@ -1,7 +1,7 @@
 {
-  "source_commit": "16cd470d1ce102eb8588ef93fd7a619f769232bc",
-  "source_blob": "a5d25fa12428c10e05fa4336d44e8f2b79335a72",
-  "source_sha256": "7662a5e067bc5f092235ca0213223b2506dd59bc93a6528d3c93cf7acad6e854",
+  "source_commit": "17a7ddcd1625470d36ab2f174fecb7453598aaac",
+  "source_blob": "7dae34c17db4a4673c6d365dd2d080a1c6a5bbfd",
+  "source_sha256": "b2137da2a6c0b5aa96d9e35530cdda0797a9b7b9e646e428455525a9253b43fb",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -20,7 +20,7 @@
       "logband_error": 32,
       "celt_quality": 42,
       "celt_masked_error": 42,
-      "celt_highband_error": 29,
+      "celt_highband_error": 27,
       "stereo_width_error": 0
     }
   },
