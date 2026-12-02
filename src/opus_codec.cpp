@@ -10298,7 +10298,7 @@ static bool fft_radix4_lanes_neon(const float* x, float* y, int total, int p, in
 
 #if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
 static bool fft_radix4_lanes_avx2(const float* x, float* y, int total, int p, int span,
-                                 const kiss_twiddle_cpx* tw, int ts) {
+                                  const kiss_twiddle_cpx* tw, int ts) {
   const auto signless = _mm256_set1_epi32(0x7fffffff);
   auto peak = _mm256_setzero_si256();
   __m256 legs[4];
@@ -10326,9 +10326,9 @@ static bool fft_radix4_lanes_avx2(const float* x, float* y, int total, int p, in
     const int step = j * ts;
     const auto* phases = tw + p * step;
     const auto pairs = _mm256_castsi256_ps(_mm256_set_epi64x(std::bit_cast<std::int64_t>(phases[3 * step]),
-                                                            std::bit_cast<std::int64_t>(phases[2 * step]),
-                                                            std::bit_cast<std::int64_t>(phases[step]),
-                                                            std::bit_cast<std::int64_t>(phases[0])));
+                                                             std::bit_cast<std::int64_t>(phases[2 * step]),
+                                                             std::bit_cast<std::int64_t>(phases[step]),
+                                                             std::bit_cast<std::int64_t>(phases[0])));
     const auto low = _mm256_castps256_ps128(pairs), high = _mm256_extractf128_ps(pairs, 1);
     const auto re = _mm_shuffle_ps(low, high, _MM_SHUFFLE(2, 0, 2, 0));
     const auto im = _mm_shuffle_ps(low, high, _MM_SHUFFLE(3, 1, 3, 1));
