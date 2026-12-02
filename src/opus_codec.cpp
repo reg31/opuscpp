@@ -10378,7 +10378,7 @@ static void clt_mdct_backward_transform(const mdct_lookup* l, const float* in, f
   float* yp1 = yp0 + N2 - 2;
   int i = 0;
 #if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
-  if (res == scratch && opuscpp_simd::finite_samples(res, N2)) {
+  if (res == scratch && std::fegetround() == FE_TONEAREST && opuscpp_simd::finite_samples(res, N2)) {
     const auto reverse = [](float32x4_t v) {
       const auto adjacent = vrev64q_f32(v);
       return vextq_f32(adjacent, adjacent, 2);
