@@ -7815,8 +7815,78 @@ struct celt_input_metrics {
   const int len2 = len / 2;
   const float forward_decay = allow_weak_transients ? .03125f : .0625f;
   *weak_transient = false;
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
+  const auto account_channel = [&](float mean, float maxE, const float* values, int stride, int c) {
+    mean = std::sqrt(mean * maxE * .5f * len2);
+    const opus_val32 norm = static_cast<opus_val32>(len2) / (1e-15f + mean);
+    opus_int32 unmask = 0;
+    for (int i = 12; i < len2 - 5; i += 4) {
+      const int id = static_cast<int>(std::min(127.f, 64 * norm * (values[stride * i] + 1e-15f)));
+      unmask += inv_table[id];
+    }
+    unmask = 64 * unmask * 4 / (6 * (len2 - 17));
+    if (unmask > mask_metric) {
+      *tf_chan = c;
+      mask_metric = unmask;
+    }
+  };
+  bool equivalent = C == 2;
+  int serial_channels = C;
+  if (C == 2 && len % 4 == 0) {
+    const auto signless = vdupq_n_u32(0x7fffffff);
+    const auto limit = vdupq_n_u32(std::bit_cast<opus_uint32>(1e12f));
+    auto diff = vdupq_n_u32(0);
+    auto too_large = diff;
+    for (int i = 0; i < len; i += 4) {
+      const auto left = vreinterpretq_u32_f32(vld1q_f32(in + i));
+      const auto right = vreinterpretq_u32_f32(vld1q_f32(in + len + i));
+      diff = vorrq_u32(diff, veorq_u32(left, right));
+      const auto peak = vmaxq_u32(vandq_u32(left, signless), vandq_u32(right, signless));
+      too_large = vorrq_u32(too_large, vcgtq_u32(peak, limit));
+    }
+    if (vmaxvq_u32(diff) == 0) {
+      serial_channels = 1;
+      equivalent = false;
+    } else if (vmaxvq_u32(too_large) == 0) {
+      auto filter0 = vdup_n_f32(0.f), filter1 = filter0, mean = filter0, memory = filter0;
+      const auto apply_filter = [&](int i) {
+        const float32x2_t x{in[i], in[len + i]};
+        const auto y = filter0 + x;
+        const auto previous = filter0;
+        filter0 = filter0 - x + .5f * filter1;
+        filter1 = x - previous;
+        return y;
+      };
+      for (int i = 0; i < len2; ++i) {
+        auto y0 = apply_filter(2 * i);
+        auto y1 = apply_filter(2 * i + 1);
+        if (i < 6) {
+          y0 = vdup_n_f32(0.f);
+          y1 = y0;
+        }
+        const auto energy = y0 * y0 + y1 * y1;
+        mean += energy;
+        memory = energy + (1.f - forward_decay) * memory;
+        vst1_f32(envelope + 2 * i, forward_decay * memory);
+      }
+      memory = vdup_n_f32(0.f);
+      auto largest = memory;
+      for (int i = len2 - 1; i >= 0; --i) {
+        memory = vld1_f32(envelope + 2 * i) + .875f * memory;
+        const auto value = .125f * memory;
+        vst1_f32(envelope + 2 * i, value);
+        largest = vbsl_f32(vcgt_f32(value, largest), value, largest);
+      }
+      account_channel(vget_lane_f32(mean, 0), vget_lane_f32(largest, 0), envelope, 2, 0);
+      account_channel(vget_lane_f32(mean, 1), vget_lane_f32(largest, 1), envelope + 1, 2, 1);
+      serial_channels = 0;
+    }
+  }
+  for (int c = 0; c < serial_channels; ++c) {
+#else
   bool equivalent = C == 2;
   for (int c = 0; c < C; ++c) {
+#endif
     if (c == 1 && equivalent)
       break;
     opus_val32 filter_mem0 = 0, filter_mem1 = 0;
@@ -7851,6 +7921,9 @@ struct celt_input_metrics {
       envelope[i] = 0.125f * mem0;
       maxE = std::max(maxE, 0.125f * mem0);
     }
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
+    account_channel(mean, maxE, envelope, 1, c);
+#else
     mean = std::sqrt(mean * maxE * .5f * len2);
     const opus_val32 norm = static_cast<opus_val32>(len2) / (1e-15f + mean);
     opus_int32 unmask = 0;
@@ -7863,6 +7936,7 @@ struct celt_input_metrics {
       *tf_chan = c;
       mask_metric = unmask;
     }
+#endif
   }
   is_transient = mask_metric > 200;
   if (toneishness > .98f && tone_freq < .026f) {
