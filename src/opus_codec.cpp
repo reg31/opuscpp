@@ -815,6 +815,32 @@ struct CeltModeInternal {
   if (len <= 0) {
     return 0;
   }
+#if defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
+  if (len >= 16) {
+    constexpr opus_uint32 signless = 0x7fffffff, infinity = 0x7f800000;
+    constexpr opus_uint32 subnormal_limit = 0x007fffff;
+    const auto mask = vdupq_n_u32(signless);
+    const auto one = vdupq_n_u32(1);
+    auto largest = vdupq_n_u32(0);
+    auto smallest_nonzero_minus_one = vdupq_n_u32(0xffffffff);
+    int i = 0;
+    for (; i + 3 < len; i += 4) {
+      const auto bits = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(x + i)), mask);
+      largest = vmaxq_u32(largest, bits);
+      smallest_nonzero_minus_one = vminq_u32(smallest_nonzero_minus_one, vsubq_u32(bits, one));
+    }
+    auto maximum = vmaxvq_u32(largest);
+    auto minimum_nonzero_minus_one = vminvq_u32(smallest_nonzero_minus_one);
+    for (; i < len; ++i) {
+      const auto bits = std::bit_cast<opus_uint32>(x[i]) & signless;
+      maximum = std::max(maximum, bits);
+      minimum_nonzero_minus_one = std::min(minimum_nonzero_minus_one, bits - 1);
+    }
+    if (maximum <= infinity && minimum_nonzero_minus_one >= subnormal_limit)
+      return maximum == 0 ? -x[0] : std::bit_cast<float>(maximum);
+  }
+#endif
+
   auto mn = x[0];
   auto mx = x[0];
   for (int index = 1; index < len; ++index) {
