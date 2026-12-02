@@ -10244,13 +10244,56 @@ static inline void fft_block(const float* x, float* y, int total, int xi, int xs
   }
 }
 
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
+static bool fft_radix4_lanes_neon(const float* x, float* y, int total, int p, int span,
+                                  const kiss_twiddle_cpx* tw, int ts) {
+  const int xi = p, xs = span, yi = 4 * p;
+  const auto signless = vdupq_n_u32(0x7fffffff);
+  auto peak = vdupq_n_u32(0);
+  float32x4_t r[4], i[4];
+  for (int j = 0; j < 4; ++j) {
+    r[j] = vld1q_f32(x + xi + j * xs);
+    i[j] = vld1q_f32(x + total + xi + j * xs);
+    peak = vmaxq_u32(peak, vandq_u32(vreinterpretq_u32_f32(r[j]), signless));
+    peak = vmaxq_u32(peak, vandq_u32(vreinterpretq_u32_f32(i[j]), signless));
+  }
+  if (vmaxvq_u32(peak) > std::bit_cast<opus_uint32>(0x1p120f))
+    return false;
+  const auto r02 = r[0] + r[2], i02 = i[0] + i[2];
+  const auto r13 = r[1] + r[3], i13 = i[1] + i[3];
+  const auto dr02 = r[0] - r[2], di02 = i[0] - i[2];
+  const auto dr13 = r[1] - r[3], di13 = i[1] - i[3];
+  float32x4x4_t real{{r02 + r13, dr02 + di13, r02 - r13, dr02 - di13}};
+  float32x4x4_t imag{{i02 + i13, di02 - dr13, i02 - i13, di02 + dr13}};
+  for (int j = 1; j < 4; ++j) {
+    const int step = j * ts;
+    const auto* phases = tw + p * step;
+    const float32x4_t re{phases[0].r, phases[step].r, phases[2 * step].r, phases[3 * step].r};
+    const float32x4_t im{phases[0].i, phases[step].i, phases[2 * step].i, phases[3 * step].i};
+    const auto a = real.val[j], b = imag.val[j];
+    real.val[j] = a * re - b * im;
+    imag.val[j] = a * im + b * re;
+  }
+  vst4q_f32(y + yi, real);
+  vst4q_f32(y + total + yi, imag);
+  return true;
+}
+#endif
+
 template <int R>
 static void fft_stage(const float* x, float* y, int total, int m, int s, int ts) {
   const auto* tw = celt_tables.fft_twiddles.data();
   if constexpr (R == 4) {
     if (s == 1) {
       int p = 0;
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
+      const bool nearest = std::fegetround() == FE_TONEAREST;
+#endif
       for (; p + 4 <= m; p += 4) {
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
+        if (nearest && fft_radix4_lanes_neon(x, y, total, p, m, tw, ts))
+          continue;
+#endif
         fft_block<R, 4, true>(x, y, total, p, m, R * p, 1, R, tw, p, ts);
       }
       for (; p < m; ++p) {
