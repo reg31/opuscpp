@@ -2123,12 +2123,28 @@ static inline opus_int32 LPC_inverse_pred_gain_QA_c(std::span<opus_int32> A_QA) 
       opus_int64 tmp64;
       tmp1 = A_QA[n];
       tmp2 = A_QA[k - n - 1];
+#if defined(OPUSCPP_SIMD_NEON)
+      const auto left = vset_lane_s32(tmp2, vdup_n_s32(tmp1), 1);
+      const auto right = vrev64_s32(left);
+      const auto term = vmovn_s64(vrshrq_n_s64(vmull_n_s32(right, rc_Q31), 31));
+      const auto sub = vsub_s32(left, term);
+      const auto overflow = vand_s32(veor_s32(left, term), veor_s32(left, sub));
+      const auto saturated = veor_s32(vshr_n_s32(left, 31), vdup_n_s32(opus_int32_max));
+      const auto reflected = vbsl_s32(vreinterpret_u32_s32(vshr_n_s32(overflow, 31)), saturated, sub);
+      const auto result = vrshlq_s64(vmull_n_s32(reflected, rc_mult2), vdupq_n_s64(-mult2Q));
+      tmp64 = vgetq_lane_s64(result, 0);
+#else
       tmp64 = inverse_prediction_step(tmp1, tmp2, rc_Q31, rc_mult2, mult2Q);
+#endif
       if (tmp64 > opus_int32_max || tmp64 < opus_int32_min) {
         return 0;
       }
       A_QA[n] = static_cast<opus_int32>(tmp64);
+#if defined(OPUSCPP_SIMD_NEON)
+      tmp64 = vgetq_lane_s64(result, 1);
+#else
       tmp64 = inverse_prediction_step(tmp2, tmp1, rc_Q31, rc_mult2, mult2Q);
+#endif
       if (tmp64 > opus_int32_max || tmp64 < opus_int32_min) {
         return 0;
       }
