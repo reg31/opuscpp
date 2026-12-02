@@ -16539,6 +16539,41 @@ static void silk_resampler_joint(silk_resampler_state_struct* state, opus_int16*
   std::memcpy(state->delayBuf, in + samples - state->inputDelay, static_cast<std::size_t>(state->inputDelay) * sizeof(opus_int16));
 }
 
+#if defined(OPUSCPP_SIMD_NEON)
+template <bool AdvanceThird>
+static int silk_interpolate_four_neon(opus_int16* out, const opus_int16* input, int count, const opus_int16* first,
+                                      const opus_int16* second, const opus_int16* third) noexcept {
+  constexpr int stride = AdvanceThird ? 2 : 1;
+  const auto round = [](int32x4_t sum) {
+    const auto shifted = vrshrq_n_s32(sum, 15);
+    return vmovn_s32(vmaxq_s32(vdupq_n_s32(-32768), vminq_s32(vdupq_n_s32(32767), shifted)));
+  };
+  int i = 0;
+  for (; i + 3 < count; i += 4) {
+    auto a = vdupq_n_s32(0), b = a, c = a;
+    const auto* head = input + stride * i;
+    for (int tap = 0; tap < 8; ++tap) {
+      if constexpr (AdvanceThird) {
+        const auto rows = vld2_s16(head + tap);
+        a = vmlal_n_s16(a, rows.val[0], first[tap]);
+        b = vmlal_n_s16(b, rows.val[0], second[tap]);
+        c = vmlal_n_s16(c, rows.val[1], third[tap]);
+      } else {
+        const auto row = vld1_s16(head + tap);
+        a = vmlal_n_s16(a, row, first[tap]);
+        b = vmlal_n_s16(b, row, second[tap]);
+        c = vmlal_n_s16(c, row, third[tap]);
+      }
+    }
+    const int16x4x3_t result{{round(a), round(b), round(c)}};
+    vst3_s16(out + 3 * i, result);
+  }
+  return i;
+}
+#endif
+
+
+
 static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16* buf, opus_int32 max_index_Q16, opus_int32 index_increment_Q16) noexcept -> opus_int16* {
 #if defined(OPUSCPP_HAS_SIMD)
   constexpr int index_per_pair = 1 << 17;
@@ -16548,7 +16583,13 @@ static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16*
                                               silk_resampler_frac_FIR_packed[8].data(),
                                               silk_resampler_frac_FIR_packed[4].data());
     const int input_count = max_index_Q16 / index_per_pair;
-    for (int input = 0; input < input_count; ++input) {
+    int input = 0;
+#if defined(OPUSCPP_SIMD_NEON)
+    input = silk_interpolate_four_neon<true>(out, buf, input_count, silk_resampler_frac_FIR_packed[0].data(),
+                                             silk_resampler_frac_FIR_packed[8].data(), silk_resampler_frac_FIR_packed[4].data());
+    out += 3 * input;
+#endif
+    for (; input < input_count; ++input) {
       const auto dots = phases(buf + 2 * input);
       out[0] = rounded_rshift_to_int16<15>(dots[0]);
       out[1] = rounded_rshift_to_int16<15>(dots[1]);
@@ -16563,7 +16604,13 @@ static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16*
                                               silk_resampler_frac_FIR_packed[4].data(),
                                               silk_resampler_frac_FIR_packed[8].data());
     const int input_count = max_index_Q16 >> 16;
-    for (int input = 0; input < input_count; ++input) {
+    int input = 0;
+#if defined(OPUSCPP_SIMD_NEON)
+    input = silk_interpolate_four_neon<false>(out, buf, input_count, silk_resampler_frac_FIR_packed[0].data(),
+                                              silk_resampler_frac_FIR_packed[4].data(), silk_resampler_frac_FIR_packed[8].data());
+    out += 3 * input;
+#endif
+    for (; input < input_count; ++input) {
       const auto dots = phases.template operator()<false>(buf + input);
       out[0] = rounded_rshift_to_int16<15>(dots[0]);
       out[1] = rounded_rshift_to_int16<15>(dots[1]);
