@@ -14973,7 +14973,7 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
     opus_int32 integer_ar[24 * 4];
   };
   float float_coefficients[24];
-  float float_warping;
+  float float_warping = 0.f;
   if (use_float) {
     float_warping = warping * (1.f / 65536.f);
     for (int index = 0; index < ar_order; ++index) {
