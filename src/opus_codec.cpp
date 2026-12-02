@@ -17916,6 +17916,35 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
 }
 
 static void silk_LPC_analysis_filter_FLP(float r_LPC[], const float PredCoef[], const float s[], const int length, const int Order) {
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
+  if (length - Order >= 8 && opuscpp_simd::finite_samples(s, length) && opuscpp_simd::finite_samples(PredCoef, Order)) {
+    int i = Order;
+    for (; i + 7 < length; i += 8) {
+      auto lower = vdupq_n_f32(0.f), upper = lower;
+      for (int t = 0; t < Order; ++t) {
+        const float* h = s + i - 1 - t;
+        lower += vld1q_f32(h) * PredCoef[t];
+        upper += vld1q_f32(h + 4) * PredCoef[t];
+      }
+      vst1q_f32(r_LPC + i, vld1q_f32(s + i) - lower);
+      vst1q_f32(r_LPC + i + 4, vld1q_f32(s + i + 4) - upper);
+    }
+    for (; i + 3 < length; i += 4) {
+      auto predicted = vdupq_n_f32(0.f);
+      for (int t = 0; t < Order; ++t)
+        predicted += vld1q_f32(s + i - 1 - t) * PredCoef[t];
+      vst1q_f32(r_LPC + i, vld1q_f32(s + i) - predicted);
+    }
+    for (; i < length; ++i) {
+      float predicted = 0.f;
+      for (int t = 0; t < Order; ++t)
+        predicted += s[i - 1 - t] * PredCoef[t];
+      r_LPC[i] = s[i] - predicted;
+    }
+    std::fill_n(r_LPC, Order, 0.f);
+    return;
+  }
+#endif
   int i = Order;
   for (; i + 3 < length; i += 4) {
     float p[4]{};
