@@ -8758,7 +8758,37 @@ template <typename Sample> static void deemphasis(celt_sig* const* in, Sample* p
     const auto* right = in[1];
     int output = 0;
     int next_output = 0;
-    for (int j = 0; j < N; ++j) {
+    int j = 0;
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__)
+    if constexpr (std::is_same_v<Sample, opus_int16>) {
+      if (downsample == 1) {
+        auto previous = vld1_f32(mem);
+        const auto minimum = vdupq_n_f32(-32768.f);
+        const auto maximum = vdupq_n_f32(32767.f);
+        const auto magic_bits = vdupq_n_s32(0x4b400000);
+        const auto apply = [&](int k) {
+          const float32x2_t input{left[k], right[k]};
+          const auto sample = input + 1e-30f + previous;
+          previous = celt_preemphasis[0] * sample;
+          return sample;
+        };
+        for (; j + 1 < N; j += 2) {
+          const auto a = apply(j);
+          const auto b = apply(j + 1);
+          const auto stereo = vcombine_f32(a, b);
+          auto clamped = vbslq_f32(vcltq_f32(stereo, minimum), minimum, stereo);
+          clamped = vbslq_f32(vcgtq_f32(clamped, maximum), maximum, clamped);
+          const auto integer = vsubq_s32(vreinterpretq_s32_f32(clamped + 12582912.f), magic_bits);
+          vst1_s16(pcm + 2 * j, vmovn_s32(integer));
+        }
+        left_mem = vget_lane_f32(previous, 0);
+        right_mem = vget_lane_f32(previous, 1);
+        output = 2 * j;
+        next_output = j;
+      }
+    }
+#endif
+    for (; j < N; ++j) {
       const celt_sig left_sample = left[j] + 1e-30f + left_mem;
       const celt_sig right_sample = right[j] + 1e-30f + right_mem;
       left_mem = celt_preemphasis[0] * left_sample;
