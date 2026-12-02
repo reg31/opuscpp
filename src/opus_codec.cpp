@@ -10296,6 +10296,64 @@ static bool fft_radix4_lanes_neon(const float* x, float* y, int total, int p, in
 }
 #endif
 
+#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
+static bool fft_radix4_lanes_avx2(const float* x, float* y, int total, int p, int span,
+                                 const kiss_twiddle_cpx* tw, int ts) {
+  const auto signless = _mm256_set1_epi32(0x7fffffff);
+  auto peak = _mm256_setzero_si256();
+  __m256 legs[4];
+  for (int j = 0; j < 4; ++j) {
+    const auto* column = x + p + j * span;
+    legs[j] = _mm256_set_m128(_mm_loadu_ps(column + total), _mm_loadu_ps(column));
+    peak = _mm256_max_epi32(peak, _mm256_and_si256(_mm256_castps_si256(legs[j]), signless));
+  }
+  if (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(peak, _mm256_set1_epi32(std::bit_cast<int>(0x1p120f))))))
+    return false;
+
+  const auto sum02 = _mm256_add_ps(legs[0], legs[2]);
+  const auto sum13 = _mm256_add_ps(legs[1], legs[3]);
+  const auto diff02 = _mm256_sub_ps(legs[0], legs[2]);
+  const auto diff13 = _mm256_sub_ps(legs[1], legs[3]);
+  const auto negate_imag = _mm256_set_m128(_mm_set1_ps(-0.0f), _mm_setzero_ps());
+  const auto rotate13 = _mm256_xor_ps(_mm256_permute2f128_ps(diff13, diff13, 0x01), negate_imag);
+  legs[0] = _mm256_add_ps(sum02, sum13);
+  legs[1] = _mm256_add_ps(diff02, rotate13);
+  legs[2] = _mm256_sub_ps(sum02, sum13);
+  legs[3] = _mm256_sub_ps(diff02, rotate13);
+
+  const auto negate_real = _mm256_set_m128(_mm_setzero_ps(), _mm_set1_ps(-0.0f));
+  for (int j = 1; j < 4; ++j) {
+    const int step = j * ts;
+    const auto* phases = tw + p * step;
+    const auto pairs = _mm256_castsi256_ps(_mm256_set_epi64x(std::bit_cast<std::int64_t>(phases[3 * step]),
+                                                            std::bit_cast<std::int64_t>(phases[2 * step]),
+                                                            std::bit_cast<std::int64_t>(phases[step]),
+                                                            std::bit_cast<std::int64_t>(phases[0])));
+    const auto low = _mm256_castps256_ps128(pairs), high = _mm256_extractf128_ps(pairs, 1);
+    const auto re = _mm_shuffle_ps(low, high, _MM_SHUFFLE(2, 0, 2, 0));
+    const auto im = _mm_shuffle_ps(low, high, _MM_SHUFFLE(3, 1, 3, 1));
+    const auto straight = _mm256_mul_ps(legs[j], _mm256_set_m128(re, re));
+    const auto crossed = _mm256_mul_ps(_mm256_permute2f128_ps(legs[j], legs[j], 0x01), _mm256_set_m128(im, im));
+    legs[j] = _mm256_add_ps(straight, _mm256_xor_ps(crossed, negate_real));
+  }
+
+  const auto lo01 = _mm256_unpacklo_ps(legs[0], legs[1]);
+  const auto hi01 = _mm256_unpackhi_ps(legs[0], legs[1]);
+  const auto lo23 = _mm256_unpacklo_ps(legs[2], legs[3]);
+  const auto hi23 = _mm256_unpackhi_ps(legs[2], legs[3]);
+  const auto row0 = _mm256_shuffle_ps(lo01, lo23, _MM_SHUFFLE(1, 0, 1, 0));
+  const auto row1 = _mm256_shuffle_ps(lo01, lo23, _MM_SHUFFLE(3, 2, 3, 2));
+  const auto row2 = _mm256_shuffle_ps(hi01, hi23, _MM_SHUFFLE(1, 0, 1, 0));
+  const auto row3 = _mm256_shuffle_ps(hi01, hi23, _MM_SHUFFLE(3, 2, 3, 2));
+  auto* output = y + 4 * p;
+  _mm256_storeu_ps(output, _mm256_permute2f128_ps(row0, row1, 0x20));
+  _mm256_storeu_ps(output + 8, _mm256_permute2f128_ps(row2, row3, 0x20));
+  _mm256_storeu_ps(output + total, _mm256_permute2f128_ps(row0, row1, 0x31));
+  _mm256_storeu_ps(output + total + 8, _mm256_permute2f128_ps(row2, row3, 0x31));
+  return true;
+}
+#endif
+
 template <int R>
 static void fft_stage(const float* x, float* y, int total, int m, int s, int ts) {
   const auto* tw = celt_tables.fft_twiddles.data();
@@ -10308,6 +10366,9 @@ static void fft_stage(const float* x, float* y, int total, int m, int s, int ts)
       for (; p + 4 <= m; p += 4) {
 #if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
         if (nearest && fft_radix4_lanes_neon(x, y, total, p, m, tw, ts))
+          continue;
+#elif defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
+        if (fft_radix4_lanes_avx2(x, y, total, p, m, tw, ts))
           continue;
 #endif
         fft_block<R, 4, true>(x, y, total, p, m, R * p, 1, R, tw, p, ts);
