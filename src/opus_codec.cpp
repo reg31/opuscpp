@@ -5787,10 +5787,43 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
     iy[0] += 2 * pulsesLeft;
     pulsesLeft = 0;
   }
+#if !(defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0)
   std::array<opus_val32, celt_max_band_samples> candidate_num;
+#endif
   for (int i = 0; i < pulsesLeft; ++i) {
     int best_id = 0;
     yy += 1;
+#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
+    const auto numerator = [&](int j) {
+      const auto score = xy + X[j];
+      return score * score;
+    };
+    opus_val32 best_num = numerator(0), best_den = yy + y[0];
+    const auto consider = [&](int index, float num, float den) {
+      if (best_den * num > den * best_num) {
+        best_num = num;
+        best_den = den;
+        best_id = index;
+      }
+    };
+    const auto xy4 = _mm_set1_ps(xy);
+    const auto yy4 = _mm_set1_ps(yy);
+    int candidate = 1;
+    for (; candidate + 4 <= N; candidate += 4) {
+      const auto scores = _mm_add_ps(xy4, _mm_loadu_ps(X + candidate));
+      const auto nums = _mm_mul_ps(scores, scores);
+      const auto dens = _mm_add_ps(yy4, _mm_loadu_ps(y.data() + candidate));
+      const auto lane = []<int I>(__m128 v) {
+        return _mm_cvtss_f32(_mm_shuffle_ps(v, v, _MM_SHUFFLE(I, I, I, I)));
+      };
+      consider(candidate, lane.template operator()<0>(nums), lane.template operator()<0>(dens));
+      consider(candidate + 1, lane.template operator()<1>(nums), lane.template operator()<1>(dens));
+      consider(candidate + 2, lane.template operator()<2>(nums), lane.template operator()<2>(dens));
+      consider(candidate + 3, lane.template operator()<3>(nums), lane.template operator()<3>(dens));
+    }
+    for (; candidate < N; ++candidate)
+      consider(candidate, numerator(candidate), yy + y[candidate]);
+#else
     for (int candidate = 0; candidate < N; ++candidate) {
       const opus_val32 rxy = xy + X[candidate];
       candidate_num[candidate] = rxy * rxy;
@@ -5804,6 +5837,7 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
         best_id = candidate;
       }
     }
+#endif
     xy += X[best_id];
     yy = best_den;
     y[best_id] += 2;
