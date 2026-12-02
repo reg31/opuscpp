@@ -16572,8 +16572,6 @@ static int silk_interpolate_four_neon(opus_int16* out, const opus_int16* input, 
 }
 #endif
 
-
-
 static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16* buf, opus_int32 max_index_Q16, opus_int32 index_increment_Q16) noexcept -> opus_int16* {
 #if defined(OPUSCPP_HAS_SIMD)
   constexpr int index_per_pair = 1 << 17;
