@@ -645,7 +645,7 @@ struct CeltEncoderInternal {
   float vbr_drift_resid;
   opus_val32 overlap_max;
   opus_val16 stereo_saving;
-  int intensity;
+  int intensity, intensity_history;
   celt_glog spec_avg;
   celt_glog signal_bw_retained[signal_bw_retained_bands];
   SignalBwTemporal signal_bw_temporal;
@@ -2791,6 +2791,7 @@ static void reset_vbr_budget(OpusEncoder* st) noexcept {
 }
 
 static void reset_signal_bandwidth(CeltEncoderInternal* celt_enc) noexcept {
+  celt_enc->intensity_history = celt_enc->intensity;
   std::fill_n(celt_enc->signal_bw_retained, signal_bw_retained_bands, signal_bw_retained_inactive);
   celt_enc->signal_bw_temporal.reset();
 }
@@ -5367,6 +5368,8 @@ static constexpr auto celt_qn_table = numeric_blob_array<opus_uint8>(
   return celt_udiv(static_cast<opus_uint32>(theta) * 16384U, static_cast<opus_uint32>(qn));
 }
 
+constexpr int celt_max_theta_intervals = 256;
+
 static int compute_qn(int N, int b, int offset, int pulse_cap, int stereo) {
   int N2 = 2 * N - 1;
   if (stereo && N == 2) {
@@ -5376,7 +5379,7 @@ static int compute_qn(int N, int b, int offset, int pulse_cap, int stereo) {
   qb = std::min(qb, b - pulse_cap - (4 << 3));
   qb = std::min(8 << 3, qb);
   const auto encoded_qn = celt_qn_table[static_cast<std::size_t>(std::max(0, qb))];
-  return encoded_qn == 0 ? 256 : encoded_qn;
+  return encoded_qn == 0 ? celt_max_theta_intervals : encoded_qn;
 }
 
 [[nodiscard]] static auto celt_isqrt32_runtime(opus_uint32 value) noexcept -> unsigned {
@@ -8511,10 +8514,26 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     empty_channel[0] = false;
     empty_channel[1] = false;
   }
-  const int analyzed_intensity = C == 2 ? std::clamp(hysteresis_decision(equiv_rate / 1000, stereo_intensity_table.thresholds,
-                                                                         stereo_intensity_table.hysteresis, st->intensity),
-                                                     start, end)
-                                        : 0;
+  const bool track_stereo_intensity = signal_bw_main && !hybrid && C == 2;
+  const auto rate_intensity = [&](int previous) {
+    return std::clamp(hysteresis_decision(equiv_rate / 1000, stereo_intensity_table.thresholds,
+                                          stereo_intensity_table.hysteresis, previous), start, end);
+  };
+  const int previous_intensity = track_stereo_intensity ? st->intensity_history : st->intensity;
+  const int requested_intensity = C == 2 ? rate_intensity(previous_intensity) : 0;
+  const bool stereo_onset = [&] {
+    if (!track_stereo_intensity || shortBlocks == 0 || st->consec_transient != 0 ||
+        requested_intensity <= st->intensity)
+      return false;
+    const int band = std::max(start, st->intensity);
+    const int first = eBands[band] << LM;
+    const int last = eBands[band + 1] << LM;
+    constexpr int theta_endpoint = (1 << 14) - (1 << 13) / celt_max_theta_intervals;
+    return (stereo_itheta(X + first, X + N + first, 1, last - first) >> 16) >= theta_endpoint;
+  }();
+  const int analyzed_intensity = C == 2 && !stereo_onset && previous_intensity != st->intensity
+                                     ? rate_intensity(st->intensity) : requested_intensity;
+
   const std::array<int, celt_default_nb_ebands> no_tf_change{};
   const int analyzed_dual_stereo = C == 2 && LM != 0 ? stereo_analysis_tf(X, LM, N, analyzed_intensity, 0, no_tf_change.data()) : 0;
   const int tf_coupled_end = C == 2 && analyzed_dual_stereo == 0 && empty_channel[0] == empty_channel[1] && !common_source ? analyzed_intensity : 0;
@@ -8767,6 +8786,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     restore_energy_stage();
   }
 
+  st->intensity_history = track_stereo_intensity ? requested_intensity : st->intensity;
   process_fine_energy<true>(start, end, oldBandE, error, fine_quant.data(), enc, C);
 
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
