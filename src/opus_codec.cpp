@@ -3926,6 +3926,10 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
                                                                       : 1105;
     st->bandwidth = std::min(st->bandwidth, std::max(detected_bandwidth_limit, bandwidth_floor(equiv_rate, st->stream_channels, st->mode == opus_mode_celt_only)));
   }
+  if (silent_input && st->prev_mode == opus_mode_silk_only && st->mode == opus_mode_silk_only &&
+      st->prev_framesize == frame_size) {
+    st->bandwidth = std::min(st->bandwidth, incoming_bandwidth);
+  }
   if (st->silk_mode.useInBandFEC && st->silk_mode.packetLossPercentage != 0 && st->mode != opus_mode_celt_only) {
     st->silk_mode.LBRR_coded = decide_fec(st->silk_mode, st->mode, st->bandwidth, equiv_rate);
   } else {
