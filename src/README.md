@@ -22,10 +22,9 @@ The qualified SIMD configurations are GCC 16.2 on Windows x86-64 and Clang 21
 from the Android NDK on AArch64. Use `-ffp-contract=off` when comparing
 floating-point results across builds.
 
-On Windows AVX2, the combined options improved Short64 and FEC24_60 encoding
-throughput by about 4–5% and accelerated the Music48 packet-loss replay. Ordinary
-Music48 playback averaged about 0.3% slower with results overlapping the
-identical-build control spread.
+The current Windows AVX2 benchmark measures opuscpp ahead of pinned official Opus in
+17/17 encoding cases and 17/17 decoding cases. [Full benchmark
+results](../tests/metrics/README.md).
 
 Separate A9 Pro tests measured 4.13% / 4.66% / 4.05% less encoding CPU time for the NEON
 paired forward pitch FFT and 0.96% / 1.04% / 1.14% less for the 5–7-lag correlation tail
