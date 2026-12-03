@@ -10211,6 +10211,23 @@ struct fft_stage_planes {
 
 static void fft_three_lanes(const fft_stage_planes& planes, kiss_twiddle_cpx first, kiss_twiddle_cpx second) {
   constexpr float s3 = 0.8660254037844386f;
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
+  const auto step = planes.input_stride;
+  const auto r0 = vld1q_f32(planes.real), r1 = vld1q_f32(planes.real + step), r2 = vld1q_f32(planes.real + 2 * step);
+  const auto i0 = vld1q_f32(planes.imag), i1 = vld1q_f32(planes.imag + step), i2 = vld1q_f32(planes.imag + 2 * step);
+  const auto sum_r = r1 + r2, sum_i = i1 + i2;
+  const auto dif_r = (r1 - r2) * s3, dif_i = (i1 - i2) * s3;
+  const auto mid_r = r0 - .5f * sum_r, mid_i = i0 - .5f * sum_i;
+  const auto store = [&](int digit, float32x4_t r, float32x4_t i, kiss_twiddle_cpx phase) {
+    const auto offset = digit * planes.output_stride;
+    vst1q_f32(planes.out_real + offset, r * phase.r - i * phase.i);
+    vst1q_f32(planes.out_imag + offset, r * phase.i + i * phase.r);
+  };
+  vst1q_f32(planes.out_real, r0 + sum_r);
+  vst1q_f32(planes.out_imag, i0 + sum_i);
+  store(1, mid_r + dif_i, mid_i - dif_r, first);
+  store(2, mid_r - dif_i, mid_i + dif_r, second);
+#else
   float real[3][4], imag[3][4];
   for (int lane = 0; lane < 4; ++lane) {
     const int step = planes.input_stride;
@@ -10238,6 +10255,7 @@ static void fft_three_lanes(const fft_stage_planes& planes, kiss_twiddle_cpx fir
       planes.out_imag[offset + lane] = r * phase.i + i * phase.r;
     }
   }
+#endif
 }
 
 static void fft_five_lanes(const fft_stage_planes& planes) {
