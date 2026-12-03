@@ -187,15 +187,15 @@ Both builds use `-O2 -DNDEBUG` with x86 SIMD enabled. Measurements use Windows M
 
 | Bitrate | Encode speed vs official | Decode speed vs official | opuscpp encode real-time | Official encode real-time | opuscpp decode real-time | Official decode real-time |
 |---:|---:|---:|---:|---:|---:|---:|
-| 16&nbsp;kbps | 1.191x | 2.158x | 289x | 242x | 1929x | 894x |
-| 24&nbsp;kbps | 1.275x | 1.534x | 282x | 221x | 1201x | 783x |
-| 32&nbsp;kbps | 1.247x | 1.506x | 279x | 224x | 1166x | 774x |
-| 48&nbsp;kbps | 1.228x | 1.454x | 251x | 204x | 973x | 669x |
-| 64&nbsp;kbps | 1.263x | 1.409x | 227x | 180x | 817x | 580x |
-| 96&nbsp;kbps | 1.270x | 1.419x | 182x | 143x | 633x | 446x |
-| 128&nbsp;kbps | 1.279x | 1.365x | 170x | 133x | 545x | 399x |
-| 192&nbsp;kbps | 1.241x | 1.322x | 150x | 121x | 451x | 341x |
-| 256&nbsp;kbps | 1.236x | 1.266x | 143x | 115x | 387x | 306x |
+| 16&nbsp;kbps | 1.229x | 2.187x | 262x | 213x | 1761x | 805x |
+| 24&nbsp;kbps | 1.278x | 1.490x | 254x | 199x | 1035x | 694x |
+| 32&nbsp;kbps | 1.313x | 1.553x | 251x | 191x | 1066x | 687x |
+| 48&nbsp;kbps | 1.261x | 1.422x | 223x | 177x | 823x | 579x |
+| 64&nbsp;kbps | 1.271x | 1.275x | 203x | 160x | 688x | 539x |
+| 96&nbsp;kbps | 1.327x | 1.431x | 167x | 126x | 559x | 391x |
+| 128&nbsp;kbps | 1.367x | 1.265x | 154x | 112x | 461x | 365x |
+| 192&nbsp;kbps | 1.197x | 1.362x | 131x | 109x | 392x | 288x |
+| 256&nbsp;kbps | 1.249x | 1.192x | 118x | 95x | 324x | 272x |
 
 ## Quality metrics vs official Opus
 
@@ -252,7 +252,7 @@ The on/off comparison uses mono speech mixed with sustained 6 dB white noise and
 
 The 15.5/20 kbps cases have PESQ-style gains +0.1725/+0.2049 and ViSQOL-style gains +0.1200/+0.1225. The boundary benchmark passes 25/25 rates.
 
-Across 246 on/off comparisons covering 41 clean/noisy/content conditions at 6 rates, 27 have negative PESQ-style deltas, 34 negative ViSQOL-style deltas, and 42 negative CELT-proxy deltas. All 12 fields are retained in `metrics/voice_denoise_broad.csv`.
+Across 246 on/off comparisons covering 41 clean/noisy/content conditions at 6 rates, 27 have negative PESQ-style deltas, 34 negative ViSQOL-style deltas, and 41 negative CELT-proxy deltas. All 12 fields are retained in `metrics/voice_denoise_broad.csv`.
 
 
 Encode overhead includes downstream coding work; timings are medians of nine 60-second runs after one warm-up.
@@ -261,15 +261,15 @@ Optional denoiser state: 76 bytes; state/bounds/reset coverage: 90 configuration
 
 | Bitrate | PESQ-style gain | ViSQOL-style gain | Encode overhead |
 |---:|---:|---:|---:|
-| 16&nbsp;kbps | +0.1904 | +0.1264 | 7.9% |
-| 24&nbsp;kbps | +0.2198 | +0.1198 | 12.1% |
-| 32&nbsp;kbps | +0.2053 | +0.1211 | 6.9% |
-| 48&nbsp;kbps | +0.2175 | +0.1209 | 6.4% |
-| 64&nbsp;kbps | +0.2095 | +0.1308 | 6.1% |
-| 96&nbsp;kbps | +0.2113 | +0.1597 | 7.1% |
-| 128&nbsp;kbps | +0.2127 | +0.1576 | 5.0% |
-| 192&nbsp;kbps | +0.2155 | +0.1583 | 6.2% |
-| 256&nbsp;kbps | +0.2156 | +0.1595 | 5.8% |
+| 16&nbsp;kbps | +0.1904 | +0.1264 | 17.2% |
+| 24&nbsp;kbps | +0.2198 | +0.1198 | -2.9% |
+| 32&nbsp;kbps | +0.2053 | +0.1211 | 17.7% |
+| 48&nbsp;kbps | +0.2175 | +0.1209 | 6.1% |
+| 64&nbsp;kbps | +0.2095 | +0.1308 | -0.2% |
+| 96&nbsp;kbps | +0.2113 | +0.1597 | 32.6% |
+| 128&nbsp;kbps | +0.2127 | +0.1576 | 18.3% |
+| 192&nbsp;kbps | +0.2155 | +0.1583 | 7.7% |
+| 256&nbsp;kbps | +0.2156 | +0.1595 | 5.0% |
 
 Sources: `metrics/voice_denoise_quality_voip.csv`, `metrics/voice_denoise_timing.csv`, `metrics/voice_denoise_boundary.csv`, and `metrics/voice_denoise_provenance.json`.
 
@@ -286,10 +286,10 @@ Memory uses 256 instances across three processes with FEC and denoising disabled
 
 | State | opuscpp | official Opus | Difference |
 |---:|---:|---:|---:|
-| Encoder mono | 18,752 B | 31,824 B | -41.1% |
-| Encoder stereo | 28,976 B | 48,928 B | -40.8% |
-| Decoder mono | 8,464 B | 18,464 B | -54.2% |
-| Decoder stereo | 17,536 B | 27,168 B | -35.5% |
+| Encoder mono | 18,688 B | 31,744 B | -41.1% |
+| Encoder stereo | 28,976 B | 48,880 B | -40.7% |
+| Decoder mono | 8,592 B | 18,416 B | -53.3% |
+| Decoder stereo | 17,600 B | 27,120 B | -35.1% |
 
 Source CSV:
 
@@ -299,5 +299,5 @@ Source CSV:
 
 | Build | Text | Data | Total measured image (text+data+bss) |
 |---:|---:|---:|---:|
-| Host MinGW GCC `-O2` | 426,200 B | 0 B | 446,872 B |
-| Android arm64 Clang `-O2` | 401,795 B | 152 B | 422,571 B |
+| Host MinGW GCC `-O2` | 432,760 B | 0 B | 453,432 B |
+| Android arm64 Clang `-O2` | 405,247 B | 152 B | 426,023 B |

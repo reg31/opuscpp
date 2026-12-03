@@ -1,7 +1,7 @@
 {
-  "source_commit": "17a7ddcd1625470d36ab2f174fecb7453598aaac",
-  "source_blob": "7dae34c17db4a4673c6d365dd2d080a1c6a5bbfd",
-  "source_sha256": "b2137da2a6c0b5aa96d9e35530cdda0797a9b7b9e646e428455525a9253b43fb",
+  "source_commit": "7181c40203cbb8d70e5f07c07af1bdfab782dbd3",
+  "source_blob": "432e021adfc486b8b938a734873502e67ad51723",
+  "source_sha256": "5c7e8c283868302b61eb046eef02727269988b0d927c356ef15360889d6bd01f",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -31,9 +31,9 @@
     "visqol_style": 49,
     "logband_corr": 51,
     "logband_error": 47,
-    "celt_quality": 103,
-    "celt_masked_error": 103,
-    "celt_highband_error": 157,
+    "celt_quality": 97,
+    "celt_masked_error": 97,
+    "celt_highband_error": 154,
     "stereo_width_error": 25
   },
   "publication_negatives": {
@@ -45,14 +45,14 @@
     "visqol_style": 58,
     "logband_corr": 73,
     "logband_error": 53,
-    "celt_quality": 109,
-    "celt_masked_error": 109,
-    "celt_highband_error": 164,
+    "celt_quality": 103,
+    "celt_masked_error": 103,
+    "celt_highband_error": 163,
     "stereo_width_error": 13
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "6bc07472b98813814f02e882e29529201614d58feb5ef446a6910b2b40075099",
-  "input_manifest_sha256": "981b29c9edff9869debd84558fcae0975604a21d1403afe55f784cae1936cc63",
+  "quality_binary_sha256": "7aad0f1713559a3ae93e84b5cf7c9f27e6b15711570a675bd1781fb3315b0199",
+  "input_manifest_sha256": "54527aa32427854ca3baa548981d361a79d1c8cae0de69a4269eceb83852c8c5",
   "published_encoder_complexity": 10,
   "complexities": [
     9,

@@ -1,12 +1,12 @@
 {
-  "source_commit": "17a7ddcd1625470d36ab2f174fecb7453598aaac",
-  "source_blob": "7dae34c17db4a4673c6d365dd2d080a1c6a5bbfd",
-  "source_sha256": "b2137da2a6c0b5aa96d9e35530cdda0797a9b7b9e646e428455525a9253b43fb",
+  "source_commit": "7181c40203cbb8d70e5f07c07af1bdfab782dbd3",
+  "source_blob": "432e021adfc486b8b938a734873502e67ad51723",
+  "source_sha256": "5c7e8c283868302b61eb046eef02727269988b0d927c356ef15360889d6bd01f",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
   "harness_sha256": "7c934cb1b7bfd959d5ffb51a01e62cad1b20bc90ab750c6608983343271268eb",
-  "binary_sha256": "71cf7defb3ca251950b963c9ee812d17549c457bba42253552b0898584d0ec3b",
+  "binary_sha256": "14dbf0c57deda851fbd7588a56cb30b46ddc556b4a960335adcd0da72c8a0d34",
   "application": "AUDIO",
   "channels": 2,
   "complexity": 10,
@@ -17,5 +17,1141 @@
   "isolated": true,
   "decoder_packets": "Same official packets for both decoders",
   "official_source_tree": "40b491d5e2ffd34f7b22c7592fb92ff2c66eb688",
-  "official_flags": "CMake Release -O2 -DNDEBUG with SIMD enabled; upstream AVX2 runtime selection"
+  "official_flags": "CMake Release -O2 -DNDEBUG with SIMD enabled; upstream AVX2 runtime selection",
+  "audio_timing_attempts": {
+    "selection": "Published the complete third AUDIO sweep from the same executable, compiler, affinity and priority. The first two sweeps and their individual repetitions are retained.",
+    "reason": "Two original AUDIO rows had a gap greater than 8% between the ratio of medians and the median of paired ratios. Both repeated on the second sweep. Host sampling ran during a final full AUDIO retest.",
+    "first_medians": [
+      {
+        "bitrate": "16000",
+        "encode_speedx": "1.043675",
+        "current_encode_ms": "262.693600",
+        "official_encode_ms": "274.166800",
+        "opuscpp_effective_kbps": "16.434533",
+        "official_effective_kbps": "16.461867",
+        "decode_speedx": "1.861821",
+        "current_decode_ms": "38.898000",
+        "official_decode_ms": "72.421100"
+      },
+      {
+        "bitrate": "24000",
+        "encode_speedx": "1.112919",
+        "current_encode_ms": "253.436400",
+        "official_encode_ms": "282.054300",
+        "opuscpp_effective_kbps": "24.463600",
+        "official_effective_kbps": "24.476533",
+        "decode_speedx": "1.417103",
+        "current_decode_ms": "56.757700",
+        "official_decode_ms": "80.431500"
+      },
+      {
+        "bitrate": "32000",
+        "encode_speedx": "1.327619",
+        "current_encode_ms": "241.437800",
+        "official_encode_ms": "320.537500",
+        "opuscpp_effective_kbps": "32.511200",
+        "official_effective_kbps": "32.512267",
+        "decode_speedx": "1.584873",
+        "current_decode_ms": "55.779800",
+        "official_decode_ms": "88.403900"
+      },
+      {
+        "bitrate": "48000",
+        "encode_speedx": "1.143292",
+        "current_encode_ms": "278.148100",
+        "official_encode_ms": "318.004600",
+        "opuscpp_effective_kbps": "48.400667",
+        "official_effective_kbps": "48.402267",
+        "decode_speedx": "1.438081",
+        "current_decode_ms": "68.789100",
+        "official_decode_ms": "98.924300"
+      },
+      {
+        "bitrate": "64000",
+        "encode_speedx": "1.387362",
+        "current_encode_ms": "288.928800",
+        "official_encode_ms": "400.848900",
+        "opuscpp_effective_kbps": "64.401067",
+        "official_effective_kbps": "64.402000",
+        "decode_speedx": "1.363920",
+        "current_decode_ms": "82.433300",
+        "official_decode_ms": "112.432400"
+      },
+      {
+        "bitrate": "96000",
+        "encode_speedx": "1.435811",
+        "current_encode_ms": "335.723200",
+        "official_encode_ms": "482.035200",
+        "opuscpp_effective_kbps": "96.400000",
+        "official_effective_kbps": "96.403733",
+        "decode_speedx": "1.323975",
+        "current_decode_ms": "107.638900",
+        "official_decode_ms": "142.511200"
+      },
+      {
+        "bitrate": "128000",
+        "encode_speedx": "1.277003",
+        "current_encode_ms": "396.065800",
+        "official_encode_ms": "505.777300",
+        "opuscpp_effective_kbps": "128.400000",
+        "official_effective_kbps": "128.405200",
+        "decode_speedx": "1.352711",
+        "current_decode_ms": "116.837700",
+        "official_decode_ms": "158.047700"
+      },
+      {
+        "bitrate": "192000",
+        "encode_speedx": "1.321922",
+        "current_encode_ms": "417.343400",
+        "official_encode_ms": "551.695600",
+        "opuscpp_effective_kbps": "192.400000",
+        "official_effective_kbps": "192.415600",
+        "decode_speedx": "1.551635",
+        "current_decode_ms": "139.470700",
+        "official_decode_ms": "216.407600"
+      },
+      {
+        "bitrate": "256000",
+        "encode_speedx": "1.131157",
+        "current_encode_ms": "487.901300",
+        "official_encode_ms": "551.893100",
+        "opuscpp_effective_kbps": "256.400000",
+        "official_effective_kbps": "256.436000",
+        "decode_speedx": "1.220450",
+        "current_decode_ms": "174.002800",
+        "official_decode_ms": "212.361800"
+      }
+    ],
+    "selected_medians": [
+      {
+        "bitrate": "16000",
+        "encode_speedx": "1.229417",
+        "current_encode_ms": "229.252900",
+        "official_encode_ms": "281.847300",
+        "opuscpp_effective_kbps": "16.434533",
+        "official_effective_kbps": "16.461867",
+        "decode_speedx": "2.187133",
+        "current_decode_ms": "34.075300",
+        "official_decode_ms": "74.527200"
+      },
+      {
+        "bitrate": "24000",
+        "encode_speedx": "1.278491",
+        "current_encode_ms": "236.202800",
+        "official_encode_ms": "301.983200",
+        "opuscpp_effective_kbps": "24.463600",
+        "official_effective_kbps": "24.476533",
+        "decode_speedx": "1.490451",
+        "current_decode_ms": "57.981900",
+        "official_decode_ms": "86.419200"
+      },
+      {
+        "bitrate": "32000",
+        "encode_speedx": "1.313441",
+        "current_encode_ms": "238.862200",
+        "official_encode_ms": "313.731500",
+        "opuscpp_effective_kbps": "32.511200",
+        "official_effective_kbps": "32.512267",
+        "decode_speedx": "1.552709",
+        "current_decode_ms": "56.259400",
+        "official_decode_ms": "87.354500"
+      },
+      {
+        "bitrate": "48000",
+        "encode_speedx": "1.261308",
+        "current_encode_ms": "268.864300",
+        "official_encode_ms": "339.120700",
+        "opuscpp_effective_kbps": "48.400667",
+        "official_effective_kbps": "48.402267",
+        "decode_speedx": "1.422346",
+        "current_decode_ms": "72.862600",
+        "official_decode_ms": "103.635800"
+      },
+      {
+        "bitrate": "64000",
+        "encode_speedx": "1.270797",
+        "current_encode_ms": "294.917600",
+        "official_encode_ms": "374.780500",
+        "opuscpp_effective_kbps": "64.401067",
+        "official_effective_kbps": "64.402000",
+        "decode_speedx": "1.275448",
+        "current_decode_ms": "87.268600",
+        "official_decode_ms": "111.306600"
+      },
+      {
+        "bitrate": "96000",
+        "encode_speedx": "1.327064",
+        "current_encode_ms": "359.409100",
+        "official_encode_ms": "476.958800",
+        "opuscpp_effective_kbps": "96.400000",
+        "official_effective_kbps": "96.403733",
+        "decode_speedx": "1.431404",
+        "current_decode_ms": "107.331200",
+        "official_decode_ms": "153.634300"
+      },
+      {
+        "bitrate": "128000",
+        "encode_speedx": "1.367270",
+        "current_encode_ms": "390.149000",
+        "official_encode_ms": "533.439000",
+        "opuscpp_effective_kbps": "128.400000",
+        "official_effective_kbps": "128.405200",
+        "decode_speedx": "1.265179",
+        "current_decode_ms": "130.012700",
+        "official_decode_ms": "164.489400"
+      },
+      {
+        "bitrate": "192000",
+        "encode_speedx": "1.196795",
+        "current_encode_ms": "458.609900",
+        "official_encode_ms": "548.862200",
+        "opuscpp_effective_kbps": "192.400000",
+        "official_effective_kbps": "192.415600",
+        "decode_speedx": "1.361681",
+        "current_decode_ms": "152.923700",
+        "official_decode_ms": "208.233300"
+      },
+      {
+        "bitrate": "256000",
+        "encode_speedx": "1.248713",
+        "current_encode_ms": "506.952800",
+        "official_encode_ms": "633.038600",
+        "opuscpp_effective_kbps": "256.400000",
+        "official_effective_kbps": "256.436000",
+        "decode_speedx": "1.192365",
+        "current_decode_ms": "185.169900",
+        "official_decode_ms": "220.790200"
+      }
+    ],
+    "first_raw": "timing_speed_first",
+    "selected_raw": "timing_speed",
+    "first_command": {
+      "argv": [
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261203-104055\\speed.exe"
+      ],
+      "started_utc": "2026-12-03T10:45:54.917023+00:00",
+      "elapsed_seconds": 87.00625990000844,
+      "exit": 0
+    },
+    "selected_command": {
+      "argv": [
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261203-104055\\speed.exe"
+      ],
+      "started_utc": "2026-12-03T10:52:32.305690+00:00",
+      "elapsed_seconds": 89.12886340000841,
+      "exit": 0
+    },
+    "second_medians": [
+      {
+        "bitrate": "16000",
+        "encode_speedx": "1.087185",
+        "current_encode_ms": "220.506900",
+        "official_encode_ms": "239.731900",
+        "opuscpp_effective_kbps": "16.434533",
+        "official_effective_kbps": "16.461867",
+        "decode_speedx": "1.842609",
+        "current_decode_ms": "34.676700",
+        "official_decode_ms": "63.895600"
+      },
+      {
+        "bitrate": "24000",
+        "encode_speedx": "1.118242",
+        "current_encode_ms": "240.257900",
+        "official_encode_ms": "268.666400",
+        "opuscpp_effective_kbps": "24.463600",
+        "official_effective_kbps": "24.476533",
+        "decode_speedx": "1.690397",
+        "current_decode_ms": "54.648300",
+        "official_decode_ms": "92.377300"
+      },
+      {
+        "bitrate": "32000",
+        "encode_speedx": "0.987197",
+        "current_encode_ms": "245.710500",
+        "official_encode_ms": "242.564600",
+        "opuscpp_effective_kbps": "32.511200",
+        "official_effective_kbps": "32.512267",
+        "decode_speedx": "1.474008",
+        "current_decode_ms": "56.749100",
+        "official_decode_ms": "83.648600"
+      },
+      {
+        "bitrate": "48000",
+        "encode_speedx": "1.262290",
+        "current_encode_ms": "223.839100",
+        "official_encode_ms": "282.549900",
+        "opuscpp_effective_kbps": "48.400667",
+        "official_effective_kbps": "48.402267",
+        "decode_speedx": "1.698807",
+        "current_decode_ms": "55.928300",
+        "official_decode_ms": "95.011400"
+      },
+      {
+        "bitrate": "64000",
+        "encode_speedx": "1.397478",
+        "current_encode_ms": "262.223200",
+        "official_encode_ms": "366.451100",
+        "opuscpp_effective_kbps": "64.401067",
+        "official_effective_kbps": "64.402000",
+        "decode_speedx": "1.348074",
+        "current_decode_ms": "78.703300",
+        "official_decode_ms": "106.097900"
+      },
+      {
+        "bitrate": "96000",
+        "encode_speedx": "1.347181",
+        "current_encode_ms": "301.598400",
+        "official_encode_ms": "406.307600",
+        "opuscpp_effective_kbps": "96.400000",
+        "official_effective_kbps": "96.403733",
+        "decode_speedx": "1.388733",
+        "current_decode_ms": "87.575500",
+        "official_decode_ms": "121.619000"
+      },
+      {
+        "bitrate": "128000",
+        "encode_speedx": "1.190640",
+        "current_encode_ms": "366.448400",
+        "official_encode_ms": "436.308000",
+        "opuscpp_effective_kbps": "128.400000",
+        "official_effective_kbps": "128.405200",
+        "decode_speedx": "1.309141",
+        "current_decode_ms": "109.549300",
+        "official_decode_ms": "143.415500"
+      },
+      {
+        "bitrate": "192000",
+        "encode_speedx": "1.166892",
+        "current_encode_ms": "419.688600",
+        "official_encode_ms": "489.731200",
+        "opuscpp_effective_kbps": "192.400000",
+        "official_effective_kbps": "192.415600",
+        "decode_speedx": "1.089899",
+        "current_decode_ms": "153.747200",
+        "official_decode_ms": "167.568900"
+      },
+      {
+        "bitrate": "256000",
+        "encode_speedx": "1.197695",
+        "current_encode_ms": "428.087600",
+        "official_encode_ms": "512.718400",
+        "opuscpp_effective_kbps": "256.400000",
+        "official_effective_kbps": "256.436000",
+        "decode_speedx": "1.249663",
+        "current_decode_ms": "136.902700",
+        "official_decode_ms": "171.082200"
+      }
+    ],
+    "second_raw": "timing_speed_second",
+    "second_command": {
+      "argv": [
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261203-104055\\speed.exe"
+      ],
+      "started_utc": "2026-12-03T10:49:23.432966+00:00",
+      "elapsed_seconds": 78.22003660000337,
+      "exit": 0
+    },
+    "aggregation_investigation": {
+      "recorded_utc": "2026-12-03T10:54:20.783617+00:00",
+      "source_head": "7181c40203cbb8d70e5f07c07af1bdfab782dbd3",
+      "summary": "The two statistics aggregate distinct repetitions because the codec timings rank the same repetitions differently.",
+      "limit": "The harness captures elapsed time and execution order. It does not capture frequency or scheduler activity, so it cannot establish a system-level cause for the variation.",
+      "first": {
+        "16000_decode": {
+          "published_ratio": 1.861821,
+          "paired_median": 2.157146224167933,
+          "relative_difference_pct": -13.690551936591488,
+          "wins": 9,
+          "current_median_repetition": 7,
+          "official_median_repetition": 2,
+          "paired_median_repetition": 8,
+          "current_median_ms": 38.898,
+          "official_median_ms": 72.4211,
+          "paired_ratio_min": 1.605778534923339,
+          "paired_ratio_max": 2.624231724859422,
+          "measured_order_medians": {
+            "opuscpp first": 2.029360296187989,
+            "official first": 2.157146224167933
+          },
+          "relative_ms_stddev_pct": {
+            "current_ms": 9.50502325269968,
+            "official_ms": 12.49998573220825
+          },
+          "repetitions": [
+            {
+              "repetition": 0,
+              "order": "opuscpp first",
+              "current_ms": 44.025,
+              "official_ms": 70.6944,
+              "paired_ratio": 1.605778534923339
+            },
+            {
+              "repetition": 1,
+              "order": "official first",
+              "current_ms": 39.0246,
+              "official_ms": 68.9953,
+              "paired_ratio": 1.767995059526555
+            },
+            {
+              "repetition": 2,
+              "order": "official first",
+              "current_ms": 35.9379,
+              "official_ms": 72.4211,
+              "paired_ratio": 2.015173396330893
+            },
+            {
+              "repetition": 3,
+              "order": "opuscpp first",
+              "current_ms": 31.5741,
+              "official_ms": 71.9089,
+              "paired_ratio": 2.277464757506944
+            },
+            {
+              "repetition": 4,
+              "order": "official first",
+              "current_ms": 32.1174,
+              "official_ms": 84.2835,
+              "paired_ratio": 2.624231724859422
+            },
+            {
+              "repetition": 5,
+              "order": "opuscpp first",
+              "current_ms": 38.8436,
+              "official_ms": 71.6276,
+              "paired_ratio": 1.8440000411908268
+            },
+            {
+              "repetition": 6,
+              "order": "official first",
+              "current_ms": 39.1018,
+              "official_ms": 96.1155,
+              "paired_ratio": 2.4580837710795924
+            },
+            {
+              "repetition": 7,
+              "order": "opuscpp first",
+              "current_ms": 38.898,
+              "official_ms": 86.1482,
+              "paired_ratio": 2.2147205511851507
+            },
+            {
+              "repetition": 8,
+              "order": "official first",
+              "current_ms": 39.8826,
+              "official_ms": 86.0326,
+              "paired_ratio": 2.157146224167933
+            }
+          ]
+        },
+        "32000_encode": {
+          "published_ratio": 1.327619,
+          "paired_median": 1.3826662656970494,
+          "relative_difference_pct": -3.9812402358206156,
+          "wins": 8,
+          "current_median_repetition": 7,
+          "official_median_repetition": 2,
+          "paired_median_repetition": 8,
+          "current_median_ms": 241.438,
+          "official_median_ms": 320.538,
+          "paired_ratio_min": 0.9286968012333238,
+          "paired_ratio_max": 1.5768318908533254,
+          "measured_order_medians": {
+            "opuscpp first": 1.322237350132193,
+            "official first": 1.3826662656970494
+          },
+          "relative_ms_stddev_pct": {
+            "current_ms": 10.510999557130143,
+            "official_ms": 8.460641189940016
+          },
+          "repetitions": [
+            {
+              "repetition": 0,
+              "order": "opuscpp first",
+              "current_ms": 244.405,
+              "official_ms": 302.917,
+              "paired_ratio": 1.2394059041345307
+            },
+            {
+              "repetition": 1,
+              "order": "official first",
+              "current_ms": 226.924,
+              "official_ms": 357.821,
+              "paired_ratio": 1.5768318908533254
+            },
+            {
+              "repetition": 2,
+              "order": "official first",
+              "current_ms": 225.917,
+              "official_ms": 320.538,
+              "paired_ratio": 1.4188308095450985
+            },
+            {
+              "repetition": 3,
+              "order": "opuscpp first",
+              "current_ms": 221.356,
+              "official_ms": 335.412,
+              "paired_ratio": 1.51526048537198
+            },
+            {
+              "repetition": 4,
+              "order": "official first",
+              "current_ms": 299.678,
+              "official_ms": 278.31,
+              "paired_ratio": 0.9286968012333238
+            },
+            {
+              "repetition": 5,
+              "order": "opuscpp first",
+              "current_ms": 261.8,
+              "official_ms": 280.814,
+              "paired_ratio": 1.072627960275019
+            },
+            {
+              "repetition": 6,
+              "order": "official first",
+              "current_ms": 269.76,
+              "official_ms": 347.623,
+              "paired_ratio": 1.2886380486358244
+            },
+            {
+              "repetition": 7,
+              "order": "opuscpp first",
+              "current_ms": 241.438,
+              "official_ms": 339.237,
+              "paired_ratio": 1.4050687961298554
+            },
+            {
+              "repetition": 8,
+              "order": "official first",
+              "current_ms": 219.468,
+              "official_ms": 303.451,
+              "paired_ratio": 1.3826662656970494
+            }
+          ]
+        },
+        "64000_encode": {
+          "published_ratio": 1.387362,
+          "paired_median": 1.2726630035974442,
+          "relative_difference_pct": 9.012519109798545,
+          "wins": 9,
+          "current_median_repetition": 2,
+          "official_median_repetition": 4,
+          "paired_median_repetition": 0,
+          "current_median_ms": 288.929,
+          "official_median_ms": 400.849,
+          "paired_ratio_min": 1.0864502307083779,
+          "paired_ratio_max": 1.5568091065136866,
+          "measured_order_medians": {
+            "opuscpp first": 1.3494235466015378,
+            "official first": 1.253160765319218
+          },
+          "relative_ms_stddev_pct": {
+            "current_ms": 8.025532236553856,
+            "official_ms": 7.592579081914931
+          },
+          "repetitions": [
+            {
+              "repetition": 0,
+              "order": "opuscpp first",
+              "current_ms": 335.238,
+              "official_ms": 426.645,
+              "paired_ratio": 1.2726630035974442
+            },
+            {
+              "repetition": 1,
+              "order": "official first",
+              "current_ms": 271.686,
+              "official_ms": 341.469,
+              "paired_ratio": 1.2568516596364923
+            },
+            {
+              "repetition": 2,
+              "order": "opuscpp first",
+              "current_ms": 288.929,
+              "official_ms": 401.549,
+              "paired_ratio": 1.3897843414818174
+            },
+            {
+              "repetition": 3,
+              "order": "official first",
+              "current_ms": 324.869,
+              "official_ms": 352.954,
+              "paired_ratio": 1.0864502307083779
+            },
+            {
+              "repetition": 4,
+              "order": "opuscpp first",
+              "current_ms": 330.698,
+              "official_ms": 400.849,
+              "paired_ratio": 1.2121301005751473
+            },
+            {
+              "repetition": 5,
+              "order": "official first",
+              "current_ms": 294.268,
+              "official_ms": 367.679,
+              "paired_ratio": 1.2494698710019438
+            },
+            {
+              "repetition": 6,
+              "order": "opuscpp first",
+              "current_ms": 285.865,
+              "official_ms": 417.416,
+              "paired_ratio": 1.4601857520158117
+            },
+            {
+              "repetition": 7,
+              "order": "official first",
+              "current_ms": 276.725,
+              "official_ms": 430.808,
+              "paired_ratio": 1.5568091065136866
+            },
+            {
+              "repetition": 8,
+              "order": "opuscpp first",
+              "current_ms": 281.289,
+              "official_ms": 379.578,
+              "paired_ratio": 1.3494235466015378
+            }
+          ]
+        }
+      },
+      "second": {
+        "16000_decode": {
+          "published_ratio": 1.842609,
+          "paired_median": 2.052191666324112,
+          "relative_difference_pct": -10.21262632352059,
+          "wins": 9,
+          "current_median_repetition": 3,
+          "official_median_repetition": 0,
+          "paired_median_repetition": 1,
+          "current_median_ms": 34.6767,
+          "official_median_ms": 63.8956,
+          "paired_ratio_min": 1.48294926169013,
+          "paired_ratio_max": 2.84572665527491,
+          "measured_order_medians": {
+            "opuscpp first": 2.0517567290036776,
+            "official first": 2.052191666324112
+          },
+          "relative_ms_stddev_pct": {
+            "current_ms": 18.56430642026138,
+            "official_ms": 28.107173530222546
+          },
+          "repetitions": [
+            {
+              "repetition": 0,
+              "order": "opuscpp first",
+              "current_ms": 28.0073,
+              "official_ms": 63.8956,
+              "paired_ratio": 2.2813909230807683
+            },
+            {
+              "repetition": 1,
+              "order": "official first",
+              "current_ms": 29.1924,
+              "official_ms": 59.9084,
+              "paired_ratio": 2.052191666324112
+            },
+            {
+              "repetition": 2,
+              "order": "official first",
+              "current_ms": 37.2066,
+              "official_ms": 55.1755,
+              "paired_ratio": 1.48294926169013
+            },
+            {
+              "repetition": 3,
+              "order": "opuscpp first",
+              "current_ms": 34.6767,
+              "official_ms": 58.1334,
+              "paired_ratio": 1.6764397996349136
+            },
+            {
+              "repetition": 4,
+              "order": "official first",
+              "current_ms": 27.8564,
+              "official_ms": 79.2717,
+              "paired_ratio": 2.84572665527491
+            },
+            {
+              "repetition": 5,
+              "order": "opuscpp first",
+              "current_ms": 33.1481,
+              "official_ms": 60.3999,
+              "paired_ratio": 1.822122534926587
+            },
+            {
+              "repetition": 6,
+              "order": "official first",
+              "current_ms": 46.8853,
+              "official_ms": 71.4591,
+              "paired_ratio": 1.5241258987358512
+            },
+            {
+              "repetition": 7,
+              "order": "opuscpp first",
+              "current_ms": 36.6362,
+              "official_ms": 87.3097,
+              "paired_ratio": 2.383153820538156
+            },
+            {
+              "repetition": 8,
+              "order": "official first",
+              "current_ms": 44.379,
+              "official_ms": 114.354,
+              "paired_ratio": 2.5767592780369095
+            }
+          ]
+        },
+        "32000_encode": {
+          "published_ratio": 0.987197,
+          "paired_median": 1.082706657498463,
+          "relative_difference_pct": -8.821378979892213,
+          "wins": 6,
+          "current_median_repetition": 1,
+          "official_median_repetition": 4,
+          "paired_median_repetition": 6,
+          "current_median_ms": 245.71,
+          "official_median_ms": 242.565,
+          "paired_ratio_min": 0.5972479865349929,
+          "paired_ratio_max": 1.2438801861021,
+          "measured_order_medians": {
+            "opuscpp first": 1.1049174700529663,
+            "official first": 1.082706657498463
+          },
+          "relative_ms_stddev_pct": {
+            "current_ms": 24.244530762927106,
+            "official_ms": 17.838474261738558
+          },
+          "repetitions": [
+            {
+              "repetition": 0,
+              "order": "opuscpp first",
+              "current_ms": 222.817,
+              "official_ms": 263.041,
+              "paired_ratio": 1.1805248253050709
+            },
+            {
+              "repetition": 1,
+              "order": "official first",
+              "current_ms": 245.71,
+              "official_ms": 230.157,
+              "paired_ratio": 0.9367018029384233
+            },
+            {
+              "repetition": 2,
+              "order": "official first",
+              "current_ms": 235.381,
+              "official_ms": 229.501,
+              "paired_ratio": 0.9750192241514821
+            },
+            {
+              "repetition": 3,
+              "order": "opuscpp first",
+              "current_ms": 187.424,
+              "official_ms": 233.133,
+              "paired_ratio": 1.2438801861021
+            },
+            {
+              "repetition": 4,
+              "order": "official first",
+              "current_ms": 198.531,
+              "official_ms": 242.565,
+              "paired_ratio": 1.2217991144959728
+            },
+            {
+              "repetition": 5,
+              "order": "opuscpp first",
+              "current_ms": 389.751,
+              "official_ms": 232.778,
+              "paired_ratio": 0.5972479865349929
+            },
+            {
+              "repetition": 6,
+              "order": "official first",
+              "current_ms": 274.863,
+              "official_ms": 297.596,
+              "paired_ratio": 1.082706657498463
+            },
+            {
+              "repetition": 7,
+              "order": "opuscpp first",
+              "current_ms": 314.806,
+              "official_ms": 324.033,
+              "paired_ratio": 1.0293101148008617
+            },
+            {
+              "repetition": 8,
+              "order": "official first",
+              "current_ms": 285.794,
+              "official_ms": 350.47,
+              "paired_ratio": 1.2263028615016411
+            }
+          ]
+        },
+        "64000_encode": {
+          "published_ratio": 1.397478,
+          "paired_median": 1.2629867592793573,
+          "relative_difference_pct": 10.648665928800515,
+          "wins": 6,
+          "current_median_repetition": 4,
+          "official_median_repetition": 6,
+          "paired_median_repetition": 0,
+          "current_median_ms": 262.223,
+          "official_median_ms": 366.451,
+          "paired_ratio_min": 0.962925688459113,
+          "paired_ratio_max": 1.85165767409603,
+          "measured_order_medians": {
+            "opuscpp first": 1.1097653523909037,
+            "official first": 1.3425090318646289
+          },
+          "relative_ms_stddev_pct": {
+            "current_ms": 23.57306425125579,
+            "official_ms": 15.48274211185674
+          },
+          "repetitions": [
+            {
+              "repetition": 0,
+              "order": "opuscpp first",
+              "current_ms": 230.35,
+              "official_ms": 290.929,
+              "paired_ratio": 1.2629867592793573
+            },
+            {
+              "repetition": 1,
+              "order": "official first",
+              "current_ms": 221.163,
+              "official_ms": 280.044,
+              "paired_ratio": 1.266233501987222
+            },
+            {
+              "repetition": 2,
+              "order": "opuscpp first",
+              "current_ms": 244.367,
+              "official_ms": 384.658,
+              "paired_ratio": 1.5740996124681321
+            },
+            {
+              "repetition": 3,
+              "order": "official first",
+              "current_ms": 314.84,
+              "official_ms": 308.807,
+              "paired_ratio": 0.9808378859103037
+            },
+            {
+              "repetition": 4,
+              "order": "opuscpp first",
+              "current_ms": 262.223,
+              "official_ms": 291.006,
+              "paired_ratio": 1.1097653523909037
+            },
+            {
+              "repetition": 5,
+              "order": "official first",
+              "current_ms": 242.237,
+              "official_ms": 448.54,
+              "paired_ratio": 1.85165767409603
+            },
+            {
+              "repetition": 6,
+              "order": "opuscpp first",
+              "current_ms": 380.56,
+              "official_ms": 366.451,
+              "paired_ratio": 0.962925688459113
+            },
+            {
+              "repetition": 7,
+              "order": "official first",
+              "current_ms": 281.923,
+              "official_ms": 399.988,
+              "paired_ratio": 1.418784561742036
+            },
+            {
+              "repetition": 8,
+              "order": "opuscpp first",
+              "current_ms": 400.394,
+              "official_ms": 391.796,
+              "paired_ratio": 0.9785261517405356
+            }
+          ]
+        }
+      },
+      "third": {
+        "16000_decode": {
+          "published_ratio": 2.187133,
+          "paired_median": 2.187132615120043,
+          "relative_difference_pct": 1.759746777185711e-05,
+          "wins": 9,
+          "current_median_repetition": 2,
+          "official_median_repetition": 2,
+          "paired_median_repetition": 2,
+          "current_median_ms": 34.0753,
+          "official_median_ms": 74.5272,
+          "paired_ratio_min": 1.7970901946566196,
+          "paired_ratio_max": 2.9715718446959922,
+          "measured_order_medians": {
+            "opuscpp first": 2.1917798140643177,
+            "official first": 2.187132615120043
+          },
+          "relative_ms_stddev_pct": {
+            "current_ms": 15.634605369104882,
+            "official_ms": 12.576941195866148
+          },
+          "repetitions": [
+            {
+              "repetition": 0,
+              "order": "opuscpp first",
+              "current_ms": 40.8206,
+              "official_ms": 73.3583,
+              "paired_ratio": 1.7970901946566196
+            },
+            {
+              "repetition": 1,
+              "order": "official first",
+              "current_ms": 34.0823,
+              "official_ms": 77.8152,
+              "paired_ratio": 2.2831557729378598
+            },
+            {
+              "repetition": 2,
+              "order": "official first",
+              "current_ms": 34.0753,
+              "official_ms": 74.5272,
+              "paired_ratio": 2.187132615120043
+            },
+            {
+              "repetition": 3,
+              "order": "opuscpp first",
+              "current_ms": 32.5452,
+              "official_ms": 96.7104,
+              "paired_ratio": 2.9715718446959922
+            },
+            {
+              "repetition": 4,
+              "order": "official first",
+              "current_ms": 35.5436,
+              "official_ms": 72.2784,
+              "paired_ratio": 2.033513769004828
+            },
+            {
+              "repetition": 5,
+              "order": "opuscpp first",
+              "current_ms": 33.8715,
+              "official_ms": 74.4183,
+              "paired_ratio": 2.1970771887870337
+            },
+            {
+              "repetition": 6,
+              "order": "official first",
+              "current_ms": 33.2094,
+              "official_ms": 76.1311,
+              "paired_ratio": 2.2924563527194106
+            },
+            {
+              "repetition": 7,
+              "order": "opuscpp first",
+              "current_ms": 33.5238,
+              "official_ms": 73.2992,
+              "paired_ratio": 2.186482439341602
+            },
+            {
+              "repetition": 8,
+              "order": "official first",
+              "current_ms": 49.99,
+              "official_ms": 96.8626,
+              "paired_ratio": 1.9376395279055811
+            }
+          ]
+        },
+        "32000_encode": {
+          "published_ratio": 1.313441,
+          "paired_median": 1.2620048396145054,
+          "relative_difference_pct": 4.075749852211863,
+          "wins": 9,
+          "current_median_repetition": 6,
+          "official_median_repetition": 0,
+          "paired_median_repetition": 6,
+          "current_median_ms": 238.862,
+          "official_median_ms": 313.731,
+          "paired_ratio_min": 1.1270585419592358,
+          "paired_ratio_max": 1.5044751863326689,
+          "measured_order_medians": {
+            "opuscpp first": 1.2596736404591136,
+            "official first": 1.2620048396145054
+          },
+          "relative_ms_stddev_pct": {
+            "current_ms": 7.863013698565603,
+            "official_ms": 9.272542559757072
+          },
+          "repetitions": [
+            {
+              "repetition": 0,
+              "order": "opuscpp first",
+              "current_ms": 264.062,
+              "official_ms": 313.731,
+              "paired_ratio": 1.188095977459839
+            },
+            {
+              "repetition": 1,
+              "order": "official first",
+              "current_ms": 267.135,
+              "official_ms": 343.355,
+              "paired_ratio": 1.2853238999007994
+            },
+            {
+              "repetition": 2,
+              "order": "official first",
+              "current_ms": 232.133,
+              "official_ms": 282.611,
+              "paired_ratio": 1.21745292569346
+            },
+            {
+              "repetition": 3,
+              "order": "opuscpp first",
+              "current_ms": 222.967,
+              "official_ms": 282.75,
+              "paired_ratio": 1.2681248794664681
+            },
+            {
+              "repetition": 4,
+              "order": "official first",
+              "current_ms": 234.516,
+              "official_ms": 338.793,
+              "paired_ratio": 1.444647699943714
+            },
+            {
+              "repetition": 5,
+              "order": "opuscpp first",
+              "current_ms": 249.822,
+              "official_ms": 375.851,
+              "paired_ratio": 1.5044751863326689
+            },
+            {
+              "repetition": 6,
+              "order": "official first",
+              "current_ms": 238.862,
+              "official_ms": 301.445,
+              "paired_ratio": 1.2620048396145054
+            },
+            {
+              "repetition": 7,
+              "order": "opuscpp first",
+              "current_ms": 238.056,
+              "official_ms": 297.861,
+              "paired_ratio": 1.2512224014517592
+            },
+            {
+              "repetition": 8,
+              "order": "official first",
+              "current_ms": 284.121,
+              "official_ms": 320.221,
+              "paired_ratio": 1.1270585419592358
+            }
+          ]
+        },
+        "64000_encode": {
+          "published_ratio": 1.270797,
+          "paired_median": 1.2422595154677107,
+          "relative_difference_pct": 2.297224064453629,
+          "wins": 9,
+          "current_median_repetition": 8,
+          "official_median_repetition": 6,
+          "paired_median_repetition": 6,
+          "current_median_ms": 294.918,
+          "official_median_ms": 374.781,
+          "paired_ratio_min": 1.0890363021395368,
+          "paired_ratio_max": 1.4307251584083902,
+          "measured_order_medians": {
+            "opuscpp first": 1.2422595154677107,
+            "official first": 1.2575068411135
+          },
+          "relative_ms_stddev_pct": {
+            "current_ms": 7.482755393770442,
+            "official_ms": 5.295423267578461
+          },
+          "repetitions": [
+            {
+              "repetition": 0,
+              "order": "opuscpp first",
+              "current_ms": 283.627,
+              "official_ms": 400.951,
+              "paired_ratio": 1.4136559636423895
+            },
+            {
+              "repetition": 1,
+              "order": "official first",
+              "current_ms": 307.307,
+              "official_ms": 348.566,
+              "paired_ratio": 1.1342598769308865
+            },
+            {
+              "repetition": 2,
+              "order": "opuscpp first",
+              "current_ms": 305.766,
+              "official_ms": 366.973,
+              "paired_ratio": 1.2001759515446453
+            },
+            {
+              "repetition": 3,
+              "order": "official first",
+              "current_ms": 280.232,
+              "official_ms": 357.056,
+              "paired_ratio": 1.2741442804533385
+            },
+            {
+              "repetition": 4,
+              "order": "opuscpp first",
+              "current_ms": 358.629,
+              "official_ms": 390.56,
+              "paired_ratio": 1.0890363021395368
+            },
+            {
+              "repetition": 5,
+              "order": "official first",
+              "current_ms": 288.337,
+              "official_ms": 412.531,
+              "paired_ratio": 1.4307251584083902
+            },
+            {
+              "repetition": 6,
+              "order": "opuscpp first",
+              "current_ms": 301.693,
+              "official_ms": 374.781,
+              "paired_ratio": 1.2422595154677107
+            },
+            {
+              "repetition": 7,
+              "order": "official first",
+              "current_ms": 292.615,
+              "official_ms": 363.097,
+              "paired_ratio": 1.2408694017736615
+            },
+            {
+              "repetition": 8,
+              "order": "opuscpp first",
+              "current_ms": 294.918,
+              "official_ms": 381.575,
+              "paired_ratio": 1.2938342183250937
+            }
+          ]
+        }
+      }
+    },
+    "host_load": {
+      "samples": 30,
+      "sample_interval_seconds": 3,
+      "vmware_average_logical_cpus": 2.9703577699393233,
+      "vmware_interval_logical_cpu_range": [
+        2.3162780100711564,
+        4.541618541081395
+      ],
+      "cpu_0_busy_percent_range": [
+        100.0,
+        100.0
+      ],
+      "cpu_0_busy_percent_median": 100.0,
+      "raw_host_samples_sha256": "0a30e6f1790c0097ca01b8202ee55768f09a1ada285fd906e58361392820c381",
+      "interpretation": "VMware was active during the measured pass. The system counters are aggregated over three seconds and do not identify why an individual codec interval varied."
+    }
+  }
 }

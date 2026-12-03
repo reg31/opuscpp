@@ -1,11 +1,11 @@
 {
-  "source_commit": "17a7ddcd1625470d36ab2f174fecb7453598aaac",
-  "source_blob": "7dae34c17db4a4673c6d365dd2d080a1c6a5bbfd",
-  "source_sha256": "b2137da2a6c0b5aa96d9e35530cdda0797a9b7b9e646e428455525a9253b43fb",
+  "source_commit": "7181c40203cbb8d70e5f07c07af1bdfab782dbd3",
+  "source_blob": "432e021adfc486b8b938a734873502e67ad51723",
+  "source_sha256": "5c7e8c283868302b61eb046eef02727269988b0d927c356ef15360889d6bd01f",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
-  "source_root": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261202-173255\\snapshot",
+  "source_root": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261203-104055\\snapshot",
   "setup_helper_sha256": "49cba93e41462cc308edbb98cfb4a234af31e17676cddb1e8b15f49669c77aab",
   "opus_compare_sha256": "a4889f7bbb082167e895723d0155090d8901faa3b70ae2d5f740cb915fca7c2c",
   "vector_file_hashes": {
@@ -216,7 +216,7 @@
         "testvector12_2ch"
       ],
       "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
-      "audit_sha256": "c46ee8be6ac1a6143073da4206c41f8276b46f064b083b95cf6238f836d89735"
+      "audit_sha256": "9da626d6778c8f44e19007f0403d7ec5ae358ea76c8f5024f5371b40d0f046e6"
     },
     "same_misses": true
   },
@@ -228,7 +228,7 @@
     },
     "native_off_waveform": {
       "status": "MEASURED",
-      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261202-173255\\official\\libopus.a",
+      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261203-104055\\official\\libopus.a",
       "configured_official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
       "scope": "Independent fresh 48kHz Float32 Native/OFF decoder defaults per case, continuous same packets, decode_fec=0, raw frame support without lookahead crop; numeric errors exclude reported nonfinite pairs.",
       "acceptance_threshold": null,
@@ -237,12 +237,12 @@
       "frames_expected": 384750,
       "frames_compared": 384750,
       "samples": 246228960,
-      "differing_samples": 124567834,
+      "differing_samples": 124569913,
       "nonfinite_samples": 0,
       "native_return_mismatches": 0,
       "official_return_mismatches": 0,
       "max_absolute_error": 2.980232238769531e-07,
-      "sum_square_error": 3.5634204782738157e-09,
+      "sum_square_error": 3.5634360255206153e-09,
       "bit_exact_cases": 0,
       "records": [
         {
@@ -1488,14 +1488,14 @@
           "frames_expected": 2729,
           "frames_compared": 2729,
           "samples": 2619840,
-          "differing_samples": 820571,
+          "differing_samples": 821539,
           "nonfinite_samples": 0,
           "native_return_mismatches": 0,
           "official_return_mismatches": 0,
           "coded_mono_packets": 2729,
           "coded_stereo_packets": 0,
-          "max_absolute_error": 4.0978193283081055e-08,
-          "sum_square_error": 2.1467759749683946e-12,
+          "max_absolute_error": 3.725290298461914e-08,
+          "sum_square_error": 2.1915724209221303e-12,
           "bit_exact": false,
           "case": "clip=testvector08.dec scenario=voip-20ms-vbr frames=2729"
         },
@@ -1510,14 +1510,14 @@
           "frames_expected": 2729,
           "frames_compared": 2729,
           "samples": 2619840,
-          "differing_samples": 1180164,
+          "differing_samples": 1180194,
           "nonfinite_samples": 0,
           "native_return_mismatches": 0,
           "official_return_mismatches": 0,
           "coded_mono_packets": 2729,
           "coded_stereo_packets": 0,
           "max_absolute_error": 4.470348358154297e-08,
-          "sum_square_error": 4.113457802902729e-12,
+          "sum_square_error": 4.094230711640097e-12,
           "bit_exact": false,
           "case": "clip=testvector08.dec scenario=audio-20ms-cbr frames=2729"
         },
@@ -1664,14 +1664,14 @@
           "frames_expected": 2757,
           "frames_compared": 2757,
           "samples": 2646720,
-          "differing_samples": 858151,
+          "differing_samples": 859232,
           "nonfinite_samples": 0,
           "native_return_mismatches": 0,
           "official_return_mismatches": 0,
           "coded_mono_packets": 2757,
           "coded_stereo_packets": 0,
           "max_absolute_error": 8.195638656616211e-08,
-          "sum_square_error": 6.2932769366333355e-12,
+          "sum_square_error": 6.2832548287417845e-12,
           "bit_exact": false,
           "case": "clip=testvector09.dec scenario=voip-20ms-vbr frames=2757"
         },
@@ -2402,7 +2402,7 @@
       "exit": 0
     },
     "voice_denoise_state": {
-      "stdout": "Low-rate and small-packet silence/re-entry: 6 cases passed\nBroadband model exercised in 66 configurations\nDenoiser state, bounds and roundtrip: 90 cases passed; state=76 bytes\n",
+      "stdout": "Low-rate and small-packet silence/re-entry: 6 cases passed\nBroadband model exercised in 84 configurations\nDenoiser state, bounds and roundtrip: 90 cases passed; state=76 bytes\n",
       "exit": 0
     },
     "dtx_vs_official": {
@@ -2424,7 +2424,7 @@
       "exit": 0
     },
     "voice_denoise_state": {
-      "stdout": "Low-rate and small-packet silence/re-entry: 6 cases passed\nBroadband model exercised in 66 configurations\nDenoiser state, bounds and roundtrip: 90 cases passed; state=76 bytes\n",
+      "stdout": "Low-rate and small-packet silence/re-entry: 6 cases passed\nBroadband model exercised in 84 configurations\nDenoiser state, bounds and roundtrip: 90 cases passed; state=76 bytes\n",
       "exit": 0
     },
     "transient_invariant": {
