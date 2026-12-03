@@ -4852,12 +4852,18 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
 
   const bool stable_high_band = state->initialized &&
                                 std::min(energy[2], state->previous_high_energy) > .72f * std::max(energy[2], state->previous_high_energy);
+  const int reference_frame_size = st->Fs / 50;
+  const auto frame_rate_for = [&](opus_val16 rate) {
+    return frame_size == reference_frame_size
+               ? rate
+               : 1.f - std::pow(1.f - rate, static_cast<float>(frame_size) / static_cast<float>(reference_frame_size));
+  };
   if (broadband) {
     const auto fractions = voice_denoise_noise_weights(coefficients);
     const float high = fractions[2];
     const float observed = energy[2] / high;
     if (observed < state->noise_variance || (noise_shape && stable_high_band)) {
-      const float rate = observed < state->noise_variance ? .25f : .008f;
+      const float rate = frame_rate_for(observed < state->noise_variance ? .25f : .008f);
       state->noise_variance += rate * (observed - state->noise_variance);
     }
     for (int band = 0; band < 3; ++band)
@@ -4890,7 +4896,6 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     state->initialized = true;
     return;
   }
-  const int reference_frame_size = st->Fs / 50;
   const int confirmation_samples = 6 * reference_frame_size;
   state->evidence_samples = noise_shape && stable_high_band
                                 ? std::min(8 * reference_frame_size, state->evidence_samples + frame_size)
@@ -4905,8 +4910,8 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     if (!state->initialized) {
       state->noise_energy[band] = energy[band];
     } else {
-      const auto rate = energy[band] < state->noise_energy[band] ? .25f : noise_shape && stable_high_band ? .008f
-                                                                                                          : .0005f;
+      const auto rate = frame_rate_for(energy[band] < state->noise_energy[band] ? .25f : noise_shape && stable_high_band ? .008f
+                                                                                                                         : .0005f);
       state->noise_energy[band] += rate * (energy[band] - state->noise_energy[band]);
     }
   }
@@ -4918,7 +4923,7 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
                                    : st->lightweight_voice_score_Q7 > 32
                                        ? std::min(std::clamp((metrics.mono_diff_ratio - 1.8f) * 5.f, 0.f, 1.f), std::clamp((metrics.mono_zero_cross_rate - .46f) * 25.f, 0.f, 1.f))
                                        : std::min(std::clamp((metrics.mono_diff_ratio - .35f) / .30f, 0.f, 1.f), std::clamp((metrics.mono_zero_cross_rate - .18f) / .24f, 0.f, 1.f));
-  state->confidence += noise_shape ? .35f * (observed_confidence - state->confidence) : -.15f * state->confidence;
+  state->confidence += noise_shape ? frame_rate_for(.35f) * (observed_confidence - state->confidence) : -frame_rate_for(.15f) * state->confidence;
   const auto noise_fraction = (state->noise_energy[0] + state->noise_energy[1] + state->noise_energy[2]) /
                               (energy[0] + energy[1] + energy[2] + 1e-20f);
   const auto raw_confidence = state->confidence * std::clamp((noise_fraction - .45f) / .35f, 0.f, 1.f);
@@ -4933,7 +4938,7 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     const auto ratio = std::clamp(state->noise_energy[band] / (energy[band] + 1e-20f), 0.f, 1.f);
     const auto attenuation = strength[band] * ratio * denoise_confidence;
     const auto desired = state->hold_samples > 0 ? std::max(floor[band], 1.f - attenuation) : 1.f;
-    const auto rate = desired < state->target_gain[band] ? .35f : .65f;
+    const auto rate = frame_rate_for(desired < state->target_gain[band] ? .35f : .65f);
     state->target_gain[band] += rate * (desired - state->target_gain[band]);
   }
   if (state->model == VoiceDenoiseModel::undecided && state->evidence_samples >= confirmation_samples) {
