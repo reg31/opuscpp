@@ -31,9 +31,49 @@ void fill_tone(std::array<opus_int16, frame_size>& pcm, double& phase, double fr
   }
 }
 
+void check_dtx_mode_change() {
+  auto encoder = make_opus_encoder(sample_rate, 1, OPUS_APPLICATION_VOIP, nullptr);
+  auto decoder = make_opus_decoder(sample_rate, 1, nullptr);
+  require(encoder && decoder);
+  require(opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(12000)) == OPUS_OK);
+  require(opus_encoder_ctl(encoder.get(), OPUS_SET_DTX(1)) == OPUS_OK);
+  std::array<opus_int16, frame_size> input{}, output{};
+  std::array<unsigned char, 1276> packet{};
+  double phase = 0;
+  auto encode_and_decode = [&] {
+    const int length = opus_encode(encoder.get(), input.data(), frame_size, packet.data(), packet.size());
+    require(length > 0);
+    require(opus_decode(decoder.get(), packet.data(), length, output.data(), frame_size, 0) == frame_size);
+    return length;
+  };
+  for (int i = 0; i < 15; ++i) {
+    fill_tone(input, phase, 180.0, 9000.0);
+    require(encode_and_decode() > 1);
+  }
+  input.fill(0);
+  int length = 0;
+  for (int i = 0; i < 16 && length != 1; ++i)
+    length = encode_and_decode();
+  require(length == 1 && (packet[0] & 0x80) == 0);
+
+  require(opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(72000)) == OPUS_OK);
+  for (int i = 0; i < 25; ++i) {
+    encode_and_decode();
+    require((packet[0] & 0x80) == 0);
+  }
+  for (int i = 0; i < 12; ++i) {
+    fill_tone(input, phase, 180.0, 9000.0);
+    require(encode_and_decode() > 1);
+  }
+  opus_int32 in_dtx = 1;
+  require(opus_encoder_ctl(encoder.get(), OPUS_GET_IN_DTX(&in_dtx)) == OPUS_OK && in_dtx == 0);
+  require((packet[0] & 0x80) != 0);
+}
+
 }
 
 int main() {
+  check_dtx_mode_change();
   int error = OPUS_OK;
   auto encoder = make_opus_encoder(sample_rate, 1, OPUS_APPLICATION_VOIP, &error);
   auto decoder = make_opus_decoder(sample_rate, 1, &error);

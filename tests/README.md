@@ -56,6 +56,9 @@ Install the following yourself:
 
 ## Official comparison setup
 
+The [December 2026 upstream sync](metrics/upstream_sync_2026-12-03.md)
+records the changes reviewed and the new Xiph `main` reference at `20d68ddd`.
+
 ### Option 1 - Run the setup script (recommended)
 
 This script can:
@@ -77,7 +80,7 @@ Windows:
 py tests\scripts\setup_official_compare.py --cxx g++
 ```
 
-By default it downloads the RFC 6716 vector bundle. To fetch both the RFC 6716 and RFC 8251 bundles:
+By default it downloads the current RFC 8251 vector bundle. To also fetch the legacy RFC 6716 bundle:
 
 ```bash
 python3 tests/scripts/setup_official_compare.py --download-vectors both
