@@ -16921,6 +16921,55 @@ static int silk_interpolate_four_neon(opus_int16* out, const opus_int16* input, 
 }
 #endif
 
+#if defined(OPUSCPP_SIMD_AVX2)
+static int silk_interpolate_eight_avx2(opus_int16* out, const opus_int16* input, int count) noexcept {
+  static constexpr auto masks = [] {
+    std::array<std::array<std::array<unsigned char, 16>, 3>, 3> result{};
+    for (int block = 0; block < 3; ++block) {
+      for (int phase = 0; phase < 3; ++phase) {
+        result[block][phase].fill(0x80);
+        for (int lane = 0; lane < 8; ++lane) {
+          const int output_index = 8 * block + lane;
+          if (output_index % 3 == phase) {
+            result[block][phase][2 * lane] = static_cast<unsigned char>(2 * (output_index / 3));
+            result[block][phase][2 * lane + 1] = static_cast<unsigned char>(2 * (output_index / 3) + 1);
+          }
+        }
+      }
+    }
+    return result;
+  }();
+  const auto dot = [](const opus_int16* window, const auto& weights) {
+    auto sum = _mm256_setzero_si256();
+    for (int pair = 0; pair < 4; ++pair) {
+      const auto samples = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(window + 2 * pair));
+      const auto coeffs = _mm256_set1_epi32(std::bit_cast<opus_int32>(std::array{weights[2 * pair], weights[2 * pair + 1]}));
+      sum = _mm256_add_epi32(sum, _mm256_madd_epi16(samples, coeffs));
+    }
+    const auto rounded = _mm256_srai_epi32(_mm256_add_epi32(_mm256_srai_epi32(sum, 14), _mm256_set1_epi32(1)), 1);
+    return _mm_packs_epi32(_mm256_castsi256_si128(rounded), _mm256_extracti128_si256(rounded, 1));
+  };
+  int i = 0;
+  for (; i + 8 <= count; i += 8) {
+    const auto* window = input + 2 * i;
+    const auto a = dot(window, silk_resampler_frac_FIR_packed[0]);
+    const auto b = dot(window, silk_resampler_frac_FIR_packed[8]);
+    const auto c = dot(window + 1, silk_resampler_frac_FIR_packed[4]);
+    const auto store = [&]<int Block>() {
+      const auto permute = [&](auto values, int phase) {
+        return _mm_shuffle_epi8(values, _mm_loadu_si128(reinterpret_cast<const __m128i*>(masks[Block][phase].data())));
+      };
+      const auto interleaved = _mm_or_si128(_mm_or_si128(permute(a, 0), permute(b, 1)), permute(c, 2));
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 3 * i + 8 * Block), interleaved);
+    };
+    store.template operator()<0>();
+    store.template operator()<1>();
+    store.template operator()<2>();
+  }
+  return i;
+}
+#endif
+
 static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16* buf, opus_int32 max_index_Q16, opus_int32 index_increment_Q16) noexcept -> opus_int16* {
 #if defined(OPUSCPP_HAS_SIMD)
   constexpr int index_per_pair = 1 << 17;
@@ -16934,6 +16983,9 @@ static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16*
 #if defined(OPUSCPP_SIMD_NEON)
     input = silk_interpolate_four_neon<true>(out, buf, input_count, silk_resampler_frac_FIR_packed[0].data(),
                                              silk_resampler_frac_FIR_packed[8].data(), silk_resampler_frac_FIR_packed[4].data());
+    out += 3 * input;
+#elif defined(OPUSCPP_SIMD_AVX2)
+    input = silk_interpolate_eight_avx2(out, buf, input_count);
     out += 3 * input;
 #endif
     for (; input < input_count; ++input) {
