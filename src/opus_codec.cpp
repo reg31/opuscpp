@@ -14912,26 +14912,56 @@ static void silk_encode_indices(State* psEncC, const SideInfoIndices& indices, e
                          psEncC->ec_prevLagIndex, psEncC->ec_prevSignalType);
 }
 
-static void silk_gains_quant(opus_int8 ind[4], opus_int32 gain_Q16[4], opus_int8* prev_ind, const int conditional, const int nb_subfr) {
-  for (int k = 0; k < nb_subfr; k++) {
-    ind[k] = static_cast<opus_int8>((2251LL * static_cast<opus_int16>(silk_lin2log(gain_Q16[k]) - 2090)) >> 16);
-    if (ind[k] < *prev_ind) {
-      ind[k]++;
-    }
-    ind[k] = static_cast<opus_int8>(std::clamp<int>(ind[k], 0, 64 - 1));
-    if (k == 0 && conditional == 0) {
-      ind[k] = static_cast<opus_int8>(std::max<int>(ind[k], *prev_ind - 4));
-    } else {
-      ind[k] = ind[k] - *prev_ind;
-      int double_step_size_threshold = 2 * 36 - 64 + *prev_ind;
-      if (ind[k] > double_step_size_threshold) {
-        ind[k] = double_step_size_threshold + ((ind[k] - double_step_size_threshold + 1) >> (1));
+static void silk_gains_quant(opus_int8 ind[4], opus_int32 gain_Q16[4], opus_int8* prev_ind, const int conditional, const int nb_subfr, unsigned empty_subframes, const int signal_type) {
+  std::array<int, 4> target{};
+  for (int k = 0; k < nb_subfr; k++)
+    target[k] = static_cast<int>((2251LL * static_cast<opus_int16>(silk_lin2log(gain_Q16[k]) - 2090)) >> 16);
+  const auto quantize = [&](const std::array<int, 4>& goal, opus_int8* out, opus_int32* gains, opus_int8* prev) {
+    for (int k = 0; k < nb_subfr; k++) {
+      out[k] = static_cast<opus_int8>(goal[k]);
+      if (out[k] < *prev) {
+        out[k]++;
       }
-      ind[k] = static_cast<opus_int8>(std::clamp<int>(ind[k], -4, 36));
-      ind[k] -= -4;
+      out[k] = static_cast<opus_int8>(std::clamp<int>(out[k], 0, 64 - 1));
+      if (k == 0 && conditional == 0) {
+        out[k] = static_cast<opus_int8>(std::max<int>(out[k], *prev - 4));
+      } else {
+        out[k] = out[k] - *prev;
+        int double_step_size_threshold = 2 * 36 - 64 + *prev;
+        if (out[k] > double_step_size_threshold) {
+          out[k] = double_step_size_threshold + ((out[k] - double_step_size_threshold + 1) >> (1));
+        }
+        out[k] = static_cast<opus_int8>(std::clamp<int>(out[k], -4, 36));
+        out[k] -= -4;
+      }
+      silk_gains_dequant(gains + k, out + k, prev, k == 0 ? conditional : 1, 1);
     }
-    silk_gains_dequant(gain_Q16 + k, ind + k, prev_ind, k == 0 ? conditional : 1, 1);
-  }
+  };
+  const opus_int8 start_ind = *prev_ind;
+  quantize(target, ind, gain_Q16, prev_ind);
+  if (empty_subframes == 0)
+    return;
+  const auto& offsets = silk_Quantization_Offsets_Q10[signal_type >> 1];
+  const opus_int32 min_offset_Q14 = (std::min(offsets[0], offsets[1]) >> 2) << 6;
+  for (int k = 0; k < nb_subfr; k++)
+    if (scale_and_saturate_q14<8>(min_offset_Q14, gain_Q16[k] >> 6) == 0)
+      empty_subframes &= ~(1U << k);
+  auto lowered = target;
+  for (int k = nb_subfr - 2; k >= 0; --k)
+    if ((empty_subframes >> k) & 1U)
+      lowered[k] = std::min(lowered[k], (std::clamp(lowered[k + 1], 0, 64 - 1) - (2 * 36 - 64) + 1) >> 1);
+  if (lowered == target)
+    return;
+  opus_int8 lowered_ind[4];
+  opus_int32 lowered_gain[4];
+  opus_int8 lowered_prev = start_ind;
+  quantize(lowered, lowered_ind, lowered_gain, &lowered_prev);
+  for (int k = 0; k < nb_subfr; k++)
+    if (!((empty_subframes >> k) & 1U) && lowered_gain[k] != gain_Q16[k])
+      return;
+  std::copy_n(lowered_ind, nb_subfr, ind);
+  std::copy_n(lowered_gain, nb_subfr, gain_Q16);
+  *prev_ind = lowered_prev;
 }
 
 static opus_int32 silk_gains_ID(const opus_int8 ind[4], const int nb_subfr) {
@@ -19349,7 +19379,7 @@ static bool silk_zero_offset_floor_exceeds_residual(const silk_encoder_state& st
   return prefer_low_offset;
 }
 
-static void silk_process_gains_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_control_FLP* psEncCtrl, int condCoding, opus_int32 (&pGains_Q16)[4]) {
+static void silk_process_gains_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_control_FLP* psEncCtrl, int condCoding, opus_int32 (&pGains_Q16)[4], unsigned empty_subframes) {
   silk_shape_state_FLP* psShapeSt = &psEnc->sShape;
   int k;
   float s, InvMaxSqrVal, gain, quant_offset;
@@ -19369,7 +19399,7 @@ static void silk_process_gains_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_c
   }
   std::memcpy(psEncCtrl->GainsUnq_Q16, pGains_Q16, static_cast<std::size_t>(psEnc->sCmn.nb_subfr * sizeof(opus_int32)));
   psEncCtrl->lastGainIndexPrev = psShapeSt->LastGainIndex;
-  silk_gains_quant(psEnc->sCmn.indices.GainsIndices, pGains_Q16, &psShapeSt->LastGainIndex, condCoding == 2, psEnc->sCmn.nb_subfr);
+  silk_gains_quant(psEnc->sCmn.indices.GainsIndices, pGains_Q16, &psShapeSt->LastGainIndex, condCoding == 2, psEnc->sCmn.nb_subfr, empty_subframes, psEnc->sCmn.indices.signalType);
   for (int index = 0; index < psEnc->sCmn.nb_subfr; ++index) {
     psEncCtrl->Gains[index] = pGains_Q16[index] / 65536.0f;
   }
@@ -19433,6 +19463,16 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
     *pnBytesOut = 0;
     return;
   }
+  unsigned empty_subframes = 0;
+  if (psEnc->sCmn.nChannelsInternal == 1 && !(psEnc->sCmn.first_frame_after_reset && psEnc->sCmn.frameCounter == 1)) {
+    const auto silent = [](const float* begin, const float* end) { return std::all_of(begin, end, [](float sample) { return std::abs(sample) < .5f; }); };
+    for (int k = 1; k + 1 < psEnc->sCmn.nb_subfr; ++k) {
+      const auto* subframe_end = x_frame + (k + 1) * psEnc->sCmn.subfr_length;
+      if (silent(subframe_end - psEnc->sCmn.subfr_length - std::max(psEnc->sCmn.subfr_length, psEnc->sCmn.la_shape), subframe_end) &&
+          !silent(subframe_end, subframe_end + psEnc->sCmn.la_shape))
+        empty_subframes |= 1U << k;
+    }
+  }
   silk_nsq_preparation prepared;
   opus_int32 pGains_Q16[4];
   int redundancy_quant_offset_type;
@@ -19444,7 +19484,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
     silk_noise_shape_analysis_FLP(psEnc, &sEncCtrl, res_pitch_frame, x_frame, lbrr_deferred_generate);
     silk_find_pred_coefs_FLP(psEnc, &sEncCtrl, pitch_residual, x_frame, condCoding, prepared.ltp.data());
     redundancy_quant_offset_type = psEnc->sCmn.indices.quantOffsetType;
-    silk_process_gains_FLP(psEnc, &sEncCtrl, condCoding, pGains_Q16);
+    silk_process_gains_FLP(psEnc, &sEncCtrl, condCoding, pGains_Q16, empty_subframes);
     if (psEnc->sCmn.indices.signalType == 2)
       redundancy_quant_offset_type = psEnc->sCmn.indices.quantOffsetType;
   }
@@ -19712,7 +19752,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
       pGains_Q16[i] = wrap_shift_left(clamped_gain_Q8, 8);
     }
     psEnc->sShape.LastGainIndex = sEncCtrl.lastGainIndexPrev;
-    silk_gains_quant(psEnc->sCmn.indices.GainsIndices, pGains_Q16, &psEnc->sShape.LastGainIndex, condCoding == 2, psEnc->sCmn.nb_subfr);
+    silk_gains_quant(psEnc->sCmn.indices.GainsIndices, pGains_Q16, &psEnc->sShape.LastGainIndex, condCoding == 2, psEnc->sCmn.nb_subfr, empty_subframes, psEnc->sCmn.indices.signalType);
     gainsID = silk_gains_ID(psEnc->sCmn.indices.GainsIndices, psEnc->sCmn.nb_subfr);
     if constexpr (!silk_binary32_gains)
       for (int index = 0; index < psEnc->sCmn.nb_subfr; ++index)
