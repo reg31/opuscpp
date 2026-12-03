@@ -10661,6 +10661,33 @@ static void clt_mdct_backward_transform(const mdct_lookup* l, const float* in, f
     yp0 += 2 * i;
     yp1 -= 2 * i;
   }
+#elif defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
+  if (res == scratch && opuscpp_simd::finite_samples(res, N2)) {
+    const auto reverse = [](__m256 values) {
+      return _mm256_permutevar8x32_ps(values, _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0));
+    };
+    const auto store_interleaved = [](float* dest, __m256 even, __m256 odd) {
+      const auto lo = _mm256_unpacklo_ps(even, odd);
+      const auto hi = _mm256_unpackhi_ps(even, odd);
+      _mm256_storeu_ps(dest, _mm256_permute2f128_ps(lo, hi, 0x20));
+      _mm256_storeu_ps(dest + 8, _mm256_permute2f128_ps(lo, hi, 0x31));
+    };
+    for (; i + 8 <= N4 / 2; i += 8) {
+      const int back = N4 - i - 8;
+      const auto fr = _mm256_loadu_ps(res + i), fi = _mm256_loadu_ps(res + N4 + i);
+      const auto lr = _mm256_loadu_ps(res + back), li = _mm256_loadu_ps(res + N4 + back);
+      const auto fc = _mm256_loadu_ps(trig + i), fs = _mm256_loadu_ps(trig + N4 + i);
+      const auto lc = _mm256_loadu_ps(trig + back), ls = _mm256_loadu_ps(trig + N4 + back);
+      const auto fa = _mm256_add_ps(_mm256_mul_ps(fi, fc), _mm256_mul_ps(fr, fs));
+      const auto fb = _mm256_sub_ps(_mm256_mul_ps(fi, fs), _mm256_mul_ps(fr, fc));
+      const auto la = _mm256_add_ps(_mm256_mul_ps(li, lc), _mm256_mul_ps(lr, ls));
+      const auto lb = _mm256_sub_ps(_mm256_mul_ps(li, ls), _mm256_mul_ps(lr, lc));
+      store_interleaved(work + 2 * i, fa, reverse(lb));
+      store_interleaved(work + 2 * back, la, reverse(fb));
+    }
+    yp0 += 2 * i;
+    yp1 -= 2 * i;
+  }
 #endif
   for (; i < (N4 + 1) >> 1; ++i) {
     const int mirror = N4 - i - 1;
