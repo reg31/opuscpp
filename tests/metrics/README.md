@@ -6,8 +6,8 @@ These benchmarks compare Opuscpp with official Opus.
 
 | Suite | Cases | Fields | Below official |
 |---|---:|---:|---:|
-| Matrix | 498 | 12 | 646 |
-| Publication | 806 | 12 | 643 |
+| Matrix | 498 | 12 | 631 |
+| Publication | 806 | 12 | 630 |
 
 | Metric | Better direction | Below official / 498 matrix cases | Below official / 806 publication cases |
 |---|---|---:|---:|
@@ -19,9 +19,9 @@ These benchmarks compare Opuscpp with official Opus.
 | visqol_style | Higher | 49 | 58 |
 | logband_corr | Higher | 51 | 73 |
 | logband_error | Lower | 47 | 53 |
-| celt_quality | Higher | 103 | 109 |
-| celt_masked_error | Lower | 103 | 109 |
-| celt_highband_error | Lower | 157 | 164 |
+| celt_quality | Higher | 97 | 103 |
+| celt_masked_error | Lower | 97 | 103 |
+| celt_highband_error | Lower | 154 | 163 |
 | stereo_width_error | Lower | 25 | 13 |
 
 In the retained scalar S17 checkpoint, music EOF quality met the frozen tolerance in 107/108 fields across 9 rates. Music16 high-band error retained its pre-audit miss. Each 60-second stereo clip uses one 20 ms drain. [Music EOF quality and payload rates](quality_run_metadata.json).
@@ -32,8 +32,8 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Workload | Encode ratios | Decode ratios |
 |---|---:|---:|
-| AUDIO | 1.19x to 1.28x | 1.27x to 2.16x |
-| Speech and FEC60 | 1.04x to 1.36x | 1.49x to 1.90x |
+| AUDIO | 1.20x to 1.37x | 1.19x to 2.19x |
+| Speech and FEC60 | 1.02x to 1.38x | 1.50x to 2.00x |
 
 [Durations, ratios and payload rates](speed_vs_official_intrinsics_60s.csv) · [Encode](encode_speed_vs_official.csv) · [Decode](decode_speed_vs_official.csv) · [Speech and FEC60 data](voice_speed_vs_official.csv).
 
@@ -43,14 +43,14 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | State | Private bytes/instance | Working-set bytes/instance | Official API bytes |
 |---|---:|---:|---:|
-| current_encoder_ch1 | 18752 | 19168 | Not exposed |
-| official_encoder_ch1 | 31824 | 31920 | 31668 |
-| current_decoder_ch1 | 8464 | 8288 | Not exposed |
-| official_decoder_ch1 | 18464 | 18560 | 18468 |
-| current_encoder_ch2 | 28976 | 28848 | Not exposed |
-| official_encoder_ch2 | 48928 | 48720 | 48684 |
-| current_decoder_ch2 | 17536 | 16224 | Not exposed |
-| official_decoder_ch2 | 27168 | 27264 | 27236 |
+| current_encoder_ch1 | 18688 | 19120 | Not exposed |
+| official_encoder_ch1 | 31744 | 31824 | 31668 |
+| current_decoder_ch1 | 8592 | 8336 | Not exposed |
+| official_decoder_ch1 | 18416 | 18560 | 18468 |
+| current_encoder_ch2 | 28976 | 28864 | Not exposed |
+| official_encoder_ch2 | 48880 | 48736 | 48684 |
+| current_decoder_ch2 | 17600 | 16224 | Not exposed |
+| official_decoder_ch2 | 27120 | 27264 | 27236 |
 
 [Memory data](memory_vs_official.csv).
 
@@ -60,8 +60,8 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Object | Text bytes | Data bytes | BSS bytes | Total bytes |
 |---|---:|---:|---:|---:|
-| host | 426200 | 0 | 20672 | 446872 |
-| android | 401795 | 152 | 20624 | 422571 |
+| host | 432760 | 0 | 20672 | 453432 |
+| android | 405247 | 152 | 20624 | 426023 |
 
 [Object-size data](binary_size.csv).
 
