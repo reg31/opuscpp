@@ -5404,6 +5404,7 @@ struct mono_fold_plan {
 
 struct band_ctx {
   int encode, resynth, i, intensity, spread, tf_change, disable_inv, avoid_split_noise;
+  bool avoid_pre_echo_split;
   bool rdo;
   opus_val32 rdo_angle, rdo_left, rdo_right;
   ec_ctx* ec;
@@ -5456,12 +5457,12 @@ static void compute_theta(band_ctx* ctx, split_ctx* sctx, celt_norm* X, celt_nor
     if (encode) {
       if (!stereo || !ctx->rdo) {
         itheta = (itheta * static_cast<opus_int32>(qn) + 8192) >> 14;
-        if (!stereo && ctx->avoid_split_noise && itheta > 0 && itheta < qn) {
+        if (!stereo && (ctx->avoid_split_noise || (ctx->avoid_pre_echo_split && B0 == 2)) && itheta > 0 && itheta < qn) {
           const int unquantized = celt_quantized_theta_runtime(itheta, qn);
           const int delta = celt_theta_delta(N, bitexact_cos(static_cast<opus_int16>(unquantized)), bitexact_cos(static_cast<opus_int16>(16384 - unquantized)));
           if (delta > *b) {
             itheta = qn;
-          } else if (delta < -*b) {
+          } else if (delta < -*b && ctx->avoid_split_noise) {
             itheta = 0;
           }
         }
@@ -6362,6 +6363,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
   ctx.avoid_split_noise = B > 1;
   ctx.rotation_cache = encode ? &rotation_cache : nullptr;
   int lowband_offset = 0, fold_offset = 0, update_lowband = 1;
+  bool deep_fold = false;
   const int process_end = encode ? std::min(end, codedBands) : end;
   const auto mark_fold_sources = [&](int band, unsigned& mask) {
     if (fold_offset != 0 && (spread != 3 || B > 1 || tf_res[band] < 0)) {
@@ -6391,6 +6393,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
       b = std::max(0, std::min(16383, std::min(remaining_bits + 1, pulses[i] + curr_balance)));
     }
     const bool foldable = M * eBands[i] - N >= M * eBands[start] || i == start + 1;
+    deep_fold = deep_fold || (encode && foldable && update_lowband);
     if (mono_plan != nullptr) {
       ctx.changed_blocks = false;
       if (foldable && (update_lowband || fold_offset == 0))
@@ -6432,6 +6435,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
     celt_norm* const lowband2 = effective_lowband != -1 ? norm2 + effective_lowband : nullptr;
     celt_norm* const lowband_out = last ? nullptr : norm + M * eBands[i] - norm_offset;
     celt_norm* const lowband_out2 = last ? nullptr : norm2 + M * eBands[i] - norm_offset;
+    ctx.avoid_pre_echo_split = encode && B > 1 && Y != nullptr && !dual_stereo && i >= intensity && !deep_fold;
     if (dual_stereo) {
       x_cm = quant_band(&ctx, X, N, b / 2, B, lowband, LM, lowband_out, 1.0f, lowband_scratch, x_cm);
       y_cm = quant_band(&ctx, Y, N, b / 2, B, lowband2, LM, lowband_out2, 1.0f, lowband_scratch, y_cm);
