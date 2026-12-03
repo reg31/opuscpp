@@ -8517,7 +8517,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const bool track_stereo_intensity = signal_bw_main && !hybrid && C == 2;
   const auto rate_intensity = [&](int previous) {
     return std::clamp(hysteresis_decision(equiv_rate / 1000, stereo_intensity_table.thresholds,
-                                          stereo_intensity_table.hysteresis, previous), start, end);
+                                          stereo_intensity_table.hysteresis, previous),
+                      start, end);
   };
   const int previous_intensity = track_stereo_intensity ? st->intensity_history : st->intensity;
   const int requested_intensity = C == 2 ? rate_intensity(previous_intensity) : 0;
@@ -8532,7 +8533,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     return (stereo_itheta(X + first, X + N + first, 1, last - first) >> 16) >= theta_endpoint;
   }();
   const int analyzed_intensity = C == 2 && !stereo_onset && previous_intensity != st->intensity
-                                     ? rate_intensity(st->intensity) : requested_intensity;
+                                     ? rate_intensity(st->intensity)
+                                     : requested_intensity;
 
   const std::array<int, celt_default_nb_ebands> no_tf_change{};
   const int analyzed_dual_stereo = C == 2 && LM != 0 ? stereo_analysis_tf(X, LM, N, analyzed_intensity, 0, no_tf_change.data()) : 0;
@@ -19465,7 +19467,11 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   }
   unsigned empty_subframes = 0;
   if (psEnc->sCmn.nChannelsInternal == 1 && !(psEnc->sCmn.first_frame_after_reset && psEnc->sCmn.frameCounter == 1)) {
-    const auto silent = [](const float* begin, const float* end) { return std::all_of(begin, end, [](float sample) { return std::abs(sample) < .5f; }); };
+    const auto silent = [](const float* begin, const float* end) {
+      return std::all_of(begin, end, [](float sample) {
+        return std::abs(sample) < .5f;
+      });
+    };
     for (int k = 1; k + 1 < psEnc->sCmn.nb_subfr; ++k) {
       const auto* subframe_end = x_frame + (k + 1) * psEnc->sCmn.subfr_length;
       if (silent(subframe_end - psEnc->sCmn.subfr_length - std::max(psEnc->sCmn.subfr_length, psEnc->sCmn.la_shape), subframe_end) &&
