@@ -1,11 +1,11 @@
 {
-  "source_commit": "7181c40203cbb8d70e5f07c07af1bdfab782dbd3",
-  "source_blob": "432e021adfc486b8b938a734873502e67ad51723",
-  "source_sha256": "5c7e8c283868302b61eb046eef02727269988b0d927c356ef15360889d6bd01f",
+  "source_commit": "032ce4440c809d56001c877282cafc9027b26fdd",
+  "source_blob": "79356222d8e97dd91675658e8fa62c89ae8c74ea",
+  "source_sha256": "2e999bafbdc0aa815f4c71dc45636bc3f3dd58a12164c2ff23b500ec8117cdc2",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
-  "source_root": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261203-104055\\snapshot",
+  "source_root": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261203-115809\\snapshot",
   "setup_helper_sha256": "49cba93e41462cc308edbb98cfb4a234af31e17676cddb1e8b15f49669c77aab",
   "opus_compare_sha256": "a4889f7bbb082167e895723d0155090d8901faa3b70ae2d5f740cb915fca7c2c",
   "vector_file_hashes": {
@@ -216,7 +216,7 @@
         "testvector12_2ch"
       ],
       "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
-      "audit_sha256": "9da626d6778c8f44e19007f0403d7ec5ae358ea76c8f5024f5371b40d0f046e6"
+      "audit_sha256": "4fe1603069883f4e1bb6752797812ed9a5f34c89ca11f51bf1398af72369d628"
     },
     "same_misses": true
   },
@@ -228,7 +228,7 @@
     },
     "native_off_waveform": {
       "status": "MEASURED",
-      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261203-104055\\official\\libopus.a",
+      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261203-115809\\official\\libopus.a",
       "configured_official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
       "scope": "Independent fresh 48kHz Float32 Native/OFF decoder defaults per case, continuous same packets, decode_fec=0, raw frame support without lookahead crop; numeric errors exclude reported nonfinite pairs.",
       "acceptance_threshold": null,
