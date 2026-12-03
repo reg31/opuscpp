@@ -92,9 +92,42 @@ void run_repeat_60ms(int rate) {
   }
 }
 
+void run_silk_bandwidth_change() {
+  constexpr int rate = 16000;
+  constexpr int samples = rate / 50;
+  auto enc = make_enc(rate, nullptr);
+  auto dec = make_opus_decoder(rate, 1, nullptr);
+  expect(enc && dec, "create_bandwidth_change", rate, 20);
+  if (!enc || !dec)
+    return;
+  expect(opus_encoder_ctl(enc.get(), OPUS_SET_INBAND_FEC(1)) == OPUS_OK &&
+             opus_encoder_ctl(enc.get(), OPUS_SET_PACKET_LOSS_PERC(15)) == OPUS_OK,
+         "ctl_bandwidth_fec", rate, 20);
+  std::array<opus_int16, samples> pcm{}, out{};
+  std::array<unsigned char, 1276> packet{};
+  unsigned index = 0;
+  auto encode_at_rate = [&](int bps, int frames) {
+    expect(opus_encoder_ctl(enc.get(), OPUS_SET_BITRATE(bps)) == OPUS_OK, "ctl_bandwidth_change", rate, 20);
+    for (int f = 0; f < frames; ++f) {
+      for (auto& sample : pcm) {
+        const double t = static_cast<double>(index++);
+        sample = static_cast<opus_int16>(3600 * std::sin(t * .067) + 1200 * std::sin(t * .73) + 650 * std::sin(t * 2.13));
+      }
+      const int n = opus_encode(enc.get(), pcm.data(), samples, packet.data(), packet.size());
+      expect(n > 0 && opus_decode(dec.get(), packet.data(), n, out.data(), samples, 0) == samples,
+             "bandwidth_change_roundtrip", rate, 20);
+    }
+    return enc->silk_mode.internalSampleRate;
+  };
+  expect(encode_at_rate(6500, 100) == 8000, "start_narrowband", rate, 20);
+  expect(encode_at_rate(24000, 320) == 16000, "switch_to_wideband", rate, 20);
+  expect(encode_at_rate(6500, 100) == 8000, "switch_back_to_narrowband", rate, 20);
+}
+
 }
 
 int main() {
+  run_silk_bandwidth_change();
   for (const int rate : {8000, 48000}) {
     for (const int outer_ms : {10, 20, 40, 60, 80, 100, 120}) {
       run_case(rate, outer_ms, false);

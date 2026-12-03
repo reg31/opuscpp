@@ -21,7 +21,7 @@ import wave
 
 OFFICIAL_OPUS_REPO = "https://github.com/xiph/opus.git"
 OFFICIAL_OPUS_TAG = "main"
-OFFICIAL_OPUS_COMMIT = "f1afc4222aff7c5456d27581ec618ae64158fbe1"
+OFFICIAL_OPUS_COMMIT = "20d68ddd27e124a046f77b27c9cc7b97e9605044"
 RFC6716_VECTORS_URL = "https://opus-codec.org/static/testvectors/opus_testvectors.tar.gz"
 RFC8251_VECTORS_URL = "https://opus-codec.org/static/testvectors/opus_testvectors-rfc8251.tar.gz"
 BITRATES = (16000, 24000, 32000, 48000, 64000, 96000, 128000, 192000, 256000)
@@ -436,6 +436,8 @@ def run_rfc_decode_conformance(harness: pathlib.Path, opus_compare: pathlib.Path
             matched_reference = ""
             compare_logs: list[tuple[pathlib.Path, int]] = []
             for dec_path in dec_candidates:
+                if not dec_path.is_file():
+                    continue
                 compare_dec_path = stereo_reference_for_mono(dec_path) if channels == 1 else dec_path
                 result = subprocess.run(
                     compare_args + [str(compare_dec_path), str(out_path)],
@@ -837,7 +839,7 @@ def run_api_behavior_validation(
         output = capture([str(exe)])
         results.extend(line for line in output.splitlines() if line.strip())
     results.append(run_lpc_analysis_validation(cxx, repo_root, official_lib, build_dir))
-    for name in ("celt_energy_decode", "stereo_policy"):
+    for name in ("celt_energy_decode", "stereo_policy", "silk_packet_duration"):
         exe = link_executable(
             cxx, [repo_root / "tests" / f"{name}.cpp"], [], [],
             build_dir / f"{name}{suffix}", [],
@@ -1108,7 +1110,7 @@ def main() -> int:
     parser.add_argument(
         "--download-vectors",
         choices=["none", "rfc6716", "rfc8251", "both"],
-        default="rfc6716",
+        default="rfc8251",
         help="Download RFC vector bundles into tests/external/testvectors.",
     )
     parser.add_argument(

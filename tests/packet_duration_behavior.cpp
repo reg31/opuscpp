@@ -34,9 +34,10 @@ bool check_cbr_capacity() {
           std::array<unsigned char, 65544> packet;
           packet.fill(0xA5);
           const int length = opus_encode(encoder.get(), input.data(), frame_size, packet.data(), capacity);
-          const int expected = bitrate == OPUS_BITRATE_MAX ? capacity : std::min(capacity, bitrate * frame_size / 48000 / 8);
+          const int rate = bitrate == OPUS_BITRATE_MAX ? 1500000 : bitrate;
+          const int expected = std::min({capacity, 6 * 1276, static_cast<int>(1LL * rate * frame_size / 48000 / 8)});
           if (!expect_eq(length, expected, "capacity-limited multiframe CBR") ||
-              !std::all_of(packet.begin() + capacity, packet.end(), [](unsigned char value) {
+              !std::all_of(packet.begin() + expected, packet.end(), [](unsigned char value) {
                 return value == 0xA5;
               }))
             return false;
@@ -46,6 +47,33 @@ bool check_cbr_capacity() {
         }
       }
     }
+  }
+  return true;
+}
+
+bool check_large_multiframe_buffer() {
+  constexpr int frames = 5760;
+  constexpr int packet_limit = 6 * 1276;
+  std::array<opus_int16, frames * 2> input{}, output{};
+  for (int i = 0; i < frames; ++i) {
+    input[2 * i] = static_cast<opus_int16>(8000 * std::sin(i * .01));
+    input[2 * i + 1] = static_cast<opus_int16>(3000 * std::sin(i * .037));
+  }
+  std::array<unsigned char, 65536> packet{};
+  for (const int vbr : {0, 1}) {
+    auto encoder = make_opus_encoder(48000, 2, OPUS_APPLICATION_AUDIO, nullptr);
+    auto decoder = make_opus_decoder(48000, 2, nullptr);
+    if (!encoder || !decoder || opus_encoder_ctl(encoder.get(), OPUS_SET_VBR(vbr)) != OPUS_OK ||
+        opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(OPUS_BITRATE_MAX)) != OPUS_OK)
+      return false;
+    const int length = opus_encode(encoder.get(), input.data(), frames, packet.data(), packet.size());
+    if (length <= 0 || length > packet_limit) {
+      std::cout << "FAIL 120ms MAX bitrate vbr=" << vbr << " length=" << length << " limit=" << packet_limit << '\n';
+      return false;
+    }
+    if (!expect_eq(opus_decode(decoder.get(), packet.data(), length, output.data(), frames, 0), frames,
+                   "120ms MAX bitrate decodes for the entire duration"))
+      return false;
   }
   return true;
 }
@@ -101,6 +129,7 @@ bool check_mixed_duration_100ms() {
 
 int main() {
   auto ok = check_cbr_capacity();
+  ok &= check_large_multiframe_buffer();
   ok &= check_mixed_duration_100ms();
 
   constexpr std::array<unsigned char, 4> code0_20ms{0x78, 1, 2, 3};
