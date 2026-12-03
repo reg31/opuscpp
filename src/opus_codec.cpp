@@ -15382,18 +15382,21 @@ enum class silk_nsq_role : unsigned char {
   terminal_redundancy
 };
 
+template <bool floating = false>
 #if defined(OPUSCPP_HAS_SIMD) && (defined(__GNUC__) || defined(__clang__))
 [[gnu::noinline]]
 #endif
-static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* psDelDec, const int N, opus_int32* delayedGain_Q10, silk_nsq_role role,
-                                   int subfr, int warping_Q16, int* smpl_buf_idx, int decisionDelay, bool float_environment) {
-  const bool keep_ar = role != silk_nsq_role::terminal_redundancy;
+static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* psDelDec, int state_count, opus_int32* delayedGain_Q10, silk_nsq_role role,
+                                   int subfr, int warping_Q16, int* smpl_buf_idx, int decisionDelay, bool float_environment = false) {
+  const int N = floating ? 4 : state_count;
+  const bool fixed = !floating && b.fixed;
+  const bool keep_ar = floating || role != silk_nsq_role::terminal_redundancy;
   auto* NSQ = b.NSQ;
   const int ar_order = b.ar_order;
-  const bool use_float = float_environment && std::any_of(b.AR_Q13, b.AR_Q13 + ar_order, [](opus_int16 c) {
+  const bool use_float = (floating || float_environment) && std::any_of(b.AR_Q13, b.AR_Q13 + ar_order, [](opus_int16 c) {
                            return c != 0;
                          });
-  const bool advance_only = keep_ar && N == 4 && float_environment && !use_float;
+  const bool advance_only = (floating || (keep_ar && N == 4 && float_environment)) && !use_float;
   const auto warping = static_cast<opus_int16>(warping_Q16);
   union {
     float float_ar[24 * 4];
@@ -15471,13 +15474,13 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
       alternate_costs[k] = psDD->RD_Q10;
     }
 #if defined(OPUSCPP_HAS_SIMD)
-    if (N != 4 || b.fixed ||
+    if (N != 4 || fixed ||
         !opuscpp_simd::nsq::select_four(selected_levels, selected_costs, alternate_levels, alternate_costs,
                                         b.lambda_Q10, b.offset_Q10, role == silk_nsq_role::cap_retry))
 #endif
       for (int k = 0; k < N; ++k) {
-        const auto c = silk_quantize_candidate_pair(b.fixed, alternate_levels[k], b.lambda_Q10, b.offset_Q10,
-                                                    b.fixed ? b.pulses[i + (subfr > 0 ? decisionDelay : 0)] : 0);
+        const auto c = silk_quantize_candidate_pair(fixed, alternate_levels[k], b.lambda_Q10, b.offset_Q10,
+                                                    fixed ? b.pulses[i + (subfr > 0 ? decisionDelay : 0)] : 0);
         const auto full_cost0_Q20 = c.rate1_Q20 + c.dist1_Q20;
         const auto full_cost1_Q20 = c.rate2_Q20 + c.dist2_Q20;
         const auto candidate0 = full_cost0_Q20 >> 10;
@@ -15550,7 +15553,8 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
       constexpr auto ring_offset = offsetof(NSQ_del_dec_struct, RandState);
       auto* destination = reinterpret_cast<std::byte*>(&dst) + ring_offset;
       const auto* history = reinterpret_cast<const std::byte*>(&src) + ring_offset;
-      if (keep_ar) {
+      // The four-state floating environment keeps live AR history in the lane buffers.
+      if (keep_ar && !floating) {
         std::memcpy(destination, history, offsetof(NSQ_del_dec_struct, LF_AR_Q14) - ring_offset);
       } else {
         std::memcpy(destination, history, offsetof(NSQ_del_dec_struct, sAR2_Q14) - ring_offset);
@@ -15757,10 +15761,22 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
                                silk_pack_harm_shape_gain(prepared.harmonic[k]), prepared.low_frequency[k], Gains_Q16[k],
                                subfr_length, psIndices->signalType, lag, prepared.tilt[k], Lambda_Q10, offset_Q10, psEncC->predictLPCOrder,
                                psEncC->shapingLPCOrder, fixed};
-    if (delayed)
-      silk_nsq_del_dec_block(block, psDelDec.data(), N, delayedGain_Q10.data(), role, subfr++, psEncC->warping_Q16, &smpl_buf_idx, decisionDelay, float_environment);
-    else
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__)
+    // Only four-state, non-fixed decisions with retained AR can enter this environment.
+    if (float_environment) {
+      silk_nsq_del_dec_block<true>(block, psDelDec.data(), N, delayedGain_Q10.data(), role, subfr++, psEncC->warping_Q16,
+                                   &smpl_buf_idx, decisionDelay);
+    } else if (delayed) {
+      silk_nsq_del_dec_block<false>(block, psDelDec.data(), N, delayedGain_Q10.data(), role, subfr++, psEncC->warping_Q16,
+                                    &smpl_buf_idx, decisionDelay);
+#else
+    if (delayed) {
+      silk_nsq_del_dec_block(block, psDelDec.data(), N, delayedGain_Q10.data(), role, subfr++, psEncC->warping_Q16,
+                             &smpl_buf_idx, decisionDelay, float_environment);
+#endif
+    } else {
       silk_nsq_plain_block(block);
+    }
     x16 += subfr_length;
     pulses += subfr_length;
     pxq += subfr_length;
