@@ -2361,35 +2361,10 @@ static void silk_sum_sqr_shift(opus_int32* energy, int* shift, const opus_int16*
   silk_sum_sqr_shift(energy, shift, x, len, initial_shift, silk_shifted_sum_sqr(std::span<const opus_int16>{x, static_cast<std::size_t>(len)}, initial_shift, len));
 }
 
-[[nodiscard]] static auto silk_stereo_mid_mix_q9(const opus_int16* mid, int n) noexcept -> opus_int32 {
-  return wrap_shift_left(mid[n] + 2 * mid[n + 1] + mid[n + 2], 9);
-}
-
-[[nodiscard]] static auto silk_stereo_apply_predictors_q8(opus_int32 side_Q8, opus_int32 mid_mix_Q9, opus_int16 mid_center, opus_int32 pred0_Q13, opus_int32 pred1_Q13) noexcept -> opus_int32 {
-  auto sum = silk_mla_wb(side_Q8, mid_mix_Q9, pred0_Q13);
-  sum = silk_mla_wb(sum, wrap_shift_left(mid_center, 11), pred1_Q13);
-  return sum;
-}
-
 [[nodiscard]] static auto silk_stereo_pred_level_q13(const int coarse_index, const int fine_index) noexcept -> opus_int32 {
   const auto step = silk_mul_wb(silk_stereo_pred_quant_Q13[coarse_index + 1] - silk_stereo_pred_quant_Q13[coarse_index], 6554);
   return silk_stereo_pred_quant_Q13[coarse_index] +
          static_cast<opus_int32>(static_cast<opus_int16>(step)) * static_cast<opus_int32>(static_cast<opus_int16>(2 * fine_index + 1));
-}
-
-static void silk_stereo_decode_pred(ec_dec* psRangeDec, opus_int32* pred_Q13) {
-  const int joint_index = ec_dec_icdf8(psRangeDec, silk_stereo_pred_joint_iCDF.data());
-  for (int channel = 0; channel < 2; ++channel) {
-    const int coarse = ec_dec_icdf8(psRangeDec, silk_uniform3_iCDF.data());
-    const int fine = ec_dec_icdf8(psRangeDec, silk_uniform5_iCDF.data());
-    if (pred_Q13 != nullptr) {
-      const int group = channel == 0 ? joint_index / 5 : joint_index % 5;
-      pred_Q13[channel] = silk_stereo_pred_level_q13(coarse + 3 * group, fine);
-    }
-  }
-  if (pred_Q13 != nullptr) {
-    pred_Q13[0] -= pred_Q13[1];
-  }
 }
 
 static void silk_stereo_swap_history(std::array<opus_int16, 2>& history, opus_int16 x[], int frame_length) noexcept {
@@ -2397,39 +2372,47 @@ static void silk_stereo_swap_history(std::array<opus_int16, 2>& history, opus_in
   std::memcpy(history.data(), &x[frame_length], static_cast<std::size_t>(2 * sizeof(opus_int16)));
 }
 
+template <int Sign, typename SideQ8, typename Finish>
+static void silk_stereo_predict_side(std::array<opus_int16, 2>& pred_prev_Q13, const opus_int32 pred_Q13[], const opus_int16 mid[], opus_int16 side[], int fs_kHz, int frame_length, SideQ8 side_Q8, Finish finish) {
+  const opus_int32 denom_Q16 = (1 << 16) / (8 * fs_kHz);
+  opus_int32 pred0_Q13 = Sign * pred_prev_Q13[0];
+  opus_int32 pred1_Q13 = Sign * pred_prev_Q13[1];
+  const opus_int32 delta0_Q13 = Sign * rounded_i16_product_shift<16>(pred_Q13[0] - pred_prev_Q13[0], denom_Q16);
+  const opus_int32 delta1_Q13 = Sign * rounded_i16_product_shift<16>(pred_Q13[1] - pred_prev_Q13[1], denom_Q16);
+  const auto predict = [&](int n, auto interpolating) {
+    const auto sum = silk_mla_wb(side_Q8(side[n + 1], interpolating), wrap_shift_left(mid[n] + 2 * mid[n + 1] + mid[n + 2], 9), pred0_Q13);
+    side[n + 1] = rounded_rshift_to_int16<8>(silk_mla_wb(sum, wrap_shift_left(mid[n + 1], 11), pred1_Q13));
+    finish(n);
+  };
+  for (int n = 0; n < 8 * fs_kHz; ++n) {
+    pred0_Q13 += delta0_Q13;
+    pred1_Q13 += delta1_Q13;
+    predict(n, std::true_type{});
+  }
+  pred0_Q13 = Sign * pred_Q13[0];
+  pred1_Q13 = Sign * pred_Q13[1];
+  for (int n = 8 * fs_kHz; n < frame_length; ++n) {
+    predict(n, std::false_type{});
+  }
+  pred_prev_Q13[0] = static_cast<opus_int16>(pred_Q13[0]);
+  pred_prev_Q13[1] = static_cast<opus_int16>(pred_Q13[1]);
+}
+
 static void silk_stereo_MS_to_LR(stereo_dec_state* state, opus_int16 x1[], opus_int16 x2[], const opus_int32 pred_Q13[], int fs_kHz, int frame_length) {
   silk_stereo_swap_history(state->sSide, x2, frame_length);
-  opus_int32 pred0_Q13 = state->pred_prev_Q13[0];
-  opus_int32 pred1_Q13 = state->pred_prev_Q13[1];
-  const opus_int32 denom_Q16 = static_cast<opus_int32>((static_cast<opus_int32>(1) << 16) / (8 * fs_kHz));
-  const opus_int32 delta0_Q13 = rounded_i16_product_shift<16>(pred_Q13[0] - state->pred_prev_Q13[0], denom_Q16);
-  const opus_int32 delta1_Q13 = rounded_i16_product_shift<16>(pred_Q13[1] - state->pred_prev_Q13[1], denom_Q16);
   const auto reconstruct = [&](int index) {
+    if (index == 0) {
+      return;
+    }
     const opus_int32 sum = x1[index] + static_cast<opus_int32>(x2[index]);
     const opus_int32 diff = x1[index] - static_cast<opus_int32>(x2[index]);
     x1[index] = saturate_int16_from_int32(sum);
     x2[index] = saturate_int16_from_int32(diff);
   };
-  const auto predict = [&](int n) {
-    const auto side_Q8 = wrap_shift_left(x2[n + 1], 8);
-    const opus_int32 sum = silk_stereo_apply_predictors_q8(side_Q8, silk_stereo_mid_mix_q9(x1, n), x1[n + 1], pred0_Q13, pred1_Q13);
-    x2[n + 1] = rounded_rshift_to_int16<8>(sum);
-    if (n > 0) {
-      reconstruct(n);
-    }
+  const auto side_Q8 = [](opus_int32 side, auto) {
+    return wrap_shift_left(side, 8);
   };
-  for (int n = 0; n < 8 * fs_kHz; ++n) {
-    pred0_Q13 += delta0_Q13;
-    pred1_Q13 += delta1_Q13;
-    predict(n);
-  }
-  pred0_Q13 = pred_Q13[0];
-  pred1_Q13 = pred_Q13[1];
-  for (int n = 8 * fs_kHz; n < frame_length; ++n) {
-    predict(n);
-  }
-  state->pred_prev_Q13[0] = pred_Q13[0];
-  state->pred_prev_Q13[1] = pred_Q13[1];
+  silk_stereo_predict_side<1>(state->pred_prev_Q13, pred_Q13, x1, x2, fs_kHz, frame_length, side_Q8, reconstruct);
   reconstruct(frame_length);
 }
 
@@ -2465,11 +2448,6 @@ static void silk_PLC_Reset(silk_decoder_state* psDec) {
   psDec->sPLC.nb_subfr = 2;
 }
 static void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected = false);
-static inline void silk_stereo_encode_pred(ec_enc* psRangeEnc, const silk_stereo_pred_indices& ix);
-static void silk_stereo_encode_mid_only(ec_enc* psRangeEnc, opus_int8 mid_only_flag);
-static int silk_stereo_decode_mid_only(ec_dec* psRangeDec) {
-  return ec_dec_icdf8(psRangeDec, silk_stereo_only_code_mid_iCDF.data());
-}
 constexpr int silk_ltp_order = 5;
 constexpr int silk_ltp_matrix_values = silk_ltp_order * (silk_ltp_order + 1) / 2;
 constexpr int silk_ltp_row_offset(int row) noexcept {
@@ -2597,7 +2575,7 @@ struct voice_conditioning_channel {
   opus_int64 cue_provisional_run, cue_adapt_count, cue_consec;
   opus_val64 cue_adapt_sum;
   opus_int64 cue_run, cue_unknown_run, cue_floor_hold, cue_strict_run, cue_adapt_run, cue_rumble_consec;
-  int cond_started, cue_dirty, cond_init_done, cond_init_dc, cue_released;
+  int cond_started, cue_dirty, cond_init_done, cue_released;
 };
 
 struct OpusEncoder {
@@ -3925,16 +3903,10 @@ struct voice_conditioning_coefficients {
   }
 };
 
-struct voice_scan_state {
-  opus_val32 lf, dc, mid_hp, mid_hp2, mid_lp;
-  opus_val32 lf_e, tot_e, mid_e;
-  double sample_sum, raw_e;
-};
-
-static void voice_conditioning_scan(voice_scan_state& v, const opus_res* pcm, int frame_size, int stride, const voice_conditioning_coefficients& coefficients) {
+static void update_voice_conditioning(voice_conditioning_channel& state, const opus_res* pcm, int frame_size, int stride, opus_int32 sample_rate, const voice_conditioning_coefficients& coefficients) {
   const auto& [lf_coef, dc_coef, mid_hp_coef, mid_lp_coef] = coefficients;
-  opus_val32 lf = v.lf, dc = v.dc, lf_e = 0, tot_e = 0, mid_e = 0;
-  opus_val32 mid_hp = v.mid_hp, mid_hp2 = v.mid_hp2, mid_lp = v.mid_lp;
+  opus_val32 lf = state.cond_lf_state, dc = state.cond_init_done == 0 ? pcm[0] : state.cond_dc_state, lf_e = 0, tot_e = 0, mid_e = 0;
+  opus_val32 mid_hp = state.cond_mid_hp, mid_hp2 = state.cond_mid_hp2, mid_lp = state.cond_mid_lp;
   double sample_sum = 0, raw_e = 0;
   for (int index = 0; index < frame_size; ++index) {
     const opus_val32 sample = pcm[index * stride];
@@ -3951,21 +3923,6 @@ static void voice_conditioning_scan(voice_scan_state& v, const opus_res* pcm, in
     const opus_val32 hp2 = hp1 - mid_hp2;
     mid_lp += mid_lp_coef * (hp2 - mid_lp);
     mid_e += mid_lp * mid_lp;
-  }
-  v = {lf, dc, mid_hp, mid_hp2, mid_lp, lf_e, tot_e, mid_e, sample_sum, raw_e};
-}
-
-static opus_val32 update_voice_conditioning(voice_conditioning_channel& state, const opus_res* pcm, int frame_size, int stride, opus_int32 sample_rate, const voice_conditioning_coefficients& coefficients) {
-  voice_scan_state scan{state.cond_lf_state, state.cond_dc_state, state.cond_mid_hp, state.cond_mid_hp2, state.cond_mid_lp, 0, 0, 0, 0, 0};
-  if (state.cond_init_done == 0) {
-    scan.dc = pcm[0];
-  }
-  voice_conditioning_scan(scan, pcm, frame_size, stride, coefficients);
-  const opus_val32 lf = scan.lf, dc = scan.dc, mid_hp = scan.mid_hp, mid_hp2 = scan.mid_hp2, mid_lp = scan.mid_lp;
-  const opus_val32 lf_e = scan.lf_e, tot_e = scan.tot_e, mid_e = scan.mid_e;
-  const double sample_sum = scan.sample_sum, raw_e = scan.raw_e;
-  if (state.cond_init_done == 0 && raw_e > 0.0) {
-    state.cond_init_done = 1;
   }
   state.cond_lf_state = lf;
   state.cond_dc_state = dc;
@@ -4093,44 +4050,17 @@ static opus_val32 update_voice_conditioning(voice_conditioning_channel& state, c
                                 : release;
     state.cond_score += coef * (target - state.cond_score);
   }
-  return dc_fast ? frame_mean : pcm[0];
-}
-
-static void voip_mix_channel(const float* pcm, float* out, int frame_size, int stride, float r, const std::array<opus_val32, 2>& A, opus_val32& hp0_ref,
-                             opus_val32& hp1_ref, opus_val32 mix, opus_val32 step, float& raw_memory_ref, float& hp_memory_ref,
-                             float dc_coefficient, float dc_feedback, float restoration, bool use_ac) {
-  opus_val32 hp0 = hp0_ref, hp1 = hp1_ref;
-  float raw_memory = raw_memory_ref, hp_memory = hp_memory_ref;
-  const bool mono = stride == 1;
-  for (int i = 0; i < frame_size; ++i) {
-    const float raw = pcm[i * stride];
-    const opus_val32 filtered_input = r * raw;
-    const opus_val32 hp = hp0 + filtered_input;
-    hp0 = hp1 - hp * A[0] - 2.f * filtered_input;
-    hp1 = -hp * A[1] + filtered_input + 1e-30f;
-    float protected_sample = hp;
-    if (mono) {
-      const float raw_ac = raw - raw_memory;
-      const float hp_ac = hp - hp_memory;
-      raw_memory = dc_coefficient * raw + 1e-30f + dc_feedback * raw_memory;
-      hp_memory = dc_coefficient * hp + 1e-30f + dc_feedback * hp_memory;
-      const float base = use_ac ? hp_ac : hp;
-      protected_sample = base + restoration * (raw_ac - base);
-    }
-    mix += step;
-    out[i * stride] = raw + mix * (protected_sample - raw);
+  if (state.cond_init_done == 0 && raw_e > 0.0) {
+    state.cond_init_done = 1;
+    state.raw_dc_memory = dc_fast ? frame_mean : pcm[0];
+    state.hp_dc_memory = 0.f;
   }
-  hp0_ref = hp0;
-  hp1_ref = hp1;
-  raw_memory_ref = raw_memory;
-  hp_memory_ref = hp_memory;
 }
 
 static bool voip_prepare_frame(OpusEncoder* st, void* silk_enc, const opus_res* pcm, opus_res* frame_pcm, int frame_size, const frame_activity_metrics& frame_metrics) {
   const voice_conditioning_coefficients coefficients{st->Fs};
-  std::array<opus_val32, 2> initial_value;
   for (int channel = 0; channel < st->channels; ++channel) {
-    initial_value[channel] = update_voice_conditioning(st->conditioning[channel], pcm + channel, frame_size, st->channels, st->Fs, coefficients);
+    update_voice_conditioning(st->conditioning[channel], pcm + channel, frame_size, st->channels, st->Fs, coefficients);
   }
   const int hp_freq_smth1 = st->mode == opus_mode_celt_only ? silk_log_60_q15 : silk_encoder_channel_states(static_cast<silk_encoder*>(silk_enc))[0].sCmn.variable_HP_smth1_Q15;
   st->variable_HP_smth2_Q15 += silk_mul_wb(hp_freq_smth1 - st->variable_HP_smth2_Q15, fixed_q<16>(0.015f));
@@ -4160,20 +4090,35 @@ static bool voip_prepare_frame(OpusEncoder* st, void* silk_enc, const opus_res* 
   }
   const float dc_coefficient = 6.3f * 3 / st->Fs;
   const float dc_feedback = 1.f - dc_coefficient;
-  for (int channel = 0; channel < st->channels; ++channel) {
+  const int stride = st->channels;
+  const bool use_ac = st->bitrate_bps > 16000 && restoration > 0;
+  for (int channel = 0; channel < stride; ++channel) {
     auto& state = st->conditioning[channel];
-    if (state.cond_init_dc == 0 && state.cond_init_done) {
-      state.cond_init_dc = 1;
-      state.raw_dc_memory = initial_value[channel];
-      state.hp_dc_memory = 0.f;
-    }
+    opus_val32 hp0 = st->hp_mem[2 * channel], hp1 = st->hp_mem[2 * channel + 1], mix = state.cond_mix;
+    float raw_memory = state.raw_dc_memory, hp_memory = state.hp_dc_memory;
     const opus_val32 step = (state.cond_score - state.cond_mix) / static_cast<opus_val32>(frame_size);
-    voip_mix_channel(pcm + channel, frame_pcm + channel, frame_size, st->channels, r, A, st->hp_mem[2 * channel], st->hp_mem[2 * channel + 1],
-                     state.cond_mix, step, state.raw_dc_memory, state.hp_dc_memory, dc_coefficient, dc_feedback, restoration,
-                     st->bitrate_bps > 16000 && restoration > 0);
-    for (auto* memory : {&st->hp_mem[2 * channel], &st->hp_mem[2 * channel + 1], &state.raw_dc_memory, &state.hp_dc_memory}) {
-      *memory = zero_tiny_float_mem(*memory);
+    for (int i = 0; i < frame_size; ++i) {
+      const float raw = pcm[i * stride + channel];
+      const opus_val32 filtered_input = r * raw;
+      const opus_val32 hp = hp0 + filtered_input;
+      hp0 = hp1 - hp * A[0] - 2.f * filtered_input;
+      hp1 = -hp * A[1] + filtered_input + 1e-30f;
+      float protected_sample = hp;
+      if (stride == 1) {
+        const float raw_ac = raw - raw_memory;
+        const float hp_ac = hp - hp_memory;
+        raw_memory = dc_coefficient * raw + 1e-30f + dc_feedback * raw_memory;
+        hp_memory = dc_coefficient * hp + 1e-30f + dc_feedback * hp_memory;
+        const float base = use_ac ? hp_ac : hp;
+        protected_sample = base + restoration * (raw_ac - base);
+      }
+      mix += step;
+      frame_pcm[i * stride + channel] = raw + mix * (protected_sample - raw);
     }
+    st->hp_mem[2 * channel] = zero_tiny_float_mem(hp0);
+    st->hp_mem[2 * channel + 1] = zero_tiny_float_mem(hp1);
+    state.raw_dc_memory = zero_tiny_float_mem(raw_memory);
+    state.hp_dc_memory = zero_tiny_float_mem(hp_memory);
     state.cond_mix = state.cond_score;
   }
   if (st->channels != 1 || st->voice_denoise == nullptr) {
@@ -4914,11 +4859,10 @@ struct celt_band_distortion {
   float weight, spike_square;
   int first_pulse_q3;
   float inverse_dimension_q3;
-  std::array<celt_glog, 2> residual;
   float left_fraction;
 };
 template <bool Encode>
-static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, opus_int32 total, opus_int32* balance, int* pulses, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, const celt_band_distortion* distortion = nullptr);
+static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, int bytes, int is_transient, int* anti_collapse_rsv, opus_int32* balance, int* pulses, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, const celt_band_distortion* distortion = nullptr, const celt_glog* coarse_error = nullptr);
 
 struct celt_rotation_cache {
   std::uint64_t key{};
@@ -5603,9 +5547,6 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
     iy[0] += 2 * pulsesLeft;
     pulsesLeft = 0;
   }
-#if !(defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0)
-  std::array<opus_val32, celt_max_band_samples> candidate_num;
-#endif
   for (int i = 0; i < pulsesLeft; ++i) {
     int best_id = 0;
     yy += 1;
@@ -5614,6 +5555,16 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
       const auto score = xy + X[j];
       return score * score;
     };
+#else
+    std::array<opus_val32, celt_max_band_samples> candidate_num;
+    for (int candidate = 0; candidate < N; ++candidate) {
+      const opus_val32 rxy = xy + X[candidate];
+      candidate_num[candidate] = rxy * rxy;
+    }
+    const auto numerator = [&](int j) {
+      return candidate_num[j];
+    };
+#endif
     opus_val32 best_num = numerator(0), best_den = yy + y[0];
     const auto consider = [&](int index, float num, float den) {
       if (best_den * num > den * best_num) {
@@ -5622,9 +5573,10 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
         best_id = index;
       }
     };
+    int candidate = 1;
+#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
     const auto xy4 = _mm_set1_ps(xy);
     const auto yy4 = _mm_set1_ps(yy);
-    int candidate = 1;
     for (; candidate + 4 <= N; candidate += 4) {
       const auto scores = _mm_add_ps(xy4, _mm_loadu_ps(X + candidate));
       const auto nums = _mm_mul_ps(scores, scores);
@@ -5637,23 +5589,9 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
       consider(candidate + 2, lane.template operator()<2>(nums), lane.template operator()<2>(dens));
       consider(candidate + 3, lane.template operator()<3>(nums), lane.template operator()<3>(dens));
     }
+#endif
     for (; candidate < N; ++candidate)
       consider(candidate, numerator(candidate), yy + y[candidate]);
-#else
-    for (int candidate = 0; candidate < N; ++candidate) {
-      const opus_val32 rxy = xy + X[candidate];
-      candidate_num[candidate] = rxy * rxy;
-    }
-    opus_val32 best_num = candidate_num[0], best_den = yy + y[0];
-    for (int candidate = 1; candidate < N; ++candidate) {
-      const opus_val32 den = yy + y[candidate];
-      if (best_den * candidate_num[candidate] > den * best_num) {
-        best_den = den;
-        best_num = candidate_num[candidate];
-        best_id = candidate;
-      }
-    }
-#endif
     xy += X[best_id];
     yy = best_den;
     y[best_id] += 2;
@@ -5674,6 +5612,13 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
       dot += static_cast<double>(X[index]) * (iy[index] >> 1);
     }
     double best_dot = dot, best_norm = norm;
+    const auto improves = [&](double next_dot, double next_norm) {
+      if (!(next_dot * next_dot * best_norm > best_dot * best_dot * next_norm))
+        return false;
+      best_dot = next_dot;
+      best_norm = next_norm;
+      return true;
+    };
     const int groups = protect_blocks ? blocks : 1;
     std::array<int, 1 << (celt_max_lm + 1)> maximum, minimum;
     const bool projected_gradient = block_size > 0 && std::isfinite(dot) && std::isfinite(norm) && norm > 0;
@@ -5715,45 +5660,29 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
           const int to = maximum[to_group];
           if (from == to || (protect_blocks && B > 1 && from_group != to_group && (block_pulses[from_group] == 1 || block_pulses[to_group] == 0)))
             continue;
-          const double next_dot = reduced_dot + X[to];
-          const double next_norm = reduced_norm + 2 * (iy[to] >> 1) + 1;
-          if (next_dot * next_dot * best_norm > best_dot * best_dot * next_norm) {
-            best_dot = next_dot;
-            best_norm = next_norm;
+          if (improves(reduced_dot + X[to], reduced_norm + 2 * (iy[to] >> 1) + 1)) {
             donor = from;
             receiver = to;
           }
         }
       }
     }
-    int moved = donor >= 0 ? 1 : 0;
     if (donor >= 0) {
-      int limit = iy[donor] >> 1;
-      if (protect_blocks && B > 1 && celt_udiv(donor, block_size) != celt_udiv(receiver, block_size))
-        limit = std::min(limit, block_pulses[celt_udiv(donor, block_size)] - 1);
+      const int from = B > 1 ? celt_udiv(donor, block_size) : 0, to = B > 1 ? celt_udiv(receiver, block_size) : 0;
+      int limit = iy[donor] >> 1, moved = 1;
+      if (protect_blocks && from != to)
+        limit = std::min(limit, block_pulses[from] - 1);
       const double delta = static_cast<double>(X[receiver]) - X[donor];
       const int count_delta = (iy[receiver] >> 1) - (iy[donor] >> 1);
       const double denominator = 2 * dot - delta * count_delta;
       const double stationary = denominator > 0 ? std::clamp((delta * norm - dot * count_delta) / denominator, 0., static_cast<double>(limit)) : static_cast<double>(limit);
       const int left = static_cast<int>(stationary);
       for (const int count : {left, std::min(limit, left + 1), limit}) {
-        if (count == 0)
-          continue;
-        const double next_dot = dot + count * delta;
-        const double next_norm = norm + 2 * count * count_delta + 2 * count * count;
-        if (next_dot * next_dot * best_norm > best_dot * best_dot * next_norm) {
-          best_dot = next_dot;
-          best_norm = next_norm;
+        if (count != 0 && improves(dot + count * delta, norm + 2 * count * count_delta + 2 * count * count))
           moved = count;
-        }
       }
-    }
-    if (moved != 0) {
-      if (changed_blocks != nullptr && B > 1) {
-        const int from = celt_udiv(donor, block_size);
-        const int to = celt_udiv(receiver, block_size);
+      if (changed_blocks != nullptr && B > 1)
         *changed_blocks |= from != to && (block_pulses[from] == moved || block_pulses[to] == 0);
-      }
       iy[donor] -= 2 * moved;
       iy[receiver] += 2 * moved;
     }
@@ -6462,10 +6391,6 @@ int opuscpp_test_hybrid_target(int base_target, int LM, int silk_offset, float t
 }
 #endif
 
-[[nodiscard]] constexpr auto celt_anti_collapse_reserve(bool is_transient, int LM, opus_int32 bits) noexcept -> int {
-  return is_transient && LM >= 2 && bits >= ((LM + 2) << 3) ? (1 << 3) : 0;
-}
-
 static void celt_commit_band_state(celt_glog* old_band, celt_glog* old_log, celt_glog* old_log2, int channels, int start, int end, bool is_transient, bool mirror_mono) {
   constexpr int nbEBands = celt_default_nb_ebands;
   const auto count = static_cast<std::size_t>(channels * nbEBands);
@@ -7025,16 +6950,12 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
   zero_n_items(offsets, static_cast<std::size_t>(nbEBands));
   celt_glog maxDepth = -(31.9f);
   const bool analyze_followers = effectiveBytes >= (30 + 5 * LM) || st->lowrate_refinement;
-  {
-    for (i = 0; i < end; i++) {
-      noise_floor[i] = celt_noise_floor_base[i] + (9 - st->lsb_depth);
-      maxDepth = std::max(maxDepth, bandLogE[i] - noise_floor[i]);
-    }
-    if (C == 2 && !common_follower_source) {
-      for (i = 0; i < end; i++) {
-        maxDepth = std::max(maxDepth, bandLogE[nbEBands + i] - noise_floor[i]);
-      }
-    }
+  for (i = 0; i < end; i++) {
+    noise_floor[i] = celt_noise_floor_base[i] + (9 - st->lsb_depth);
+    maxDepth = std::max(maxDepth, bandLogE[i] - noise_floor[i]);
+  }
+  for (i = 0; C == 2 && !common_follower_source && i < end; i++) {
+    maxDepth = std::max(maxDepth, bandLogE[nbEBands + i] - noise_floor[i]);
   }
   if (analyze_followers) {
     for (c = 0; c < C; ++c) {
@@ -7076,21 +6997,21 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
         f[i] = std::max(f[i], noise_floor[i]);
       }
     }
-    if (C == 2) {
-      for (i = start; i < end; i++) {
+    const bool constrained_steady = (!st->vbr || st->constrained_vbr) && !isTransient;
+    const bool stereo_low_boost = st->channels == 2 && st->bitrate >= 40000 && st->constrained_vbr && !isTransient && effectiveBytes > 60;
+    const int low_boost_end = stereo_low_boost ? 4 : effectiveBytes > 320 ? 1 : 0;
+    const auto low_boost = stereo_low_boost ? std::min<celt_glog>(4.f, 2e-2f * (effectiveBytes - 60)) : std::min<celt_glog>(1.5f, 1e-3f * (effectiveBytes - 320));
+    const celt_glog boost_rounding = C == 2 && start == 0 ? .5f : 0.f;
+    for (i = start; i < end; i++) {
+      if (C == 2) {
         follower[nbEBands + i] = ((follower[nbEBands + i]) > (follower[i] - (4.f)) ? (follower[nbEBands + i]) : (follower[i] - (4.f)));
         follower[i] = ((follower[i]) > (follower[nbEBands + i] - (4.f)) ? (follower[i]) : (follower[nbEBands + i] - (4.f)));
         const celt_glog left_demand = std::max(0.f, bandLogE[i] - follower[i]);
         const celt_glog right_demand = std::max(0.f, bandLogE[nbEBands + i] - follower[nbEBands + i]);
         follower[i] = .5f * (left_demand + right_demand);
-      }
-    } else {
-      for (i = start; i < end; i++) {
+      } else {
         follower[i] = std::max(0.f, bandLogE[i] - follower[i]);
       }
-    }
-    const bool constrained_steady = (!st->vbr || st->constrained_vbr) && !isTransient;
-    for (i = start; i < end; i++) {
       if (constrained_steady) {
         if (i >= 12) {
           follower[i] *= .25f;
@@ -7102,16 +7023,8 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
       } else if (i >= 12) {
         follower[i] *= .5f;
       }
-    }
-    if (st->channels == 2 && st->bitrate >= 40000 && st->constrained_vbr && !isTransient && effectiveBytes > 60) {
-      const auto boost = std::min<celt_glog>(4.f, 2e-2f * (effectiveBytes - 60));
-      for (i = 0; i < std::min(4, end); ++i)
-        follower[i] += boost;
-    } else if (effectiveBytes > 320) {
-      follower[0] += std::min<celt_glog>(1.5f, 1e-3f * (effectiveBytes - 320));
-    }
-    for (i = start; i < end; i++) {
-      int width, boost, boost_bits;
+      if (i < low_boost_end)
+        follower[i] += low_boost;
       if (C == 1) {
         if (source_energy != nullptr)
           follower[i] = std::max(0.f, follower[i] - celt_roex_demand_reduction(start, end, i, source_energy));
@@ -7126,27 +7039,16 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
         }
       }
       follower[i] = std::min(follower[i], 4.0f);
-      width = C * (eBands[i + 1] - eBands[i]) << LM;
-      if (width < 6) {
-        boost = C == 2 && start == 0 ? static_cast<int>(follower[i] + .5f) : static_cast<int>(follower[i]);
-        boost_bits = boost * width << 3;
-      } else if (width > 48) {
-        boost = C == 2 && start == 0 ? static_cast<int>(follower[i] * 8 + .5f) : static_cast<int>(follower[i] * 8);
-        boost_bits = (boost * width << 3) / 8;
-      } else {
-        boost = C == 2 && start == 0 ? static_cast<int>(follower[i] * width / 6 + .5f) : static_cast<int>(follower[i] * width / 6);
-        boost_bits = boost * 6 << 3;
-      }
-      if ((!st->vbr || (st->constrained_vbr && !isTransient)) && (tot_boost + boost_bits) >> 3 >> 3 > 2 * effectiveBytes / 3) {
-        opus_int32 cap = ((2 * effectiveBytes / 3) << 3 << 3);
-        const int quanta = std::min(width << 3, std::max(6 << 3, width));
-        offsets[i] = std::max(0, cap - tot_boost) / quanta;
+      const int width = C * (eBands[i + 1] - eBands[i]) << LM;
+      const int quanta = std::min(width << 3, std::max(6 << 3, width));
+      const int boost = width < 6 ? static_cast<int>(follower[i] + boost_rounding) : width > 48 ? static_cast<int>(follower[i] * 8 + boost_rounding) : static_cast<int>(follower[i] * width / 6 + boost_rounding);
+      if ((!st->vbr || (st->constrained_vbr && !isTransient)) && (tot_boost + boost * quanta) >> 3 >> 3 > 2 * effectiveBytes / 3) {
+        offsets[i] = std::max(0, ((2 * effectiveBytes / 3) << 3 << 3) - tot_boost) / quanta;
         tot_boost += offsets[i] * quanta;
         break;
-      } else {
-        offsets[i] = boost;
-        tot_boost += boost_bits;
       }
+      offsets[i] = boost;
+      tot_boost += boost * quanta;
     }
   }
   *tot_boost_ = tot_boost;
@@ -8330,7 +8232,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         mask += .08f * power[i + 1];
       const int entry = width == 1 ? 8 : celt_mode()->cache_bits[celt_mode()->cache_index[(LM + 1) * nbEBands + i] + 1] + 1;
       const auto left = C == 1 || power[i] == 0.f ? 1.f : bandE[i] * bandE[i] / power[i];
-      distortion[i] = {power[i] / mask, peak_square / C, entry, .125f / std::max(width - 1, 1), {}, left};
+      distortion[i] = {power[i] / mask, peak_square / C, entry, .125f / std::max(width - 1, 1), left};
     }
   }
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
@@ -8450,16 +8352,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       nbCompressedBytes = std::min(nbCompressedBytes, nbAvailableBytes);
       shrink_budget(enc, nbCompressedBytes);
     }
-    opus_int32 bits = ((static_cast<opus_int32>(nbCompressedBytes) * 8) << 3) - static_cast<opus_int32>(ec_tell_frac(enc)) - 1;
-    anti_collapse_rsv = celt_anti_collapse_reserve(isTransient, LM, bits);
-    bits -= anti_collapse_rsv;
-    if (plan_tail)
-      for (int i = start; i < end; ++i) {
-        distortion[i].residual[0] = error[i];
-        if (C == 2)
-          distortion[i].residual[1] = error[nbEBands + i];
-      }
-    codedBands = clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), alloc_trim, &st->intensity, &dual_stereo, bits, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, enc, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr);
+    codedBands = clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), alloc_trim, &st->intensity, &dual_stereo, nbCompressedBytes, isTransient, &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, enc, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr, error);
     st->lastCodedBands =
         static_cast<opus_uint8>(st->lastCodedBands ? std::clamp(codedBands, st->lastCodedBands - 1, st->lastCodedBands + 1) : codedBands);
 
@@ -9174,12 +9067,10 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
                                       total_boost);
   total_bits -= total_boost;
   const int alloc_trim = tell + (6 << 3) <= total_bits ? ec_dec_icdf(dec, trim_icdf.data(), 7) : 5;
-  opus_int32 bits = ((static_cast<opus_int32>(len) * 8) << 3) - static_cast<opus_int32>(ec_tell_frac(dec)) - 1;
-  const int anti_collapse_rsv = celt_anti_collapse_reserve(isTransient, LM, bits);
-  bits -= anti_collapse_rsv;
+  int anti_collapse_rsv;
   opus_int32 balance;
-  const int codedBands = clt_compute_allocation<false>(start, end, offsets.data(), cap.data(), alloc_trim, &intensity, &dual_stereo, bits,
-                                                       &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, dec, 0, 0);
+  const int codedBands = clt_compute_allocation<false>(start, end, offsets.data(), cap.data(), alloc_trim, &intensity, &dual_stereo, len, isTransient,
+                                                       &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, dec, 0, 0);
   process_fine_energy<false>(start, end, oldBandE, nullptr, fine_quant.data(), dec, C);
   celt_slide_decode_history(decoder, CC, N);
   std::array<unsigned char, celt_max_channels * celt_default_nb_ebands> collapse_masks;
@@ -12751,26 +12642,21 @@ static inline int celt_base_fine_bits(int band, int bits, int C, int LM, int int
 }
 
 template <bool Encode>
-static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, opus_int32 total, opus_int32* balance, int* bits, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, const celt_band_distortion* distortion) {
-  total = std::max(total, 0);
+static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, int bytes, int is_transient, int* anti_collapse_rsv, opus_int32* balance, int* bits, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, const celt_band_distortion* distortion, const celt_glog* coarse_error) {
+  opus_int32 total = ((static_cast<opus_int32>(bytes) * 8) << 3) - static_cast<opus_int32>(ec_tell_frac(ec)) - 1;
+  *anti_collapse_rsv = is_transient && LM >= 2 && total >= ((LM + 2) << 3) ? (1 << 3) : 0;
+  total = std::max(total - *anti_collapse_rsv, 0);
   constexpr int len = celt_default_nb_ebands;
   const int alloc_floor = C << 3;
   const int stereo = C > 1;
   int skip_start = start;
   const int skip_rsv = total >= 1 << 3 ? 1 << 3 : 0;
   total -= skip_rsv;
-  int intensity_rsv = 0;
-  int dual_stereo_rsv = 0;
-  if (C == 2) {
-    intensity_rsv = LOG2_FRAC_TABLE[end - start];
-    if (intensity_rsv > total) {
-      intensity_rsv = 0;
-    } else {
-      total -= intensity_rsv;
-      dual_stereo_rsv = total >= 1 << 3 ? 1 << 3 : 0;
-      total -= dual_stereo_rsv;
-    }
-  }
+  const bool intensity_coded = C == 2 && LOG2_FRAC_TABLE[end - start] <= total;
+  int intensity_rsv = intensity_coded ? LOG2_FRAC_TABLE[end - start] : 0;
+  total -= intensity_rsv;
+  const int dual_stereo_rsv = intensity_coded && total >= 1 << 3 ? 1 << 3 : 0;
+  total -= dual_stereo_rsv;
   std::array<std::array<int, celt_default_nb_ebands>, 4> allocation_workspace;
   auto& [bits1, bits2, thresh, trim_offset] = allocation_workspace;
   auto& band_channel_width = bits1;
@@ -12888,6 +12774,7 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     const int rem = std::max<opus_int32>(left - (celt_mode()->eBands[band] - celt_mode()->eBands[start]), 0);
     const int band_width = celt_mode()->eBands[codedBands] - celt_mode()->eBands[band];
     int band_bits = bits[band] + percoeff * band_width + rem;
+    const int next_intensity = intensity_rsv > 0 ? LOG2_FRAC_TABLE[band - start] : 0;
     if (band_bits >= std::max(thresh[band], alloc_floor + (1 << 3))) {
       if constexpr (Encode) {
         const bool depth_eligible = (band_width << LM) > 1;
@@ -12913,9 +12800,9 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
               const auto delta = std::exp2(std::clamp(requantised - residual, -8.f, 8.f)) - 1.f;
               return delta * delta;
             };
-            auto amplitude_loss = p.left_fraction * gain_loss(p.residual[0]);
+            auto amplitude_loss = p.left_fraction * gain_loss(coarse_error[i]);
             if (C == 2)
-              amplitude_loss += (1.f - p.left_fraction) * gain_loss(p.residual[1]);
+              amplitude_loss += (1.f - p.left_fraction) * gain_loss(coarse_error[celt_default_nb_ebands + i]);
             return p.weight * (direction_loss + amplitude_loss);
           };
           const auto loss = [&](int cut, int active, int distributed, int remaining) {
@@ -12931,7 +12818,6 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
             });
             return std::pair{sum, worst};
           };
-          const int next_intensity = intensity_rsv > 0 ? LOG2_FRAC_TABLE[band - start] : 0;
           const int retained_floor = band_bits - (1 << 3) >= alloc_floor ? alloc_floor : 0;
           const int skip_cost = psum + (1 << 3) - bits[band] - intensity_rsv + next_intensity + retained_floor;
           const int reclaimed = band - 1 <= skip_start ? skip_rsv : 0;
@@ -12956,16 +12842,9 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
       band_bits -= 1 << 3;
     }
     psum -= bits[band] + intensity_rsv;
-    if (intensity_rsv > 0) {
-      intensity_rsv = LOG2_FRAC_TABLE[band - start];
-    }
-    psum += intensity_rsv;
-    if (band_bits >= alloc_floor) {
-      psum += alloc_floor;
-      bits[band] = alloc_floor;
-    } else {
-      bits[band] = 0;
-    }
+    intensity_rsv = next_intensity;
+    bits[band] = band_bits >= alloc_floor ? alloc_floor : 0;
+    psum += intensity_rsv + bits[band];
   }
   if (intensity_rsv > 0) {
     if constexpr (Encode) {
@@ -12975,17 +12854,13 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
       *intensity = start + ec_dec_uint(ec, codedBands + 1 - start);
   } else
     *intensity = 0;
-  if (*intensity <= start) {
+  if (*intensity <= start || dual_stereo_rsv == 0) {
     total += dual_stereo_rsv;
-    dual_stereo_rsv = 0;
-  }
-  if (dual_stereo_rsv > 0) {
-    if constexpr (Encode) {
-      ec_enc_bit_logp(ec, *dual_stereo, 1);
-    } else
-      *dual_stereo = ec_dec_bit_logp(ec, 1);
-  } else
     *dual_stereo = 0;
+  } else if constexpr (Encode) {
+    ec_enc_bit_logp(ec, *dual_stereo, 1);
+  } else
+    *dual_stereo = ec_dec_bit_logp(ec, 1);
   *balance = distribute(codedBands, total - psum, *intensity, *dual_stereo, [&](int band, int shape, int fine, int priority) {
     bits[band] = shape;
     ebits[band] = fine;
@@ -13474,6 +13349,22 @@ static inline void silk_process_icdf8(ec_ctx* coder, Field& field, const unsigne
     field = static_cast<Field>(ec_dec_icdf8(coder, icdf));
 }
 
+template <bool Encode, typename Flag>
+static void silk_stereo_process_side_info(ec_ctx* coder, std::conditional_t<Encode, const silk_stereo_pred_indices, silk_stereo_pred_indices>& ix, bool side_coded, Flag& mid_only) {
+  int joint_index = Encode ? 5 * ix[0][2] + ix[1][2] : 0;
+  silk_process_icdf8<Encode>(coder, joint_index, silk_stereo_pred_joint_iCDF.data());
+  for (int channel = 0; channel < 2; ++channel) {
+    if constexpr (!Encode) {
+      ix[channel][2] = static_cast<opus_int8>(channel == 0 ? joint_index / 5 : joint_index % 5);
+    }
+    silk_process_icdf8<Encode>(coder, ix[channel][0], silk_uniform3_iCDF.data());
+    silk_process_icdf8<Encode>(coder, ix[channel][1], silk_uniform5_iCDF.data());
+  }
+  if (!side_coded) {
+    silk_process_icdf8<Encode>(coder, mid_only, silk_stereo_only_code_mid_iCDF.data());
+  }
+}
+
 template <bool Encode, typename Signal>
 static void silk_process_index_body(ec_ctx* coder, std::conditional_t<Encode, const SideInfoIndices, SideInfoIndices>& indices,
                                     int condCoding, int frame_subframes, int fs_kHz, const silk_NLSF_CB_struct* codebook,
@@ -13938,10 +13829,9 @@ int silk_Decode(void* decState, silk_DecControlStruct* decControl, int lostFlag,
             std::array<opus_int16, ((5 * 4) * 16)> pulses;
             int condCoding;
             if (decControl->nChannelsInternal == 2 && n == 0) {
-              silk_stereo_decode_pred(psRangeDec, nullptr);
-              if (channel_state[1]->LBRR_flags[i] == 0) {
-                silk_stereo_decode_mid_only(psRangeDec);
-              }
+              silk_stereo_pred_indices ix;
+              int mid_only;
+              silk_stereo_process_side_info<false>(psRangeDec, ix, channel_state[1]->LBRR_flags[i] != 0, mid_only);
             }
             condCoding = i > 0 && channel_state[n]->LBRR_flags[i - 1] ? 2 : 0;
             silk_decode_symbols(channel_state[n], psRangeDec, i, 1, condCoding, pulses, false);
@@ -13952,11 +13842,13 @@ int silk_Decode(void* decState, silk_DecControlStruct* decControl, int lostFlag,
   }
   if (decControl->nChannelsInternal == 2) {
     if (lostFlag == 0 || (lostFlag == 2 && mid.LBRR_flags[mid.nFramesDecoded] == 1)) {
-      silk_stereo_decode_pred(psRangeDec, MS_pred_Q13.data());
       const auto* side_flags = lostFlag == 0 ? channel_state[1]->VAD_flags : channel_state[1]->LBRR_flags;
-      if (side_flags[mid.nFramesDecoded] == 0) {
-        decode_only_middle = silk_stereo_decode_mid_only(psRangeDec);
+      silk_stereo_pred_indices ix;
+      silk_stereo_process_side_info<false>(psRangeDec, ix, side_flags[mid.nFramesDecoded] != 0, decode_only_middle);
+      for (int channel = 0; channel < 2; ++channel) {
+        MS_pred_Q13[channel] = silk_stereo_pred_level_q13(ix[channel][0] + 3 * ix[channel][2], ix[channel][1]);
       }
+      MS_pred_Q13[0] -= MS_pred_Q13[1];
     } else {
       std::ranges::copy(psDec->sStereo.pred_prev_Q13, MS_pred_Q13.begin());
     }
@@ -16219,23 +16111,10 @@ static void silk_stereo_quant_pred(std::span<opus_int32, 2> pred_Q13, silk_stere
   pred_Q13[0] -= pred_Q13[1];
 }
 
-void silk_stereo_encode_pred(ec_enc* psRangeEnc, const silk_stereo_pred_indices& ix) {
-  const int joint_index = 5 * ix[0][2] + ix[1][2];
-  ec_enc_icdf(psRangeEnc, joint_index, silk_stereo_pred_joint_iCDF.data(), 8);
-  for (int channel = 0; channel < 2; ++channel) {
-    ec_enc_icdf(psRangeEnc, ix[channel][0], silk_uniform3_iCDF.data(), 8);
-    ec_enc_icdf(psRangeEnc, ix[channel][1], silk_uniform5_iCDF.data(), 8);
-  }
-}
-
-void silk_stereo_encode_mid_only(ec_enc* psRangeEnc, opus_int8 mid_only_flag) {
-  ec_enc_icdf(psRangeEnc, mid_only_flag, silk_stereo_only_code_mid_iCDF.data(), 8);
-}
-
 void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected) {
-  int n, is10msFrame, denom_Q16, delta0_Q13, delta1_Q13;
-  opus_int32 sum, diff, smooth_coef_Q16, pred_Q13[2], pred0_Q13, pred1_Q13, frac_Q16, frac_3_Q16,
-      min_mid_rate_bps, width_Q14, w_Q24, deltaw_Q24;
+  int n, is10msFrame;
+  opus_int32 sum, diff, smooth_coef_Q16, pred_Q13[2], frac_Q16, frac_3_Q16,
+      min_mid_rate_bps, width_Q14;
   opus_int16* mid = &x1[-2];
   opus_int16* side = &x2[-2];
   if (!projected) {
@@ -16338,31 +16217,17 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
     mid_side_rates_bps[1] = 1;
     mid_side_rates_bps[0] = std::max(1, total_rate_bps - mid_side_rates_bps[1]);
   }
-  pred0_Q13 = -state->pred_prev_Q13[0];
-  pred1_Q13 = -state->pred_prev_Q13[1];
-  w_Q24 = wrap_shift_left(state->width_prev_Q14, 10);
-  denom_Q16 = (1 << 16) / (8 * fs_kHz);
-  delta0_Q13 = -rounded_i16_product_shift<16>(pred_Q13[0] - state->pred_prev_Q13[0], denom_Q16);
-  delta1_Q13 = -rounded_i16_product_shift<16>(pred_Q13[1] - state->pred_prev_Q13[1], denom_Q16);
-  deltaw_Q24 = wrap_shift_left(silk_mul_wb(width_Q14 - state->width_prev_Q14, denom_Q16), 10);
-  for (n = 0; n < 8 * fs_kHz; n++) {
-    pred0_Q13 += delta0_Q13;
-    pred1_Q13 += delta1_Q13;
-    w_Q24 += deltaw_Q24;
-    const auto side_Q8 = silk_mul_wb(w_Q24, side[n + 1]);
-    sum = silk_stereo_apply_predictors_q8(side_Q8, silk_stereo_mid_mix_q9(mid, n), mid[n + 1], pred0_Q13, pred1_Q13);
-    x2[n - 1] = rounded_rshift_to_int16<8>(sum);
-  }
-  pred0_Q13 = -pred_Q13[0];
-  pred1_Q13 = -pred_Q13[1];
-  w_Q24 = wrap_shift_left(width_Q14, 10);
-  for (n = 8 * fs_kHz; n < frame_length; n++) {
-    const auto side_Q8 = silk_mul_wb(w_Q24, side[n + 1]);
-    sum = silk_stereo_apply_predictors_q8(side_Q8, silk_stereo_mid_mix_q9(mid, n), mid[n + 1], pred0_Q13, pred1_Q13);
-    x2[n - 1] = rounded_rshift_to_int16<8>(sum);
-  }
-  state->pred_prev_Q13[0] = static_cast<opus_int16>(pred_Q13[0]);
-  state->pred_prev_Q13[1] = static_cast<opus_int16>(pred_Q13[1]);
+  const opus_int32 denom_Q16 = (1 << 16) / (8 * fs_kHz);
+  const opus_int32 deltaw_Q24 = wrap_shift_left(silk_mul_wb(width_Q14 - state->width_prev_Q14, denom_Q16), 10);
+  const opus_int32 width_Q24 = wrap_shift_left(width_Q14, 10);
+  opus_int32 w_Q24 = wrap_shift_left(state->width_prev_Q14, 10);
+  const auto side_Q8 = [&](opus_int32 side_sample, auto interpolating) {
+    if constexpr (decltype(interpolating)::value) {
+      w_Q24 += deltaw_Q24;
+    }
+    return silk_mul_wb(decltype(interpolating)::value ? w_Q24 : width_Q24, side_sample);
+  };
+  silk_stereo_predict_side<-1>(state->pred_prev_Q13, pred_Q13, mid, side, fs_kHz, frame_length, side_Q8, [](int) {});
   state->width_prev_Q14 = static_cast<opus_int16>(width_Q14);
 }
 
@@ -16776,10 +16641,7 @@ static void silk_encode_pending_lbrr(silk_encoder* encoder, silk_encoder_state_F
           continue;
         }
         if (control.nChannelsInternal == 2 && channel_index == 0) {
-          silk_stereo_encode_pred(range_encoder, encoder->sStereo.predIx[static_cast<std::size_t>(frame)]);
-          if (!lbrr.channels[1].flags[static_cast<std::size_t>(frame)]) {
-            silk_stereo_encode_mid_only(range_encoder, encoder->sStereo.mid_only_flags[static_cast<std::size_t>(frame)]);
-          }
+          silk_stereo_process_side_info<true>(range_encoder, encoder->sStereo.predIx[static_cast<std::size_t>(frame)], lbrr.channels[1].flags[static_cast<std::size_t>(frame)] != 0, encoder->sStereo.mid_only_flags[static_cast<std::size_t>(frame)]);
         }
         const int cond_coding = frame > 0 && channel.flags[static_cast<std::size_t>(frame - 1)] ? 2 : 0;
         auto& state = states[channel_index].sCmn;
@@ -18903,10 +18765,7 @@ static void silk_Encode(void* encState, silk_EncControlStruct* encControl, const
         }
 
         if (!prefillFlag) {
-          silk_stereo_encode_pred(psRangeEnc, psEnc->sStereo.predIx[frame_index]);
-          if (!state_Fxx[1].sCmn.VAD_flags[frame_index]) {
-            silk_stereo_encode_mid_only(psRangeEnc, psEnc->sStereo.mid_only_flags[frame_index]);
-          }
+          silk_stereo_process_side_info<true>(psRangeEnc, psEnc->sStereo.predIx[frame_index], state_Fxx[1].sCmn.VAD_flags[frame_index] != 0, psEnc->sStereo.mid_only_flags[frame_index]);
         }
       } else {
         silk_stereo_swap_history(psEnc->sStereo.sMid, input_buffers[0].data(), state_Fxx[0].sCmn.frame_length);
