@@ -6267,18 +6267,6 @@ static void celt_commit_band_state(celt_glog* old_band, celt_glog* old_log, celt
   }
 }
 
-static void celt_commit_encoder_band_state(celt_glog* old_band, int channels, int start, int end, bool mirror_mono) {
-  constexpr int nbEBands = celt_default_nb_ebands;
-  for (int channel = 0; channel < (mirror_mono ? 1 : channels); ++channel) {
-    auto* band = old_band + channel * nbEBands;
-    std::fill_n(band, static_cast<std::size_t>(start), 0.f);
-    std::fill_n(band + end, static_cast<std::size_t>(nbEBands - end), 0.f);
-  }
-  if (mirror_mono) {
-    copy_n_items(old_band, static_cast<std::size_t>(nbEBands), old_band + nbEBands);
-  }
-}
-
 template <bool Encode>
 static auto process_celt_dynalloc(ec_ctx* coder, std::span<const opus_int16> eBands, std::span<int> offsets, std::span<const int> cap, int start, int end, int C, int LM, opus_int32& total_bits, int& total_boost) -> opus_int32 {
   int dynalloc_logp = 6;
@@ -7582,10 +7570,9 @@ static double celt_upper_band_density(const celt_sig* spectrum, const opus_int16
   return metrics;
 }
 
-[[nodiscard]] static inline auto celt_update_temporal_vbr(CeltEncoderInternal* st, const celt_glog* bandLogE, int LM, int shortBlocks) noexcept -> celt_glog {
+[[nodiscard]] static inline auto celt_update_temporal_vbr(CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog offset) noexcept -> celt_glog {
   celt_glog follow = -(10.0f);
   opus_val32 frame_avg = 0;
-  const celt_glog offset = shortBlocks ? (.5f * LM) : 0;
   for (int i = st->start; i < st->end; ++i) {
     follow = std::max(follow - (1.0f), bandLogE[i] - offset);
     if (st->stream_channels == 2) {
@@ -7677,7 +7664,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   opus_val32 toneishness = 0, temporal_vbr, maxDepth;
   opus_val16 tone_frequency;
   celt_prefilter_result prefilter{};
-  int silence, isTransient = 0, transient_enabled, transient_got_disabled, shortBlocks;
+  int silence, isTransient = 0, transient_enabled, shortBlocks;
   opus_val16 tf_estimate = 0;
   int tf_chan = 0;
   int transient_mask = 0;
@@ -7730,7 +7717,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         shrink_budget(enc, nbCompressedBytes);
       }
     }
-    total_bits = nbCompressedBytes * 8;
     const auto input_metrics = celt_preemphasise_input(st, pcm, in, prefilter_mem, N);
     silence = input_metrics.silence;
     if (tell == 1)
@@ -7740,13 +7726,13 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     if (silence) {
       if (vbr_rate > 0) {
         effectiveBytes = nbCompressedBytes = std::min(nbCompressedBytes, nbFilledBytes + 2);
-        total_bits = nbCompressedBytes * 8;
         nbAvailableBytes = 2;
         shrink_budget(enc, nbCompressedBytes);
       }
       tell = nbCompressedBytes * 8;
       enc->nbits_total += tell - ec_tell(enc);
     }
+    total_bits = nbCompressedBytes * 8;
     const int prepared_samples = N + overlap;
     tone_frequency = -1;
     if (!silence) {
@@ -7773,7 +7759,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     static_assert(forward_scratch_offset + celt_max_frame_samples <= frequency_capacity);
     auto* forward_scratch = freq + forward_scratch_offset;
     transient_enabled = LM > 0 && ec_tell(enc) + 3 <= total_bits;
-    transient_got_disabled = !transient_enabled;
     if (!transient_enabled)
       isTransient = 0;
     bool have_long_spectrum = false;
@@ -7812,7 +7797,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       }
       errno = saved_errno;
     }
-    shortBlocks = transient_enabled && isTransient ? 1 << LM : 0;
+    shortBlocks = isTransient ? 1 << LM : 0;
     preserve_hybrid_tf_time_support = [&] {
       if (!prefilter_history_valid || !hybrid || shortBlocks == 0 || effectiveBytes >= 15 || st->silk_info.signalType == 2)
         return false;
@@ -7836,10 +7821,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     if (second_mdct) {
       if (!have_long_spectrum)
         compute_mdcts(0, in, freq, common_source ? 1 : C, common_source ? 1 : CC, LM, st->upsample, forward_scratch);
-      if (common_source) {
-        copy_n_items(freq, static_cast<std::size_t>(N), freq + N);
-      }
-      compute_band_energies_and_normalise(freq, second_mdct_bandE, second_mdct_bandLogE, start, end, C, LM, nullptr, nullptr, false, false);
+      compute_band_energies_and_normalise(freq, second_mdct_bandE, second_mdct_bandLogE, start, end, common_source ? 1 : C, LM, nullptr, nullptr, false, false);
     }
     auto* energy_prefix = forward_scratch + celt_max_frame_samples;
     static_assert(forward_scratch_offset + celt_max_frame_samples + 2 * celt_default_nb_ebands <= frequency_capacity);
@@ -7863,10 +7845,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       copy_n_items(bandE, static_cast<std::size_t>(end), bandE + nbEBands);
       copy_n_items(bandLogE, static_cast<std::size_t>(end), bandLogE + nbEBands);
     }
+    const celt_glog frame_short = shortBlocks != 0 ? static_cast<celt_glog>(0.5f * LM) : celt_glog{0};
     {
       const opus_int32 qr_desired = st->bitrate - rate_overhead;
       const opus_int32 qr_equiv_rate = st->bitrate > 0 && qr_desired > 0 ? qr_desired : equiv_rate;
-      const celt_glog frame_short = shortBlocks != 0 ? static_cast<celt_glog>(0.5f * LM) : celt_glog{0};
       if (signal_bw_main)
         celt_update_signal_bw_retained(st, bandLogE, end, C, LM, frame_short);
       const int source_bandwidth = celt_estimate_signal_bandwidth_source(bandLogE, end, C, st->lsb_depth, frame_short,
@@ -7876,11 +7858,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           signal_bw_main ? st->signal_bw_temporal.advance(active_audio, source_bandwidth, N, end - 1) : source_bandwidth;
       signal_bandwidth = std::min(std::max(celt_signal_bw_min_bandwidth(qr_equiv_rate, C), expanded_source), end - 1);
     }
-    temporal_vbr = celt_update_temporal_vbr(st, bandLogE, LM, shortBlocks);
+    temporal_vbr = celt_update_temporal_vbr(st, bandLogE, frame_short);
     if (second_mdct) {
       for (int c = 0; c < C; ++c)
         for (int i = 0; i < end; ++i)
-          bandLogE2[c * nbEBands + i] = second_mdct_bandLogE[c * nbEBands + i] + 0.5f * LM;
+          bandLogE2[c * nbEBands + i] = second_mdct_bandLogE[(common_source ? 0 : c * nbEBands) + i] + 0.5f * LM;
     } else {
       copy_n_items(bandLogE, static_cast<std::size_t>(C * nbEBands), bandLogE2);
     }
@@ -7958,7 +7940,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   std::memcpy(energy_stage_coder.data(), enc, energy_stage_coder.size());
   const int energy_stage_bytes = nbCompressedBytes;
   const int energy_stage_available = nbAvailableBytes;
-  const int energy_stage_total_bits = total_bits;
   constexpr auto live_band_floats = 3 * celt_max_channels * celt_default_nb_ebands;
   auto energy_stage_buffer = std::as_writable_bytes(std::span{input_storage}.subspan<live_band_floats>()).first<1275>();
   constexpr auto rollback_floats = (1275 + sizeof(celt_sig) - 1) / sizeof(celt_sig);
@@ -7978,13 +7959,12 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     std::copy_n(energy_stage_offsets.data(), end, offsets.data());
     nbCompressedBytes = energy_stage_bytes;
     nbAvailableBytes = energy_stage_available;
-    total_bits = energy_stage_total_bits;
+    total_bits = nbCompressedBytes * 8;
   };
   int spread_decision, dual_stereo, anti_collapse_rsv, codedBands;
   opus_int32 balance;
   stereo_tf_basis_choice tf_basis_choice;
   int tf_basis_dual_stereo = analyzed_dual_stereo;
-  bool tf_basis_reselected = false;
   std::array<celt_band_distortion, nbEBands> distortion;
   const bool plan_tail = signal_bw_main && !hybrid && !silence && shortBlocks == 0 && funded_bytes == 0;
   if (plan_tail) {
@@ -8040,16 +8020,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     if (C == 2) {
       if (LM != 0) {
         dual_stereo = tf_basis_dual_stereo;
-        if (!tf_basis_reselected && enable_tf_analysis && std::any_of(tf_res.data(), tf_res.data() + std::min(celt_stereo_analysis_bands, analyzed_intensity), [](int tf) {
+        if (tf_basis_dual_stereo == analyzed_dual_stereo && enable_tf_analysis && std::any_of(tf_res.data(), tf_res.data() + std::min(celt_stereo_analysis_bands, analyzed_intensity), [](int tf) {
               return tf != 0;
             }))
           dual_stereo = stereo_analysis_tf(X, LM, N, analyzed_intensity, isTransient, tf_res.data(), tf_basis_choice);
-        if (!tf_basis_reselected && enable_tf_analysis && !common_source && empty_channel[0] == empty_channel[1] &&
-            dual_stereo != analyzed_dual_stereo) {
+        if (dual_stereo != tf_basis_dual_stereo && !common_source && empty_channel[0] == empty_channel[1]) {
           tf_basis_dual_stereo = dual_stereo;
           tf_select = tf_analysis(end, isTransient, energy_stage_tf.data(), X, N, LM, tf_estimate, tf_chan, tf_basis_dual_stereo == 0 ? analyzed_intensity : 0, bandE, analyzed_intensity);
           restore_energy_stage();
-          tf_basis_reselected = true;
           energy_round = -1;
           continue;
         }
@@ -8168,18 +8146,16 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     std::memcpy(energy_stage_buffer.data(), enc->buf, enc->storage);
     copy_n_items(X, static_cast<std::size_t>(N), X + N);
     unsigned protect_mask = 0;
-    for (int pass = 0; pass < 3; ++pass) {
-      if (pass != 0) {
-        *enc = saved_coder;
-        std::memcpy(enc->buf, energy_stage_buffer.data(), enc->storage);
-        copy_n_items(X + N, static_cast<std::size_t>(N), X);
-      }
+    for (int pass = 0;; ++pass) {
       mono_fold_plan plan{protect_mask};
       quantise_bands(nullptr, &plan);
       const unsigned needed = plan.changed_mask & plan.used_mask;
-      if (needed == 0)
+      if (needed == 0 || pass == 2)
         break;
-      protect_mask = pass == 0 ? protect_mask | needed : (1U << end) - 1;
+      protect_mask = pass == 0 ? needed : (1U << end) - 1;
+      *enc = saved_coder;
+      std::memcpy(enc->buf, energy_stage_buffer.data(), enc->storage);
+      copy_n_items(X + N, static_cast<std::size_t>(N), X);
     }
   } else {
     quantise_bands(X + N, nullptr);
@@ -8191,16 +8167,21 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                                 enc, C);
 
   zero_n_items(energyError, static_cast<std::size_t>(nbEBands * CC));
-  for_each_celt_band(st, [&](int index) {
-    energyError[index] = std::clamp(error[index], -0.5f, 0.5f);
-  });
-  if (silence) {
-    std::fill_n(oldBandE, static_cast<std::size_t>(C * nbEBands), -(28.f));
+  for (int c = 0; c < C; ++c) {
+    auto* band = oldBandE + c * nbEBands;
+    std::fill_n(band, static_cast<std::size_t>(start), 0.f);
+    std::fill_n(band + end, static_cast<std::size_t>(nbEBands - end), 0.f);
+    for (int i = start; i < end; ++i) {
+      energyError[c * nbEBands + i] = std::clamp(error[c * nbEBands + i], -0.5f, 0.5f);
+      if (silence)
+        band[i] = -(28.f);
+    }
   }
+  if (CC == 2 && C == 1)
+    copy_n_items(oldBandE, static_cast<std::size_t>(nbEBands), oldBandE + nbEBands);
   st->prefilter_period = static_cast<opus_uint16>(prefilter.pitch_index);
   st->prefilter_gain = prefilter.gain;
-  celt_commit_encoder_band_state(oldBandE, CC, start, end, CC == 2 && C == 1);
-  st->consec_transient = isTransient || transient_got_disabled ? st->consec_transient + (st->consec_transient < 2) : 0;
+  st->consec_transient = isTransient || !transient_enabled ? st->consec_transient + (st->consec_transient < 2) : 0;
   st->rng = enc->rng;
   enc->nbits_total += static_cast<opus_uint32>(funded_bytes * 8);
   ec_enc_done(enc);
