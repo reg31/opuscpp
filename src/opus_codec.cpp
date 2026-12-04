@@ -4128,23 +4128,15 @@ static opus_val32 update_voice_conditioning(voice_conditioning_channel& state, c
   const opus_int64 release_need = static_cast<opus_int64>(300) * sample_rate / 1000;
   const opus_int64 expiry_need = static_cast<opus_int64>(400) * sample_rate / 1000;
   const opus_int64 fallback_need = static_cast<opus_int64>(3000) * sample_rate / 1000;
+  state.cue_consec = dirty_evidence ? state.cue_consec + sample_count : 0;
+  state.cue_rumble_consec = rumble_evidence ? state.cue_rumble_consec + sample_count : 0;
+  state.cue_unknown_run = dirty_evidence || clean_evidence ? 0 : state.cue_unknown_run + sample_count;
   if (dirty_evidence) {
     state.cue_run = std::min(state.cue_run + sample_count, run_need);
-    state.cue_consec += sample_count;
-    state.cue_rumble_consec = rumble_evidence ? state.cue_rumble_consec + sample_count : 0;
-    state.cue_unknown_run = 0;
   } else if (clean_evidence) {
-    state.cue_consec = 0;
-    state.cue_rumble_consec = 0;
     state.cue_run = state.cue_run > 2 * sample_count ? state.cue_run - 2 * sample_count : 0;
-    state.cue_unknown_run = 0;
-  } else {
-    state.cue_consec = 0;
-    state.cue_rumble_consec = 0;
-    state.cue_unknown_run += sample_count;
-    if (state.cue_unknown_run >= expiry_need) {
-      state.cue_run = 0;
-    }
+  } else if (state.cue_unknown_run >= expiry_need) {
+    state.cue_run = 0;
   }
   if (state.cue_dirty == 0 &&
       (dc_fast || (dirty_evidence && state.cue_consec >= static_cast<opus_int64>(40) * sample_rate / 1000))) {
@@ -4155,40 +4147,24 @@ static opus_val32 update_voice_conditioning(voice_conditioning_channel& state, c
   const bool floor_declined = state.cue_dirty != 0 &&
                               ((state.cue_lf_ref > 0.f && lf_abs < 0.5f * state.cue_lf_ref) ||
                                (dc_cleared && state.cue_rumble_consec == 0 && !rumble_evidence));
-  if (floor_declined) {
-    state.cue_floor_hold += sample_count;
-    state.cue_adapt_run = 0;
-    state.cue_adapt_sum = 0;
-    state.cue_adapt_count = 0;
-  } else if (state.cue_dirty != 0) {
-    state.cue_floor_hold = 0;
-    if (lf_abs < 0.8f * state.cue_lf_ref) {
-      state.cue_adapt_run += sample_count;
-      state.cue_adapt_sum += static_cast<opus_val64>(lf_abs) * sample_count;
-      state.cue_adapt_count += sample_count;
-      if (state.cue_adapt_run >= static_cast<opus_int64>(2000) * sample_rate / 1000) {
-        state.cue_lf_ref = static_cast<opus_val32>(state.cue_adapt_sum / state.cue_adapt_count);
-        state.cue_adapt_run = 0;
-        state.cue_adapt_sum = 0;
-        state.cue_adapt_count = 0;
-      }
-    } else {
-      state.cue_adapt_run = 0;
-      state.cue_adapt_sum = 0;
-      state.cue_adapt_count = 0;
+  state.cue_floor_hold = floor_declined ? state.cue_floor_hold + sample_count : 0;
+  const bool adapting = !floor_declined && state.cue_dirty != 0 && lf_abs < 0.8f * state.cue_lf_ref;
+  const opus_int64 adapt_need = static_cast<opus_int64>(2000) * sample_rate / 1000;
+  if (adapting) {
+    state.cue_adapt_run += sample_count;
+    state.cue_adapt_sum += static_cast<opus_val64>(lf_abs) * sample_count;
+    state.cue_adapt_count += sample_count;
+    if (state.cue_adapt_run >= adapt_need) {
+      state.cue_lf_ref = static_cast<opus_val32>(state.cue_adapt_sum / state.cue_adapt_count);
     }
-  } else {
-    state.cue_floor_hold = 0;
+  }
+  if (!adapting || state.cue_adapt_run >= adapt_need) {
     state.cue_adapt_run = 0;
     state.cue_adapt_sum = 0;
     state.cue_adapt_count = 0;
   }
   const bool strict_clean = evidence && mid_abs > 3e-4f && lf_abs < 5.f * (mid_abs + 1e-20f);
-  if (strict_clean) {
-    state.cue_strict_run += sample_count;
-  } else {
-    state.cue_strict_run = 0;
-  }
+  state.cue_strict_run = strict_clean ? state.cue_strict_run + sample_count : 0;
   const opus_int64 rumble_need = static_cast<opus_int64>(60) * sample_rate / 1000;
   if (state.cue_run >= run_need || state.cue_rumble_consec >= rumble_need) {
     if (state.cue_dirty == 0) {
@@ -4276,7 +4252,6 @@ static void voip_mix_channel(const float* pcm, float* out, int frame_size, int s
 }
 
 static bool voip_prepare_frame(OpusEncoder* st, void* silk_enc, const opus_res* pcm, opus_res* frame_pcm, int frame_size, const frame_activity_metrics& frame_metrics) {
-  bool denoise_handled = false;
   const voice_conditioning_coefficients coefficients{st->Fs};
   std::array<opus_val32, 2> initial_value;
   for (int channel = 0; channel < st->channels; ++channel) {
@@ -4317,32 +4292,27 @@ static bool voip_prepare_frame(OpusEncoder* st, void* silk_enc, const opus_res* 
       state.raw_dc_memory = initial_value[channel];
       state.hp_dc_memory = 0.f;
     }
-    float raw_memory = state.raw_dc_memory, hp_memory = state.hp_dc_memory;
-    opus_val32 hp0 = st->hp_mem[2 * channel], hp1 = st->hp_mem[2 * channel + 1];
     const opus_val32 step = (state.cond_score - state.cond_mix) / static_cast<opus_val32>(frame_size);
-    opus_val32 mix = state.cond_mix;
-    voip_mix_channel(pcm + channel, frame_pcm + channel, frame_size, st->channels, r, A, hp0, hp1, mix, step, raw_memory, hp_memory,
-                     dc_coefficient, dc_feedback, restoration, st->bitrate_bps > 16000 && restoration > 0);
-    st->hp_mem[2 * channel] = zero_tiny_float_mem(hp0);
-    st->hp_mem[2 * channel + 1] = zero_tiny_float_mem(hp1);
-    state.cond_mix = state.cond_score;
-    state.raw_dc_memory = zero_tiny_float_mem(raw_memory);
-    state.hp_dc_memory = zero_tiny_float_mem(hp_memory);
-  }
-  if (st->channels == 1) {
-    const bool broadband = broadband_voice_denoise_ready(st);
-    if (broadband)
-      apply_voice_denoise(st, frame_pcm, frame_size, frame_metrics);
-    denoise_handled = broadband;
-    const auto smoothing = voip_noise_smoothing_for(st, frame_metrics);
-    if (st->voice_denoise != nullptr)
-      apply_voice_denoise_companion(*st->voice_denoise, frame_pcm, frame_size, smoothing, frame_metrics.is_silence);
-    if (st->voice_denoise != nullptr && st->bitrate_bps <= 16000 && frame_metrics.energy > .004f && frame_metrics.energy < .015f &&
-        frame_metrics.mono_diff_ratio > .04f && frame_metrics.mono_diff_ratio < .18f && frame_metrics.mono_zero_cross_rate < .12f) {
-      apply_previous_sample_tilt(frame_pcm, frame_size, 1, -.020f);
+    voip_mix_channel(pcm + channel, frame_pcm + channel, frame_size, st->channels, r, A, st->hp_mem[2 * channel], st->hp_mem[2 * channel + 1],
+                     state.cond_mix, step, state.raw_dc_memory, state.hp_dc_memory, dc_coefficient, dc_feedback, restoration,
+                     st->bitrate_bps > 16000 && restoration > 0);
+    for (auto* memory : {&st->hp_mem[2 * channel], &st->hp_mem[2 * channel + 1], &state.raw_dc_memory, &state.hp_dc_memory}) {
+      *memory = zero_tiny_float_mem(*memory);
     }
+    state.cond_mix = state.cond_score;
   }
-  return denoise_handled;
+  if (st->channels != 1 || st->voice_denoise == nullptr) {
+    return false;
+  }
+  const bool broadband = broadband_voice_denoise_ready(st);
+  if (broadband)
+    apply_voice_denoise(st, frame_pcm, frame_size, frame_metrics);
+  apply_voice_denoise_companion(*st->voice_denoise, frame_pcm, frame_size, voip_noise_smoothing_for(st, frame_metrics), frame_metrics.is_silence);
+  if (st->bitrate_bps <= 16000 && frame_metrics.energy > .004f && frame_metrics.energy < .015f && frame_metrics.mono_diff_ratio > .04f &&
+      frame_metrics.mono_diff_ratio < .18f && frame_metrics.mono_zero_cross_rate < .12f) {
+    apply_previous_sample_tilt(frame_pcm, frame_size, 1, -.020f);
+  }
+  return broadband;
 }
 
 static bool opus_prepare_frame_highpass(OpusEncoder* st, void* silk_enc, const opus_res* pcm, opus_res* frame_pcm, int frame_size, const frame_activity_metrics& frame_metrics) {
@@ -4791,9 +4761,8 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
                                    st->lightweight_high_z_tonal_Q7 < 24;
   const bool noise_shape = metrics.energy > 2e-4f && metrics.energy < .03f &&
                            (silk_noise_activity || (metrics.mono_diff_ratio > .40f && metrics.mono_zero_cross_rate > .22f));
-  const bool releasing = state->hold_samples > 0 || state->gain != std::array<opus_val16, 3>{1, 1, 1} ||
-                         state->target_gain != std::array<opus_val16, 3>{1, 1, 1};
-  if (!broadband && !noise_shape && !releasing) {
+  const bool attenuating = state->gain != std::array<opus_val16, 3>{1, 1, 1} || state->target_gain != std::array<opus_val16, 3>{1, 1, 1};
+  if (!broadband && !noise_shape && state->hold_samples <= 0 && !attenuating) {
     state->evidence_samples = std::max(0, state->evidence_samples - frame_size);
     if (state->evidence_samples == 0) {
       state->confidence = 0;
@@ -4805,24 +4774,27 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
   if (!state->initialized) {
     state->lowpass.fill(pcm[0]);
   }
-  const auto input_lowpass = state->lowpass;
+  auto lowpass = state->lowpass;
   const auto coefficients = voice_denoise_filter_coefficients(st->Fs);
+  const auto split_bands = [&coefficients](std::array<opus_val32, 2>& filter, opus_val32 sample, bool update) {
+    if (update) {
+      filter[0] += coefficients.low * (sample - filter[0]);
+      filter[1] += coefficients.middle * (sample - filter[1]);
+    }
+    return std::array{filter[0], filter[1] - filter[0], sample - filter[1]};
+  };
   const auto start_gain = state->gain;
   const auto end_gain = state->target_gain;
-  const bool attenuating = start_gain != std::array<opus_val16, 3>{1, 1, 1} || end_gain != std::array<opus_val16, 3>{1, 1, 1};
   std::array<opus_val32, 3> energy{};
   const auto gain_step = 1.f / frame_size;
   std::array<std::array<opus_val32, 2>, celt_max_frame_samples> lowpass_cache;
   const bool cache_lowpass = broadband && frame_size <= celt_max_frame_samples;
   auto analysis_lowpass = state->lowpass;
   for (int i = 0; i < frame_size; ++i) {
-    const auto sample = pcm[i];
-    analysis_lowpass[0] += coefficients.low * (sample - analysis_lowpass[0]);
-    analysis_lowpass[1] += coefficients.middle * (sample - analysis_lowpass[1]);
+    const auto bands = split_bands(analysis_lowpass, pcm[i], true);
     if (cache_lowpass) {
       lowpass_cache[i] = analysis_lowpass;
     }
-    const std::array bands{analysis_lowpass[0], analysis_lowpass[1] - analysis_lowpass[0], sample - analysis_lowpass[1]};
     for (int band = 0; band < 3; ++band) {
       energy[band] += bands[band] * bands[band];
     }
@@ -4841,8 +4813,9 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     band_energy *= gain_step;
   }
 
-  const bool stable_high_band = state->initialized &&
-                                std::min(energy[2], state->previous_high_energy) > .72f * std::max(energy[2], state->previous_high_energy);
+  const bool initialized = std::exchange(state->initialized, true);
+  const auto previous_high_energy = std::exchange(state->previous_high_energy, energy[2]);
+  const bool stable_high_band = initialized && std::min(energy[2], previous_high_energy) > .72f * std::max(energy[2], previous_high_energy);
   const int reference_frame_size = st->Fs / 50;
   const auto frame_rate_for = [&](opus_val16 rate) {
     return frame_size == reference_frame_size
@@ -4866,16 +4839,11 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
       gain_base[band] = restoring ? start_gain[band] + delta : start_gain[band];
       gain_delta[band] = restoring ? 0.f : delta;
     }
-    auto lowpass = input_lowpass;
     for (int i = 0; i < frame_size; ++i) {
-      const float sample = pcm[i];
       if (cache_lowpass) {
         lowpass = lowpass_cache[i];
-      } else {
-        lowpass[0] += coefficients.low * (sample - lowpass[0]);
-        lowpass[1] += coefficients.middle * (sample - lowpass[1]);
       }
-      const std::array bands{lowpass[0], lowpass[1] - lowpass[0], sample - lowpass[1]};
+      const auto bands = split_bands(lowpass, pcm[i], !cache_lowpass);
       const float position = (i + 1) * gain_step;
       pcm[i] = std::clamp(bands[0] * (gain_base[0] + position * gain_delta[0]) +
                               bands[1] * (gain_base[1] + position * gain_delta[1]) +
@@ -4883,8 +4851,6 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
                           -1.f, 1.f);
     }
     state->gain = state->target_gain;
-    state->previous_high_energy = energy[2];
-    state->initialized = true;
     return;
   }
   const int confirmation_samples = 6 * reference_frame_size;
@@ -4898,7 +4864,7 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
   }
 
   for (int band = 0; band < 3; ++band) {
-    if (!state->initialized) {
+    if (!initialized) {
       state->noise_energy[band] = energy[band];
     } else {
       const auto rate = frame_rate_for(energy[band] < state->noise_energy[band] ? .25f : noise_shape && stable_high_band ? .008f
@@ -4906,8 +4872,6 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
       state->noise_energy[band] += rate * (energy[band] - state->noise_energy[band]);
     }
   }
-  state->previous_high_energy = energy[2];
-  state->initialized = true;
 
   const auto observed_confidence = silk_noise_activity
                                        ? 1.f - static_cast<float>(previous_activity) / dtx_noise_activity_max_Q8
