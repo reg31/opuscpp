@@ -92,6 +92,10 @@ inline void resampler_up2_hq(std::int32_t* state, std::int16_t* out, const std::
   const auto high = [](Pair a) {
     return vget_lane_s32(a, 1);
   };
+  const auto coefficient_pair = [&](int i) {
+    // SQDMULH doubles the product before taking its high 32 bits.
+    return vshl_n_s32(pair(early[i], late[i]), 15);
+  };
 #else
   using Pair = __m128i;
   const auto pair = [](int a, int b) {
@@ -115,21 +119,14 @@ inline void resampler_up2_hq(std::int32_t* state, std::int16_t* out, const std::
   const auto high = [](Pair a) {
     return _mm_extract_epi32(a, 2);
   };
+  const auto coefficient_pair = [&](int i) {
+    return pair(early[i], late[i]);
+  };
 #endif
   Pair s0 = pair(state[0], state[3]), s1 = pair(state[1], state[4]), s2 = pair(state[2], state[5]);
-#if defined(OPUSCPP_SIMD_NEON)
-  const auto coefficient_pair = [&](int i) {
-    // SQDMULH doubles the product before taking its high 32 bits.
-    return vshl_n_s32(pair(early[i], late[i]), 15);
-  };
   const auto c0 = coefficient_pair(0);
   const auto c1 = coefficient_pair(1);
   const auto c2 = coefficient_pair(2);
-#else
-  const auto c0 = pair(early[0], late[0]);
-  const auto c1 = pair(early[1], late[1]);
-  const auto c2 = pair(early[2], late[2]);
-#endif
   const auto filter = [&]<bool Last>(Pair v, Pair& state, Pair c) {
     const auto delta = sub(v, state);
     auto scaled = mul(delta, c);
@@ -327,9 +324,6 @@ inline auto gt(Vector a, Vector b) {
 inline auto vand(Vector a, Vector b) {
   return _mm_and_si128(a, b);
 }
-inline auto vor(Vector a, Vector b) {
-  return _mm_or_si128(a, b);
-}
 inline auto select(Vector mask, Vector yes, Vector no) {
   return _mm_blendv_epi8(no, yes, mask);
 }
@@ -380,9 +374,6 @@ inline auto gt(Vector a, Vector b) {
 inline auto vand(Vector a, Vector b) {
   return vandq_s32(a, b);
 }
-inline auto vor(Vector a, Vector b) {
-  return vorrq_s32(a, b);
-}
 inline auto select(Vector mask, Vector yes, Vector no) {
   return vbslq_s32(vreinterpretq_u32_s32(mask), yes, no);
 }
@@ -412,7 +403,7 @@ inline bool select_four(std::int32_t* selected_levels, std::int32_t* selected_co
   }
   const auto sign = minimum(maximum(bin, set(-1)), set(1));
   const auto first = add(sub(shl<10>(bin), mul(sign, set(80))), set(offset));
-  const auto narrow = vor(eq(bin, zero), eq(bin, set(-1)));
+  const auto narrow = eq(shr<1>(bin), bin);
   const auto second = add(add(first, set(1024)), vand(narrow, set(-80)));
   const auto difference1 = shr<16>(shl<16>(sub(residual, first)));
   const auto difference2 = shr<16>(shl<16>(sub(residual, second)));
