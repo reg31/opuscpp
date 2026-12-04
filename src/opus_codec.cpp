@@ -875,6 +875,14 @@ struct packet_frame_set {
 }
 
 static opus_int32 write_packet_frames(packet_frame_set* frames, unsigned char* data, opus_int32 maxlen, int pad);
+static opus_int32 pad_uniform_packet(unsigned char* data, int nb_frames, const unsigned char* payload, opus_int16 length, opus_int32 maxlen) {
+  packet_frame_set frames;
+  frames.toc = data[0];
+  frames.nb_frames = nb_frames;
+  std::fill_n(frames.frames.data(), nb_frames, payload);
+  std::fill_n(frames.len.data(), nb_frames, length);
+  return write_packet_frames(&frames, data, maxlen, true);
+}
 static int encode_size(int size, unsigned char* data) {
   if (size < 252) {
     data[0] = static_cast<unsigned char>(size);
@@ -3479,12 +3487,7 @@ struct encoder_stage_storage {
     data[1] = num_multiframes;
   }
   if (!st->use_vbr && ret != max_data_bytes) {
-    packet_frame_set frames;
-    frames.toc = data[0];
-    frames.nb_frames = packet_code == 3 ? num_multiframes : packet_code + 1;
-    std::fill_n(frames.frames.data(), frames.nb_frames, data + ret);
-    std::fill_n(frames.len.data(), frames.nb_frames, opus_int16{0});
-    ret = write_packet_frames(&frames, data, max_data_bytes, true);
+    ret = pad_uniform_packet(data, packet_code == 3 ? num_multiframes : packet_code + 1, data + ret, opus_int16{0}, max_data_bytes);
     if (ret < 0)
       ret = -3;
   }
@@ -4742,15 +4745,8 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     if (ret != orig_max_data_bytes) {
       if (ret > orig_max_data_bytes || ret > 1276)
         return -3;
-      if (packet_frames == nullptr) {
-        packet_frame_set frames;
-        frames.toc = data[0];
-        frames.nb_frames = 1;
-        frames.frames[0] = data + 1;
-        frames.len[0] = static_cast<opus_int16>(ret - 1);
-        if (write_packet_frames(&frames, data, orig_max_data_bytes, true) < 0)
-          return -3;
-      }
+      if (packet_frames == nullptr && pad_uniform_packet(data, 1, data + 1, static_cast<opus_int16>(ret - 1), orig_max_data_bytes) < 0)
+        return -3;
     }
     ret = orig_max_data_bytes;
   }
@@ -6850,8 +6846,7 @@ static void compute_mdcts(int shortBlocks, celt_sig* in, celt_sig* out, int C, i
   }
 }
 
-static double l1_metric(const celt_norm* tmp, int N, int LM, opus_val16 bias, const celt_norm* side = nullptr) {
-  opus_val32 L1 = 0, side_L1 = 0;
+static double l1_metric(const celt_norm* tmp, int N, int LM, opus_val16 bias, const celt_norm* side = nullptr, opus_val32 L1 = 0, opus_val32 side_L1 = 0) {
   for (int i = 0; i < N; i++) {
     L1 += std::fabs(tmp[i]);
     if (side != nullptr)
@@ -6865,28 +6860,29 @@ static double l1_metric(const celt_norm* tmp, int N, int LM, opus_val16 bias, co
   return L1;
 }
 
+static inline std::array<opus_val32, 2> haar_pair(celt_norm* output, const celt_norm* input, int first_index, int second_index) {
+  const opus_val32 first = .70710678f * input[first_index];
+  const opus_val32 second = .70710678f * input[second_index];
+  const opus_val32 sum = first + second;
+  const opus_val32 difference = first - second;
+  output[first_index] = sum;
+  output[second_index] = difference;
+  return {sum, difference};
+}
+
 static double haar_l1_metric(celt_norm* output, const celt_norm* input, int N0, int stride, int LM, opus_val16 bias,
                              celt_norm* side_output = nullptr, const celt_norm* side_input = nullptr) {
   opus_val32 L1 = 0, side_L1 = 0;
   const int pairs = N0 >> 1;
+  const int summed = stride == 1 ? 2 * pairs : 0;
   if (stride == 1) {
     for (int pair = 0; pair < pairs; ++pair) {
       const int base = 2 * pair;
-      const opus_val32 first = .70710678f * input[base];
-      const opus_val32 second = .70710678f * input[base + 1];
-      const opus_val32 sum = first + second;
-      const opus_val32 difference = first - second;
-      output[base] = sum;
-      output[base + 1] = difference;
+      const auto [sum, difference] = haar_pair(output, input, base, base + 1);
       L1 += std::fabs(sum);
       L1 += std::fabs(difference);
       if (side_input != nullptr) {
-        const opus_val32 side_first = .70710678f * side_input[base];
-        const opus_val32 side_second = .70710678f * side_input[base + 1];
-        const opus_val32 side_sum = side_first + side_second;
-        const opus_val32 side_difference = side_first - side_second;
-        side_output[base] = side_sum;
-        side_output[base + 1] = side_difference;
+        const auto [side_sum, side_difference] = haar_pair(side_output, side_input, base, base + 1);
         side_L1 += std::fabs(side_sum);
         side_L1 += std::fabs(side_difference);
       }
@@ -6895,38 +6891,18 @@ static double haar_l1_metric(celt_norm* output, const celt_norm* input, int N0, 
     for (int pair = 0; pair < pairs; ++pair) {
       const int base = 2 * stride * pair;
       for (int offset = 0; offset < stride; ++offset) {
-        const opus_val32 first = .70710678f * input[base + offset];
-        const opus_val32 second = .70710678f * input[base + stride + offset];
-        output[base + offset] = first + second;
-        output[base + stride + offset] = first - second;
-        if (side_input != nullptr) {
-          const opus_val32 side_first = .70710678f * side_input[base + offset];
-          const opus_val32 side_second = .70710678f * side_input[base + stride + offset];
-          side_output[base + offset] = side_first + side_second;
-          side_output[base + stride + offset] = side_first - side_second;
-        }
-      }
-      for (int offset = 0; offset < 2 * stride; ++offset) {
-        L1 += std::fabs(output[base + offset]);
+        haar_pair(output, input, base + offset, base + stride + offset);
         if (side_input != nullptr)
-          side_L1 += std::fabs(side_output[base + offset]);
+          haar_pair(side_output, side_input, base + offset, base + stride + offset);
       }
     }
   }
   for (int index = 2 * pairs * stride; index < N0 * stride; ++index) {
     output[index] = input[index];
-    L1 += std::fabs(output[index]);
-    if (side_input != nullptr) {
+    if (side_input != nullptr)
       side_output[index] = side_input[index];
-      side_L1 += std::fabs(side_output[index]);
-    }
   }
-  L1 += LM * bias * L1;
-  if (side_input != nullptr) {
-    side_L1 += LM * bias * side_L1;
-    return L1 == 0 || side_L1 == 0 ? static_cast<double>(L1) + side_L1 : static_cast<double>(L1) * side_L1;
-  }
-  return L1;
+  return l1_metric(output + summed, N0 * stride - summed, LM, bias, side_input != nullptr ? side_output + summed : nullptr, L1, side_L1);
 }
 
 static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X, int N0, int LM, opus_val16 tf_estimate, int tf_chan, int coupled_end, const celt_ener* bandE, int intensity_start) {
@@ -6971,9 +6947,11 @@ static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X
           legal_cost[i][state] = cost;
       }
     };
-    if (coupled) {
-      copy_n_items(&X[eBands[i] << LM], static_cast<std::size_t>(N), tmp.data());
+    const bool intensity = !coupled && intensity_start >= 0 && i >= intensity_start;
+    copy_n_items(&X[(coupled || intensity ? 0 : tf_chan * N0) + (eBands[i] << LM)], static_cast<std::size_t>(N), tmp.data());
+    if (coupled || intensity)
       copy_n_items(&X[N0 + (eBands[i] << LM)], static_cast<std::size_t>(N), tmp_side.data());
+    if (coupled) {
       {
         std::array<opus_val16, 2> weights;
         compute_channel_weights(bandE[i], bandE[celt_default_nb_ebands + i], weights.data());
@@ -6984,14 +6962,10 @@ static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X
         }
       }
       stereo_split(tmp.data(), tmp_side.data(), N);
-    } else if (intensity_start >= 0 && i >= intensity_start) {
-      copy_n_items(&X[eBands[i] << LM], static_cast<std::size_t>(N), tmp.data());
-      copy_n_items(&X[N0 + (eBands[i] << LM)], static_cast<std::size_t>(N), tmp_side.data());
+    } else if (intensity) {
       if ((stereo_itheta(tmp.data(), tmp_side.data(), 1, N) >> 16) > 8192)
         negate_n(tmp_side.data(), N);
       intensity_stereo(tmp.data(), tmp_side.data(), bandE, i, N);
-    } else {
-      copy_n_items(&X[tf_chan * N0 + (eBands[i] << LM)], static_cast<std::size_t>(N), tmp.data());
     }
     L1 = l1_metric(tmp.data(), N, isTransient ? LM : 0, bias, coupled ? tmp_side.data() : nullptr);
     record_legal_cost(0, L1);
@@ -7644,19 +7618,22 @@ static int pitch_search(const opus_val16* y, int current_offset, int len, int ma
   return 2 * best_pitch[0] - offset;
 }
 
+static inline void store_prefilter_history(const celt_sig* in, const celt_sig* raw, celt_sig* history, celt_sig* overlap_mem, int N) {
+  copy_n_items(in + N, static_cast<std::size_t>(celt_default_overlap), overlap_mem);
+  if (N > celt_max_pitch_period) {
+    copy_n_items(raw + N - celt_max_pitch_period, static_cast<std::size_t>(celt_max_pitch_period), history);
+  } else {
+    move_n_items(history + N, static_cast<std::size_t>(celt_max_pitch_period - N), history);
+    copy_n_items(raw, static_cast<std::size_t>(N), history + celt_max_pitch_period - N);
+  }
+}
+
 static int celt_prefilter_passthrough(CeltEncoderInternal* st, celt_sig* in, celt_sig* prefilter_mem, int CC, int N, int* pitch, opus_val16* gain, int* qgain) {
   constexpr auto max_period = celt_max_pitch_period;
   const int overlap = celt_default_overlap;
   for (int c = 0; c < CC; ++c) {
     copy_n_items(celt_storage(st) + c * overlap, static_cast<std::size_t>(overlap), in + c * (N + overlap));
-    copy_n_items(in + c * (N + overlap) + N, static_cast<std::size_t>(overlap), celt_storage(st) + c * overlap);
-    if (N > max_period) {
-      copy_n_items(in + c * (N + overlap) + overlap + N - max_period, static_cast<std::size_t>(max_period),
-                   prefilter_mem + c * max_period);
-    } else {
-      move_n_items(prefilter_mem + c * max_period + N, static_cast<std::size_t>(max_period - N), prefilter_mem + c * max_period);
-      copy_n_items(in + c * (N + overlap) + overlap, static_cast<std::size_t>(N), prefilter_mem + c * max_period + max_period - N);
-    }
+    store_prefilter_history(in + c * (N + overlap), in + c * (N + overlap) + overlap, prefilter_mem + c * max_period, celt_storage(st) + c * overlap, N);
   }
   *gain = 0;
   *pitch = 15;
@@ -7799,15 +7776,8 @@ static int run_prefilter_active_for_channels(CeltEncoderInternal* st, celt_sig* 
     pf_on = 0;
     qg = 0;
   }
-  for (int c = 0; c < CC; ++c) {
-    copy_n_items(in + c * (N + overlap) + N, static_cast<std::size_t>(overlap), celt_storage(st) + c * overlap);
-    if (N > max_period) {
-      copy_n_items(pre[c] + N, static_cast<std::size_t>(max_period), prefilter_mem + c * max_period);
-    } else {
-      move_n_items(prefilter_mem + c * max_period + N, static_cast<std::size_t>(max_period - N), prefilter_mem + c * max_period);
-      copy_n_items(pre[c] + max_period, static_cast<std::size_t>(N), prefilter_mem + c * max_period + max_period - N);
-    }
-  }
+  for (int c = 0; c < CC; ++c)
+    store_prefilter_history(in + c * (N + overlap), pre[c] + max_period, prefilter_mem + c * max_period, celt_storage(st) + c * overlap, N);
   *gain = gain1;
   *pitch = pitch_index;
   *qgain = qg;
