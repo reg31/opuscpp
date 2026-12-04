@@ -11402,7 +11402,7 @@ static const int classical_tbands[19] = {4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 5
    NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
    SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. */
 
-static const float classifier_dct_table[128] = {
+static const float classifier_dct_table[64] = {
     0.250000f,
     0.250000f,
     0.250000f,
@@ -11467,70 +11467,6 @@ static const float classifier_dct_table[128] = {
     -0.034654f,
     -0.224292f,
     -0.338330f,
-    0.326641f,
-    0.135299f,
-    -0.135299f,
-    -0.326641f,
-    -0.326641f,
-    -0.135299f,
-    0.135299f,
-    0.326641f,
-    0.326641f,
-    0.135299f,
-    -0.135299f,
-    -0.326641f,
-    -0.326641f,
-    -0.135299f,
-    0.135299f,
-    0.326641f,
-    0.311806f,
-    0.034654f,
-    -0.273300f,
-    -0.338330f,
-    -0.102631f,
-    0.224292f,
-    0.351851f,
-    0.166664f,
-    -0.166664f,
-    -0.351851f,
-    -0.224292f,
-    0.102631f,
-    0.338330f,
-    0.273300f,
-    -0.034654f,
-    -0.311806f,
-    0.293969f,
-    -0.068975f,
-    -0.346760f,
-    -0.196424f,
-    0.196424f,
-    0.346760f,
-    0.068975f,
-    -0.293969f,
-    -0.293969f,
-    0.068975f,
-    0.346760f,
-    0.196424f,
-    -0.196424f,
-    -0.346760f,
-    -0.068975f,
-    0.293969f,
-    0.273300f,
-    -0.166664f,
-    -0.338330f,
-    0.034654f,
-    0.351851f,
-    0.102631f,
-    -0.311806f,
-    -0.224292f,
-    0.224292f,
-    0.311806f,
-    -0.102631f,
-    -0.351851f,
-    -0.034654f,
-    0.338330f,
-    0.166664f,
-    -0.273300f,
 };
 
 static const float classifier_std_feature_bias[9] = {
@@ -12433,7 +12369,7 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
   float band_tonality[18];
   std::array<float, 18> raw_band_energy;
   float logE[18];
-  float BFCC[8];
+  float BFCC[4];
   float features[25];
   float frame_tonality;
   float max_frame_tonality;
@@ -12447,7 +12383,7 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
   float bandwidth_mask;
   int is_masked[19];
   float noise_floor;
-  float midE[8];
+  float midE[4];
   float spec_variability = 0;
   float layer_out[32];
 
@@ -12635,14 +12571,14 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     tonal->lowECount += alphaE;
   }
 
-  for (i = 0; i < 8; ++i) {
+  for (i = 0; i < 4; ++i) {
     float sum = 0;
     for (b = 0; b < 16; ++b) {
       sum += classifier_dct_table[i * 16 + b] * logE[b];
     }
     BFCC[i] = sum;
   }
-  for (i = 0; i < 8; ++i) {
+  for (i = 0; i < 4; ++i) {
     float sum = 0;
     for (b = 0; b < 16; ++b) {
       sum += classifier_dct_table[i * 16 + b] * .5f * (tonal->highE[b] + tonal->lowE[b]);
@@ -12694,9 +12630,10 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     tonal->bfcc_history[1][i] = tonal->bfcc_history[0][i];
     tonal->bfcc_history[0][i] = BFCC[i];
   }
-  for (i = 0; i < 9; ++i) {
+  for (i = 0; i < 7; ++i) {
     features[11 + i] = classifier_sqrt_d(tonal->std[i]) - classifier_std_feature_bias[i];
   }
+  features[19] = classifier_sqrt_d(tonal->std[8]) - classifier_std_feature_bias[8];
   features[18] = spec_variability - 0.78f;
   features[20] = frame_tonality - 0.154723f;
   features[21] = activity - 0.724643f;
