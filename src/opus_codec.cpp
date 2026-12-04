@@ -1324,9 +1324,6 @@ static_assert(sizeof(OpusDecoder) <= 80);
 
 static void smooth_fade(const opus_res* in1, const opus_res* in2, opus_res* out, int overlap, int channels, opus_int32 Fs) {
   const int inc = 48000 / Fs;
-  if (channels <= 0) {
-    return;
-  }
   for (int i = 0; i < overlap; ++i) {
     opus_val16 w = celt_mode()->window[i * inc];
     w *= w;
@@ -1359,7 +1356,6 @@ static inline int celt_decode_then_add(CeltDecoderInternal* celt_dec, const unsi
 static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_res* pcm, int frame_size, int decode_fec) {
   ec_dec dec;
   opus_int32 silk_frame_size;
-  opus_res* pcm_transition = nullptr;
   int celt_ret = 0;
   int redundancy = 0, redundancy_bytes = 0, celt_to_silk = 0;
   opus_uint32 redundant_rng = 0;
@@ -1372,38 +1368,22 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
   if (frame_size < F2_5) {
     return -2;
   }
-  if (len <= 1) {
-    data = nullptr;
-    frame_size = std::min({frame_size, st->Fs / 25 * 3, st->frame_size});
-  } else if (data == nullptr) {
-    frame_size = std::min(frame_size, st->Fs / 25 * 3);
-  }
   int audiosize = data != nullptr ? st->frame_size : frame_size;
   const int mode = data != nullptr ? st->mode : st->prev_redundancy ? opus_mode_celt_only
                                                                     : st->prev_mode;
   const int bandwidth = data != nullptr ? st->bandwidth : 0;
   if (data != nullptr) {
     ec_dec_init(&dec, const_cast<unsigned char*>(data), len);
-  } else {
-    if (mode == 0) {
-      zero_n_items(pcm, static_cast<std::size_t>(audiosize * st->channels));
-      return audiosize;
-    }
-    if (audiosize < F20) {
-      if (audiosize > F10) {
-        audiosize = F10;
-      } else if (mode != opus_mode_silk_only && audiosize > F5 && audiosize < F10)
-        audiosize = F5;
-    }
+  } else if (audiosize < F20) {
+    if (audiosize > F10) {
+      audiosize = F10;
+    } else if (mode != opus_mode_silk_only && audiosize > F5 && audiosize < F10)
+      audiosize = F5;
   }
   const bool transition = data != nullptr && st->prev_mode > 0 &&
                           ((mode == opus_mode_celt_only && st->prev_mode != opus_mode_celt_only && !st->prev_redundancy) ||
                            (mode != opus_mode_celt_only && st->prev_mode == opus_mode_celt_only));
   std::array<opus_res, celt_max_frame_samples> auxiliary_storage;
-  if (transition && mode == opus_mode_celt_only) {
-    pcm_transition = auxiliary_storage.data();
-    opus_decode_frame_slice(st, nullptr, 0, pcm_transition, std::min(F5, audiosize), 0);
-  }
   frame_size = audiosize;
   if (mode != opus_mode_celt_only) {
     const bool pcm_too_small = frame_size < F10;
@@ -1416,13 +1396,12 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
     const bool use_prior_silk_geometry = data == nullptr && prior_silk_channel != nullptr &&
                                          (silk_state->nChannelsInternal == 1 || silk_state->nChannelsInternal == 2) &&
                                          (prior_silk_channel->fs_kHz == 8 || prior_silk_channel->fs_kHz == 12 || prior_silk_channel->fs_kHz == 16);
-    const int silk_bandwidth = data != nullptr ? bandwidth : st->bandwidth;
     const int internal_channels = use_prior_silk_geometry ? silk_state->nChannelsInternal : st->stream_channels;
     const int internal_sample_rate = use_prior_silk_geometry
                                          ? 1000 * prior_silk_channel->fs_kHz
-                                     : mode == opus_mode_silk_only ? silk_bandwidth == 1101   ? 8000
-                                                                     : silk_bandwidth == 1102 ? 12000
-                                                                                              : 16000
+                                     : mode == opus_mode_silk_only ? st->bandwidth == 1101   ? 8000
+                                                                     : st->bandwidth == 1102 ? 12000
+                                                                                             : 16000
                                                                    : 16000;
     silk_DecControlStruct dec_control{internal_channels, st->channels, internal_sample_rate,
                                       st->Fs, std::max(10, 1000 * audiosize / st->Fs)};
@@ -1464,9 +1443,9 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
     }
   }
   const int start_band = mode != opus_mode_celt_only ? 17 : 0;
-  if (transition && !redundancy && mode != opus_mode_celt_only) {
-    pcm_transition = auxiliary_storage.data();
-    opus_decode_frame_slice(st, nullptr, 0, pcm_transition, std::min(F5, audiosize), 0);
+  const bool decode_transition = transition && !redundancy;
+  if (decode_transition) {
+    opus_decode_frame_slice(st, nullptr, 0, auxiliary_storage.data(), std::min(F5, audiosize), 0);
   }
   if (bandwidth) {
     const auto endband = bandwidth_to_endband(bandwidth);
@@ -1508,11 +1487,11 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
                 F2_5, st->channels, st->Fs);
   }
   if ((redundancy && celt_to_silk && (st->prev_mode != opus_mode_silk_only || st->prev_redundancy)) ||
-      (pcm_transition != nullptr && audiosize >= F5)) {
+      (decode_transition && audiosize >= F5)) {
     copy_n_items(auxiliary_storage.data(), static_cast<std::size_t>(st->channels * F2_5), pcm);
     smooth_fade(auxiliary_storage.data() + st->channels * F2_5, pcm + st->channels * F2_5, pcm + st->channels * F2_5, F2_5, st->channels, st->Fs);
-  } else if (pcm_transition != nullptr) {
-    smooth_fade(pcm_transition, pcm, pcm, F2_5, st->channels, st->Fs);
+  } else if (decode_transition) {
+    smooth_fade(auxiliary_storage.data(), pcm, pcm, F2_5, st->channels, st->Fs);
   }
   if (len <= 1) {
     st->rangeFinal = 0;
@@ -1524,29 +1503,20 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
   return celt_ret < 0 ? celt_ret : audiosize;
 }
 
-static int opus_decode_frame(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_res* pcm, int frame_size, int decode_fec) {
-  if (data == nullptr || len <= 1) {
-    const int F20 = st->Fs / 50;
-    if (frame_size > F20) {
-      int limit = std::min(frame_size, st->Fs / 25 * 3);
-      if (len <= 1) {
-        limit = std::min(limit, st->frame_size);
-      }
-      if (limit > F20 && (st->prev_redundancy || st->prev_mode != 0)) {
-        int remaining = limit;
-        while (remaining > 0) {
-          const int ret = opus_decode_frame_slice(st, nullptr, 0, pcm, std::min(remaining, F20), 0);
-          if (ret < 0) {
-            return ret;
-          }
-          pcm += ret * st->channels;
-          remaining -= ret;
-        }
-        return limit;
-      }
-    }
+static int opus_conceal_frames(OpusDecoder* st, opus_res* pcm, int frame_size) {
+  if (!st->prev_redundancy && st->prev_mode == 0) {
+    zero_n_items(pcm, static_cast<std::size_t>(frame_size * st->channels));
+    return frame_size;
   }
-  return opus_decode_frame_slice(st, data, len, pcm, frame_size, decode_fec);
+  const int F20 = st->Fs / 50;
+  for (int decoded = 0; decoded < frame_size;) {
+    const int ret = opus_decode_frame_slice(st, nullptr, 0, pcm + decoded * st->channels, std::min({frame_size - decoded, st->frame_size, F20}), 0);
+    if (ret < 0) {
+      return ret;
+    }
+    decoded += ret;
+  }
+  return frame_size;
 }
 
 constexpr int opus_decode_fast_unavailable = -1000000;
@@ -1562,18 +1532,15 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
   if (pcm16 != nullptr && !direct) {
     return opus_decode_fast_unavailable;
   }
-  if (len == 0 || data == nullptr) {
-  conceal_packet:
-    int pcm_count = 0;
-    for (; pcm_count < frame_size;) {
-      int ret = opus_decode_frame(st, nullptr, 0, pcm + pcm_count * st->channels, frame_size - pcm_count, 0);
-      if (ret < 0) {
-        return ret;
-      }
-      pcm_count += ret;
+  const auto conceal_packet = [&](int samples) {
+    const int ret = opus_conceal_frames(st, pcm, samples);
+    if (ret >= 0) {
+      st->last_packet_duration = ret;
     }
-    st->last_packet_duration = pcm_count;
-    return pcm_count;
+    return ret;
+  };
+  if (len == 0 || data == nullptr) {
+    return conceal_packet(frame_size);
   } else if (len < 0) {
     return -1;
   }
@@ -1592,13 +1559,11 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
   data += payload_offset;
   if (decode_fec) {
     if (frame_size < packet_frame_size || packet_mode == opus_mode_celt_only || st->mode == opus_mode_celt_only) {
-      goto conceal_packet;
+      return conceal_packet(frame_size);
     }
-    const int duration_copy = st->last_packet_duration;
     if (frame_size - packet_frame_size != 0) {
-      const int ret = decode_native(st, nullptr, 0, pcm, frame_size - packet_frame_size, 0);
+      const int ret = conceal_packet(frame_size - packet_frame_size);
       if (ret < 0) {
-        st->last_packet_duration = duration_copy;
         return ret;
       }
     }
@@ -1632,8 +1597,10 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
       const int sample_offset = nb_samples * st->channels;
       ret = celt_decode_with_ec(celt_dec, data, frame_lengths[i], pcm != nullptr ? pcm + sample_offset : nullptr,
                                 packet_frame_size, &dec, pcm16 != nullptr ? pcm16 + sample_offset : nullptr);
+    } else if (frame_lengths[i] <= 1) {
+      ret = opus_conceal_frames(st, pcm + nb_samples * st->channels, packet_frame_size);
     } else {
-      ret = opus_decode_frame(st, data, frame_lengths[i], pcm + nb_samples * st->channels, frame_size - nb_samples, decode_fec ? 1 : 0);
+      ret = opus_decode_frame_slice(st, data, frame_lengths[i], pcm + nb_samples * st->channels, frame_size - nb_samples, decode_fec ? 1 : 0);
     }
     if (ret < 0) {
       return ret;
@@ -3442,7 +3409,7 @@ struct multiframe_encode_params final {
   opus_int32 equiv_rate, target_bits;
 };
 
-static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, bool emit_dtx, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames = nullptr, opus_int32 range_storage_bytes = 0);
+static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames = nullptr, opus_int32 range_storage_bytes = 0);
 [[nodiscard]] static auto encode_multiframe_packet(OpusEncoder* st, const opus_res* pcm, const int frame_size, unsigned char* data, const opus_int32 max_data_bytes, const multiframe_encode_params& params, const vbr_frame_budget& packet_budget) -> opus_int32 {
   const int enc_frame_size = st->mode != opus_mode_silk_only ? st->Fs / 50
                              : frame_size == 2 * st->Fs / 25 ? st->Fs / 25
@@ -3476,7 +3443,6 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     st->prev_channels = st->stream_channels;
   }
   for (int frame_index = 0; frame_index < nb_frames; ++frame_index) {
-    stage_storage.prime_from_encoder(st);
     st->silk_mode.toMono = 0;
     const int frame_to_celt = params.to_celt && frame_index == nb_frames - 1;
     const int frame_redundancy = params.redundancy && (frame_to_celt || (!params.to_celt && frame_index == 0));
@@ -3496,19 +3462,14 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
                                 params.lsb_depth != 16 || st->use_dtx || st->voice_denoise != nullptr;
     const auto frame_metrics = needs_activity ? measure_frame_activity(frame_pcm, enc_frame_size, st->channels, params.lsb_depth)
                                               : frame_activity_metrics{};
-    const bool emit_dtx = st->use_dtx && should_emit_dtx(st, frame_metrics, enc_frame_size);
     const opus_int32 allocator_target_bits = frame_budget.allocator_bits;
-    int tmp_len =
+    const int tmp_len =
         opus_encode_frame_native(st, frame_pcm, enc_frame_size, curr_data, curr_max, allocator_target_bits, frame_metrics,
                                  frame_redundancy, params.celt_to_silk, params.prefill, params.equiv_rate, frame_to_celt,
-                                 frame_index < nb_frames - 1, emit_dtx, stage_storage, &packet_frames);
+                                 frame_index < nb_frames - 1, stage_storage, &packet_frames);
     if (tmp_len < 0) {
       result = -3;
       break;
-    }
-    tmp_len = finalize_dtx_packet(st, curr_data, tmp_len, emit_dtx);
-    if (tmp_len == 1) {
-      ++dtx_count;
     }
     if (packet_frames.nb_frames == 0) {
       packet_frames.toc = curr_data[0];
@@ -3519,8 +3480,10 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       result = -3;
       break;
     }
-    if (tmp_len == 1)
+    if (tmp_len == 1) {
+      ++dtx_count;
       packet_frames.len[packet_frames.nb_frames] = 0;
+    }
     if (packet_frames.len[packet_frames.nb_frames] < 0 || packet_frames.len[packet_frames.nb_frames] > 1275) {
       result = -3;
       break;
@@ -3542,14 +3505,8 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   return result < 0 ? -3 : result;
 }
 
-template <std::size_t Capacity>
-[[nodiscard]] static auto encode_single_frame_packet(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, const multiframe_encode_params& params, const frame_activity_metrics& frame_metrics, const vbr_frame_budget& frame_budget, std::span<opus_res> stage_buffer_storage = {}) -> opus_int32 {
-  std::array<opus_res, Capacity> storage;
-  if constexpr (Capacity != 0) {
-    stage_buffer_storage = storage;
-  }
+[[nodiscard]] static auto encode_single_frame_packet(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, const multiframe_encode_params& params, const frame_activity_metrics& frame_metrics, const vbr_frame_budget& frame_budget, std::span<opus_res> stage_buffer_storage) -> opus_int32 {
   auto stage_storage = make_encoder_stage_storage(stage_buffer_storage, st, encoder_delay_compensation(st), frame_size);
-  stage_storage.prime_from_encoder(st);
   opus_int32 range_storage_bytes = max_data_bytes;
   if (params.governed_vbr) {
     const auto physical_bytes = max_data_bytes;
@@ -3561,13 +3518,11 @@ template <std::size_t Capacity>
     range_storage_bytes = static_cast<opus_int32>(
         std::clamp<opus_int64>(complete_debt_capacity_bits / 8, max_data_bytes, physical_bytes));
   }
-  const bool emit_dtx = st->use_dtx && should_emit_dtx(st, frame_metrics, frame_size);
   const opus_int32 allocator_target_bits = params.governed_vbr ? frame_budget.allocator_bits : 0;
   st->rate_servo_frames = 1;
-  auto ret =
+  const auto ret =
       opus_encode_frame_native(st, pcm, frame_size, data, max_data_bytes, allocator_target_bits, frame_metrics, params.redundancy,
-                               params.celt_to_silk, params.prefill, params.equiv_rate, params.to_celt, false, emit_dtx, stage_storage, nullptr, range_storage_bytes);
-  ret = finalize_dtx_packet(st, data, ret, emit_dtx);
+                               params.celt_to_silk, params.prefill, params.equiv_rate, params.to_celt, false, stage_storage, nullptr, range_storage_bytes);
   commit_packet_budget(st, params.governed_vbr, ret, params.target_bits);
   return ret;
 }
@@ -3575,7 +3530,7 @@ template <std::size_t Capacity>
 template <std::size_t Capacity>
 [[nodiscard]] static auto encode_single_frame_with_storage(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, const multiframe_encode_params& params, const frame_activity_metrics& frame_metrics, const vbr_frame_budget& frame_budget) -> opus_int32 {
   std::array<opus_res, Capacity> storage;
-  return encode_single_frame_packet<0>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget, storage);
+  return encode_single_frame_packet(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget, storage);
 }
 
 [[nodiscard]] static constexpr auto allow_stereo_policy(const OpusEncoder* st, int frame_size) noexcept -> bool {
@@ -3918,19 +3873,17 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   const opus_int32 requested_frame_bits =
       governed_vbr ? next_vbr_target_bits(st, frame_size) : bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate);
   const auto frame_budget = governed_vbr ? make_vbr_frame_budget(requested_frame_bits, st->vbr_budget_reservoir_bits) : vbr_frame_budget{};
-  if ((frame_size > st->Fs / 50 && (st->mode != opus_mode_silk_only)) || frame_size > 3 * st->Fs / 50) {
-    return encode_multiframe_packet(
-        st, pcm, frame_size, data, max_data_bytes,
-        {governed_vbr, lsb_depth, redundancy, celt_to_silk, to_celt, prefill, equiv_rate, requested_frame_bits}, frame_budget);
-  }
   const multiframe_encode_params params{governed_vbr, lsb_depth, redundancy, celt_to_silk, to_celt, prefill, equiv_rate, requested_frame_bits};
+  if ((frame_size > st->Fs / 50 && (st->mode != opus_mode_silk_only)) || frame_size > 3 * st->Fs / 50) {
+    return encode_multiframe_packet(st, pcm, frame_size, data, max_data_bytes, params, frame_budget);
+  }
   if (frame_size <= st->Fs / 50) {
     if (st->channels == 1) {
       return encode_single_frame_with_storage<encoder_short_stage_samples_per_channel>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget);
     }
     return encode_single_frame_with_storage<encoder_short_stage_samples_per_channel * celt_max_channels>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget);
   }
-  return encode_single_frame_packet<encoder_max_stage_samples>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget);
+  return encode_single_frame_with_storage<encoder_max_stage_samples>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget);
 }
 
 static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, const frame_activity_metrics& metrics) noexcept;
@@ -4243,19 +4196,12 @@ static bool opus_prepare_frame_highpass(OpusEncoder* st, void* silk_enc, const o
     }
     const bool apply_mono_preprocess = st->channels == 1 && !low_z_mono && st->preprocess_filter_state <= 0 &&
                                        choose_audio_preprocess_mode(st) != audio_preprocess_speech;
-    if (apply_mono_preprocess && st->bitrate_bps >= 20000 && st->bitrate_bps <= 36000) {
-      const bool clean_music = st->bitrate_bps < 28000 && st->lightweight_music_score_Q7 > 16 && st->lightweight_voice_score_Q7 == 0;
-      const bool final_audio_tilt = st->application == OPUS_APPLICATION_AUDIO && st->channels == 1 && st->bitrate_bps >= 28000 &&
-                                    st->bitrate_bps <= 40000 && st->lightweight_high_z_tonal_Q7 < 64;
-      const opus_val16 smoothing = clean_music ? .08f : final_audio_tilt ? -.035f
-                                                                         : 0.f;
-      copy_n_items(pcm, static_cast<std::size_t>(frame_size), frame_pcm);
-      if (clean_music || final_audio_tilt) {
-        apply_previous_sample_tilt(frame_pcm, frame_size, 1, smoothing);
-      }
+    copy_n_items(pcm, static_cast<std::size_t>(frame_size * st->channels), frame_pcm);
+    if (apply_mono_preprocess && st->bitrate_bps >= 20000 && st->bitrate_bps < 28000 && st->lightweight_music_score_Q7 > 16 &&
+        st->lightweight_voice_score_Q7 == 0) {
+      apply_previous_sample_tilt(frame_pcm, frame_size, 1, .08f);
       return denoise_handled;
     }
-    copy_n_items(pcm, static_cast<std::size_t>(frame_size * st->channels), frame_pcm);
   } else {
     dc_reject(pcm, frame_pcm, st->hp_mem, frame_size, st->channels, st->Fs);
   }
@@ -4270,7 +4216,9 @@ static bool opus_prepare_frame_highpass(OpusEncoder* st, void* silk_enc, const o
   return denoise_handled;
 }
 
-static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 orig_max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, bool emit_dtx, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames, opus_int32 range_storage_bytes) {
+static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 orig_max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames, opus_int32 range_storage_bytes) {
+  stage_storage.prime_from_encoder(st);
+  const bool emit_dtx = st->use_dtx && should_emit_dtx(st, metrics, frame_size);
   const bool skip_celt_for_dtx = emit_dtx && st->mode == opus_mode_hybrid;
   int ret = 0, redundancy_bytes = 0, nb_compr_bytes;
   opus_int32 nBytes = 0;
@@ -4295,10 +4243,19 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     redundancy_bytes = compute_redundancy_bytes(max_data_bytes, st->bitrate_bps, frame_rate, st->stream_channels);
     redundancy = redundancy_bytes != 0;
   };
-  auto configure_redundant_celt = [&] {
+  const auto prime_celt = [&](const opus_res* next_pcm) {
+    unsigned char dummy[2];
+    celt_encode_with_ec(celt_enc, next_pcm - st->channels * (st->Fs / 400), st->Fs / 400, dummy, 2, nullptr);
+  };
+  const auto encode_redundant_frame = [&](const opus_res* redundant_pcm, bool primed) {
     celt_enc->start = 0;
     celt_enc->vbr = 0;
     celt_enc->bitrate = -1;
+    if (primed)
+      prime_celt(redundant_pcm);
+    const int err = celt_encode_with_ec(celt_enc, redundant_pcm, st->Fs / 200, data + nb_compr_bytes, redundancy_bytes, nullptr);
+    redundant_rng = celt_enc->rng;
+    return err >= 0;
   };
   int curr_bandwidth = st->bandwidth;
   if (st->silk_bw_switch) {
@@ -4435,16 +4392,12 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
         packet_frames->frames[packet_frames->nb_frames] = data;
         packet_frames->len[packet_frames->nb_frames] = 0;
       }
-      return 1;
+      return finalize_dtx_packet(st, data - 1, 1, emit_dtx);
     }
     if (st->silk_mode.opusCanSwitch) {
       refresh_redundancy();
       celt_to_silk = 0;
       st->silk_bw_switch = 1;
-    }
-    if (skip_celt_for_dtx) {
-      redundancy = 0;
-      redundancy_bytes = 0;
     }
   }
   celt_enc->end = bandwidth_to_endband(curr_bandwidth);
@@ -4503,12 +4456,9 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
                            bits_to_bitrate_for_frame_rate((static_cast<int>(nBytes) - funding.silk_bytes) * 8, frame_rate), st->silk_mode.signalType};
   }
   if (redundancy && celt_to_silk) {
-    configure_redundant_celt();
-    const int err = celt_encode_with_ec(celt_enc, celt_pcm.data(), st->Fs / 200, data + nb_compr_bytes, redundancy_bytes, nullptr);
-    if (err < 0) {
+    if (!encode_redundant_frame(celt_pcm.data(), false)) {
       return -3;
     }
-    redundant_rng = celt_enc->rng;
     celt_encoder_reset_state(celt_enc);
   }
   celt_enc->start = st->mode == opus_mode_celt_only ? 0 : 17;
@@ -4533,14 +4483,10 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     const bool encode_celt_frame = !skip_celt_for_dtx && ec_tell(&enc) <= 8 * nb_compr_bytes;
     if ((st->mode != st->prev_mode || (encode_celt_frame && !celt_history_ready)) &&
         st->prev_mode > 0 && encoder_uses_silk(st->application)) {
-      unsigned char dummy[2];
       if (!redundancy || !celt_to_silk) {
         celt_encoder_reset_state(celt_enc);
       }
-      const auto transition_prefill = stage_storage.active.subspan(
-          static_cast<std::size_t>(stage_storage.celt_offset) - static_cast<std::size_t>(st->Fs / 400 * st->channels),
-          static_cast<std::size_t>(st->channels * st->Fs / 400));
-      celt_encode_with_ec(celt_enc, transition_prefill.data(), st->Fs / 400, dummy, 2, nullptr);
+      prime_celt(celt_pcm.data());
       celt_enc->prediction_disabled = true;
     }
     if (st->prev_channels != st->stream_channels) {
@@ -4561,23 +4507,15 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     st->rangeFinal = enc.rng;
   }
   if (redundancy && !celt_to_silk) {
-    unsigned char dummy[2];
-    const int N2 = st->Fs / 200;
-    const int N4 = st->Fs / 400;
-    celt_encoder_reset_state(celt_enc);
-    configure_redundant_celt();
-    celt_enc->prediction_disabled = true;
     if (st->mode == opus_mode_hybrid) {
       nb_compr_bytes = ret;
       ec_enc_shrink(&enc, nb_compr_bytes);
     }
-    celt_encode_with_ec(celt_enc, celt_pcm.data() + st->channels * (frame_size - N2 - N4), N4, dummy, 2, nullptr);
-    const int err = celt_encode_with_ec(celt_enc, celt_pcm.data() + st->channels * (frame_size - N2), N2, data + nb_compr_bytes,
-                                        redundancy_bytes, nullptr);
-    if (err < 0) {
+    celt_encoder_reset_state(celt_enc);
+    celt_enc->prediction_disabled = true;
+    if (!encode_redundant_frame(celt_pcm.data() + st->channels * (frame_size - st->Fs / 200), true)) {
       return -3;
     }
-    redundant_rng = celt_enc->rng;
     celt_history_current = true;
   }
   data--;
@@ -4621,7 +4559,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     }
     ret = orig_max_data_bytes;
   }
-  return ret;
+  return finalize_dtx_packet(st, data, ret, emit_dtx);
 }
 
 struct voice_denoise_coefficients {
@@ -6548,12 +6486,8 @@ static void celt_commit_encoder_band_state(celt_glog* old_band, int channels, in
   constexpr int nbEBands = celt_default_nb_ebands;
   for (int channel = 0; channel < (mirror_mono ? 1 : channels); ++channel) {
     auto* band = old_band + channel * nbEBands;
-    if (start > 0) {
-      std::fill_n(band, static_cast<std::size_t>(start), 0.f);
-    }
-    if (end < nbEBands) {
-      std::fill_n(band + end, static_cast<std::size_t>(nbEBands - end), 0.f);
-    }
+    std::fill_n(band, static_cast<std::size_t>(start), 0.f);
+    std::fill_n(band + end, static_cast<std::size_t>(nbEBands - end), 0.f);
   }
   if (mirror_mono) {
     copy_n_items(old_band, static_cast<std::size_t>(nbEBands), old_band + nbEBands);
@@ -6650,29 +6584,16 @@ static void compute_mdcts(int shortBlocks, celt_sig* in, celt_sig* out, int C, i
     N = celt_short_mdct_size << LM;
     shift = celt_max_lm - LM;
   }
-  if (C == 1 && CC == 2) {
-    const int bn = B * N;
-    if (std::memcmp(in, in + bn + overlap, static_cast<std::size_t>(bn + overlap) * sizeof(celt_sig)) == 0) {
-      compute_mdcts(shortBlocks, in, out, 1, 1, LM, 1, forward_scratch);
-      copy_n_items(out, static_cast<std::size_t>(bn), out + bn);
-      for (i = 0; i < bn; ++i)
-        out[i] = .5f * out[i] + .5f * out[bn + i];
-      if (upsample != 1) {
-        const int bound = bn / upsample;
-        for (int j = 0; j < bound; ++j)
-          out[j] *= upsample;
-        zero_n_items(out + bound, static_cast<std::size_t>(bn - bound));
-      }
-      return;
-    }
-  }
-  for (c = 0; c < CC; ++c)
+  const int bn = B * N;
+  const bool same_input = C == 1 && CC == 2 && std::memcmp(in, in + bn + overlap, static_cast<std::size_t>(bn + overlap) * sizeof(celt_sig)) == 0;
+  for (c = 0; c < (same_input ? 1 : CC); ++c)
     for (b = 0; b < B; b++) {
       clt_mdct_forward_c(&celt_mode()->mdct, in + c * (B * N + overlap) + b * N, &out[b + c * N * B], celt_mode()->window, overlap, shift,
                          B, forward_scratch);
     }
+  if (same_input)
+    copy_n_items(out, static_cast<std::size_t>(bn), out + bn);
   if (CC == 2 && C == 1) {
-    const int bn = B * N;
     for (i = 0; i < bn; i++) {
       out[i] = .5f * out[i] + .5f * out[bn + i];
     }
@@ -7129,7 +7050,6 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
       offset = (1.f);
       for (i = 2; i < end - 2; i++) {
         f[i] = std::max(f[i], median_of_5(&bandLogE3[i - 2]) - offset);
-        f[i] = std::max(f[i], noise_floor[i]);
       }
       tmp = median_of_3(&bandLogE3[0]) - offset;
       f[0] = std::max(f[0], tmp);
@@ -7137,10 +7057,7 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
       tmp = median_of_3(&bandLogE3[end - 3]) - offset;
       f[end - 2] = std::max(f[end - 2], tmp);
       f[end - 1] = std::max(f[end - 1], tmp);
-      for (i = 0; i < std::min(2, end); i++) {
-        f[i] = std::max(f[i], noise_floor[i]);
-      }
-      for (i = std::max(2, end - 2); i < end; i++) {
+      for (i = 0; i < end; i++) {
         f[i] = std::max(f[i], noise_floor[i]);
       }
     }
@@ -7579,8 +7496,8 @@ static int run_prefilter_active_for_channels(CeltEncoderInternal* st, celt_sig* 
     gain1 = (0.09375f) * (qg + 1);
     pf_on = 1;
   }
+  st->prefilter_period = std::max<opus_uint16>(st->prefilter_period, 15);
   if (st->prefilter_gain == 0.f && gain1 == 0.f) {
-    st->prefilter_period = std::max<opus_uint16>(st->prefilter_period, 15);
     celt_prefilter_passthrough(st, in, prefilter_mem, CC, N, pitch, gain, qgain);
     *pitch = pitch_index;
     return 0;
@@ -7588,7 +7505,6 @@ static int run_prefilter_active_for_channels(CeltEncoderInternal* st, celt_sig* 
   if constexpr (FLT_EVAL_METHOD == 0)
     collect();
   for (int c = 0; c < CC; ++c) {
-    st->prefilter_period = std::max<opus_uint16>(st->prefilter_period, 15);
     copy_n_items(celt_storage(st) + c * overlap, static_cast<std::size_t>(overlap), in + c * (N + overlap));
     comb_filter(in + c * (N + overlap) + overlap, pre[c] + max_period, st->prefilter_period, pitch_index, N, -st->prefilter_gain, -gain1, 0,
                 0, overlap);
@@ -7691,7 +7607,6 @@ struct celt_input_metrics {
   const int len2 = len / 2;
   const float forward_decay = allow_weak_transients ? .03125f : .0625f;
   *weak_transient = false;
-#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
   const auto account_channel = [&](float mean, float maxE, const float* values, int stride, int c) {
     mean = std::sqrt(mean * maxE * .5f * len2);
     const opus_val32 norm = static_cast<opus_val32>(len2) / (1e-15f + mean);
@@ -7708,6 +7623,7 @@ struct celt_input_metrics {
   };
   bool equivalent = C == 2;
   int serial_channels = C;
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
   if (C == 2 && len % 4 == 0) {
     const auto signless = vdupq_n_u32(0x7fffffff);
     const auto limit = vdupq_n_u32(std::bit_cast<opus_uint32>(1e12f));
@@ -7758,11 +7674,8 @@ struct celt_input_metrics {
       serial_channels = 0;
     }
   }
-  for (int c = 0; c < serial_channels; ++c) {
-#else
-  bool equivalent = C == 2;
-  for (int c = 0; c < C; ++c) {
 #endif
+  for (int c = 0; c < serial_channels; ++c) {
     if (c == 1 && equivalent)
       break;
     opus_val32 filter_mem0 = 0, filter_mem1 = 0;
@@ -7797,22 +7710,7 @@ struct celt_input_metrics {
       envelope[i] = 0.125f * mem0;
       maxE = std::max(maxE, 0.125f * mem0);
     }
-#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
     account_channel(mean, maxE, envelope, 1, c);
-#else
-    mean = std::sqrt(mean * maxE * .5f * len2);
-    const opus_val32 norm = static_cast<opus_val32>(len2) / (1e-15f + mean);
-    opus_int32 unmask = 0;
-    for (int i = 12; i < len2 - 5; i += 4) {
-      const int id = static_cast<int>(std::min(127.f, 64 * norm * (envelope[i] + 1e-15f)));
-      unmask += inv_table[id];
-    }
-    unmask = 64 * unmask * 4 / (6 * (len2 - 17));
-    if (unmask > mask_metric) {
-      *tf_chan = c;
-      mask_metric = unmask;
-    }
-#endif
   }
   is_transient = mask_metric > 200;
   if (toneishness > .98f && tone_freq < .026f) {
@@ -8045,24 +7943,8 @@ constexpr std::array<celt_glog, 9> celt_coarse_fine_power_rounding{0.33903595255
 
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac) {
   const int funded_rounding_frac = funded_bytes * 64 - funded_frac;
-  struct byte_budget_coordinates final {
-    ec_enc* coder;
-    int bytes;
-    bool translated;
-    byte_budget_coordinates(ec_enc* value, int amount) : coder(value), bytes(amount), translated(amount != 0) {
-      if (translated)
-        coder->nbits_total -= static_cast<opus_uint32>(bytes * 8);
-    }
-    void restore() noexcept {
-      if (translated) {
-        coder->nbits_total += static_cast<opus_uint32>(bytes * 8);
-        translated = false;
-      }
-    }
-    ~byte_budget_coordinates() {
-      restore();
-    }
-  } paid_coordinates{enc, funded_bytes};
+  if (funded_bytes != 0)
+    enc->nbits_total -= static_cast<opus_uint32>(funded_bytes * 8);
   nbCompressedBytes -= funded_bytes;
   const auto shrink_budget = [funded_bytes](ec_enc* coder, int logical_bytes) {
     ec_enc_shrink(coder, logical_bytes + funded_bytes);
@@ -8127,9 +8009,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
     nbAvailableBytes = nbCompressedBytes - nbFilledBytes;
     effectiveBytes = st->vbr && st->bitrate != -1 ? vbr_rate >> (3 + 3) : nbAvailableBytes;
-    equiv_rate = (static_cast<opus_int32>(nbCompressedBytes) * 8 * 50 << (3 - LM)) - (40 * C + 20) * ((400 >> LM) - 50);
+    const opus_int32 rate_overhead = (40 * C + 20) * ((400 >> LM) - 50);
+    equiv_rate = (static_cast<opus_int32>(nbCompressedBytes) * 8 * 50 << (3 - LM)) - rate_overhead;
     if (st->bitrate != -1)
-      equiv_rate = std::min(equiv_rate, st->bitrate - (40 * C + 20) * ((400 >> LM) - 50));
+      equiv_rate = std::min(equiv_rate, st->bitrate - rate_overhead);
     if (enc == nullptr) {
       ec_enc_init(&local_encoder, compressed, nbCompressedBytes);
       enc = &local_encoder;
@@ -8256,11 +8139,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         copy_n_items(freq, static_cast<std::size_t>(N), freq + N);
       }
       compute_band_energies_and_normalise(freq, second_mdct_bandE, second_mdct_bandLogE, start, end, C, LM, nullptr, nullptr, false, false);
-      for (int c = 0; c < C; ++c) {
-        for (int i = 0; i < end; ++i) {
-          second_mdct_bandLogE[c * nbEBands + i] += 0.5f * LM;
-        }
-      }
     }
     auto* energy_prefix = forward_scratch + celt_max_frame_samples;
     static_assert(forward_scratch_offset + celt_max_frame_samples + 2 * celt_default_nb_ebands <= frequency_capacity);
@@ -8278,39 +8156,30 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     if (CC == 2 && C == 1) {
       tf_chan = 0;
     }
+    compute_band_energies_and_normalise(freq, bandE, bandLogE, start, end, C, LM, fused_energy ? energy_prefix : nullptr, !hybrid && !silence ? &input_spread_counts : nullptr, true, common_source);
     if (common_source) {
-      compute_band_energies_and_normalise(freq, bandE, bandLogE, start, end, C, LM, nullptr, !hybrid && !silence ? &input_spread_counts : nullptr, true, true);
       copy_n_items(freq, static_cast<std::size_t>(N), freq + N);
       copy_n_items(bandE, static_cast<std::size_t>(end), bandE + nbEBands);
       copy_n_items(bandLogE, static_cast<std::size_t>(end), bandLogE + nbEBands);
-    } else {
-      compute_band_energies_and_normalise(freq, bandE, bandLogE, start, end, C, LM, fused_energy ? energy_prefix : nullptr, !hybrid && !silence ? &input_spread_counts : nullptr, true, false);
     }
     {
-      opus_int32 qr_equiv_rate = equiv_rate;
-      if (st->bitrate > 0) {
-        const opus_int32 qr_adjust = (40 * C + 20) * ((400 >> LM) - 50);
-        const opus_int32 qr_desired = st->bitrate - qr_adjust;
-        if (qr_desired > 0)
-          qr_equiv_rate = qr_desired;
-      }
+      const opus_int32 qr_desired = st->bitrate - rate_overhead;
+      const opus_int32 qr_equiv_rate = st->bitrate > 0 && qr_desired > 0 ? qr_desired : equiv_rate;
       const celt_glog frame_short = shortBlocks != 0 ? static_cast<celt_glog>(0.5f * LM) : celt_glog{0};
       if (signal_bw_main)
         celt_update_signal_bw_retained(st, bandLogE, end, C, LM, frame_short);
-      const int min_bandwidth = celt_signal_bw_min_bandwidth(qr_equiv_rate, C);
-      const int floor_bandwidth = std::min(min_bandwidth, end - 1);
       const int source_bandwidth = celt_estimate_signal_bandwidth_source(bandLogE, end, C, st->lsb_depth, frame_short,
                                                                          signal_bw_main ? st->signal_bw_retained : nullptr);
       const bool active_audio = signal_bw_main && !silence;
       const int expanded_source =
           signal_bw_main ? st->signal_bw_temporal.advance(active_audio, source_bandwidth, N, end - 1) : source_bandwidth;
-      signal_bandwidth = std::min(std::max(floor_bandwidth, expanded_source), end - 1);
+      signal_bandwidth = std::min(std::max(celt_signal_bw_min_bandwidth(qr_equiv_rate, C), expanded_source), end - 1);
     }
     temporal_vbr = celt_update_temporal_vbr(st, bandLogE, LM, shortBlocks);
     if (second_mdct) {
-      for (int c = 0; c < C; ++c) {
-        copy_n_items(second_mdct_bandLogE + c * nbEBands, static_cast<std::size_t>(end), bandLogE2 + c * nbEBands);
-      }
+      for (int c = 0; c < C; ++c)
+        for (int i = 0; i < end; ++i)
+          bandLogE2[c * nbEBands + i] = second_mdct_bandLogE[c * nbEBands + i] + 0.5f * LM;
     } else {
       copy_n_items(bandLogE, static_cast<std::size_t>(C * nbEBands), bandLogE2);
     }
@@ -8322,13 +8191,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   }
   auto* X = freq;
 
-  bool empty_channel[2] = {
-      C == 2 && std::all_of(bandE + start, bandE + end, [](float v) {
-        return v < 1e-10f;
-      }),
-      C == 2 && std::all_of(bandE + celt_default_nb_ebands + start, bandE + celt_default_nb_ebands + end, [](float v) {
-        return v < 1e-10f;
-      })};
+  bool empty_channel[2];
+  for (int c = 0; c < 2; ++c)
+    empty_channel[c] = C == 2 && std::all_of(bandE + c * nbEBands + start, bandE + c * nbEBands + end, [](float v) {
+                         return v < 1e-10f;
+                       });
   if (empty_channel[0] == empty_channel[1]) {
     empty_channel[0] = false;
     empty_channel[1] = false;
@@ -8361,11 +8228,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   int tf_select = 0;
   if (enable_tf_analysis) {
     tf_select = tf_analysis(end, isTransient, tf_res.data(), X, N, LM, tf_estimate, tf_chan, tf_coupled_end, bandE, C == 2 && empty_channel[0] == empty_channel[1] && !common_source ? analyzed_intensity : -1);
-  } else if (hybrid && weak_transient) {
-    std::fill_n(tf_res.data(), static_cast<std::size_t>(end), 1);
-    tf_select = 0;
   } else if (hybrid && effectiveBytes < 15 && st->silk_info.signalType != 2) {
-    std::fill_n(tf_res.data(), static_cast<std::size_t>(end), preserve_hybrid_tf_time_support ? 1 : 0);
+    std::fill_n(tf_res.data(), static_cast<std::size_t>(end), weak_transient || preserve_hybrid_tf_time_support ? 1 : 0);
     tf_select = preserve_hybrid_tf_time_support ? 0 : isTransient;
   } else if (hybrid) {
     std::fill_n(tf_res.data(), static_cast<std::size_t>(end), isTransient);
@@ -8394,7 +8258,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const int energy_stage_bytes = nbCompressedBytes;
   const int energy_stage_available = nbAvailableBytes;
   const int energy_stage_total_bits = total_bits;
-  const auto energy_stage_tell = tell;
   constexpr auto live_band_floats = 3 * celt_max_channels * celt_default_nb_ebands;
   auto energy_stage_buffer = std::as_writable_bytes(std::span{input_storage}.subspan<live_band_floats>()).first<1275>();
   constexpr auto rollback_floats = (1275 + sizeof(celt_sig) - 1) / sizeof(celt_sig);
@@ -8415,7 +8278,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     nbCompressedBytes = energy_stage_bytes;
     nbAvailableBytes = energy_stage_available;
     total_bits = energy_stage_total_bits;
-    tell = energy_stage_tell;
   };
   int spread_decision, dual_stereo, anti_collapse_rsv, codedBands;
   opus_int32 balance;
@@ -8456,15 +8318,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       distortion[i] = {power[i] / mask, peak_square / C, entry, .125f / std::max(width - 1, 1), {}, left};
     }
   }
-  const auto allocate_bands = [&](int trim, int* intensity, int* dual, opus_int32 bits_budget, opus_int32* balance_out, int* pulses_out, int* fine_out, int* priority_out, ec_enc* coder) {
-    if (plan_tail)
-      for (int i = start; i < end; ++i) {
-        distortion[i].residual[0] = error[i];
-        if (C == 2)
-          distortion[i].residual[1] = error[nbEBands + i];
-      }
-    return clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), trim, intensity, dual, bits_budget, balance_out, pulses_out, fine_out, priority_out, C, LM, coder, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr);
-  };
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
     quant_coarse_energy(start, end, bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
                         &st->delayedIntra, st->complexity >= 4, st->loss_rate, empty_channel, energy_round == 0 ? nullptr : energy_rounding.data(), coarse_trial_bytes);
@@ -8585,8 +8438,13 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     opus_int32 bits = ((static_cast<opus_int32>(nbCompressedBytes) * 8) << 3) - static_cast<opus_int32>(ec_tell_frac(enc)) - 1;
     anti_collapse_rsv = celt_anti_collapse_reserve(isTransient, LM, bits);
     bits -= anti_collapse_rsv;
-    codedBands =
-        allocate_bands(alloc_trim, &st->intensity, &dual_stereo, bits, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), enc);
+    if (plan_tail)
+      for (int i = start; i < end; ++i) {
+        distortion[i].residual[0] = error[i];
+        if (C == 2)
+          distortion[i].residual[1] = error[nbEBands + i];
+      }
+    codedBands = clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), alloc_trim, &st->intensity, &dual_stereo, bits, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, enc, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr);
     st->lastCodedBands =
         static_cast<opus_uint8>(st->lastCodedBands ? std::clamp(codedBands, st->lastCodedBands - 1, st->lastCodedBands + 1) : codedBands);
 
@@ -8654,7 +8512,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   celt_commit_encoder_band_state(oldBandE, CC, start, end, CC == 2 && C == 1);
   st->consec_transient = isTransient || transient_got_disabled ? st->consec_transient + (st->consec_transient < 2) : 0;
   st->rng = enc->rng;
-  paid_coordinates.restore();
+  enc->nbits_total += static_cast<opus_uint32>(funded_bytes * 8);
   ec_enc_done(enc);
   if (enc->error)
     return -3;
