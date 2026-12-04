@@ -1,7 +1,6 @@
 #include "opus_codec.h"
 
 #include <functional>
-
 #include <algorithm>
 #include <array>
 #include <bit>
