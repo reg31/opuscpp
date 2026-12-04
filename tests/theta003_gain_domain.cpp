@@ -40,13 +40,13 @@ int main() try {
       ctx.rdo_left = ctx.rdo_right = 1.f;
       ctx.rdo_angle = celt_gram_angle(1.f, 1.f, direction[0]);
       int budget = initial_budget, fill = 3;
-      split_ctx actual{};
-      compute_theta(&ctx, &actual, X.data(), Y.data(), N, &budget, 1, 1, LM, 1, &fill);
+      const auto actual = compute_theta(&ctx, X.data(), Y.data(), N, &budget, 1, 1, LM, 1, &fill);
       const auto model = celt_theta_gains(actual.itheta);
-      if (model[0] != actual.imid || model[1] != actual.iside)
-        throw std::runtime_error("producer/ACTUALdefault-consumer Q15 mismatch");
-      const float actual_mid = (1.f / 32768) * actual.imid;
-      const float actual_side = (1.f / 32768) * actual.iside;
+      constexpr float scale = 1.f / 32768;
+      const float actual_mid = actual.mid;
+      const float actual_side = actual.side;
+      if (scale * model[0] != actual_mid || scale * model[1] != actual_side)
+        throw std::runtime_error("producer/consumer Q15 scaling mismatch");
       const double m = model[0], s = model[1];
       const double cm = actual_mid, cs = actual_side;
       if ((m * m - s * s) / (m * m + s * s) != (cm * cm - cs * cs) / (cm * cm + cs * cs))
@@ -55,7 +55,7 @@ int main() try {
         const std::array<int, 2> old_raw{
             bitexact_cos(static_cast<opus_int16>(actual.itheta)),
             bitexact_cos(static_cast<opus_int16>(16384 - actual.itheta))};
-        if (old_raw[0] != actual.imid || old_raw[1] != actual.iside)
+        if (scale * old_raw[0] != actual_mid || scale * old_raw[1] != actual_side)
           old_endpoint_mismatches.insert(actual.itheta);
       }
       angles.insert(actual.itheta);
