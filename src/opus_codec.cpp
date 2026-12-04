@@ -14199,125 +14199,97 @@ static void silk_decode_parameters(silk_decoder_state& state, silk_decoder_contr
   }
 }
 
-static void silk_encode_index_body(ec_ctx* coder, const SideInfoIndices& indices, int condCoding,
-                                   int frame_subframes, int fs_kHz, const silk_NLSF_CB_struct* codebook,
-                                   decltype(silk_encoder_state::ec_prevLagIndex)& previous_lag,
-                                   decltype(silk_encoder_state::ec_prevSignalType)& previous_signal) {
+template <bool Encode, typename Field>
+static inline void silk_process_icdf8(ec_ctx* coder, Field& field, const unsigned char* icdf) {
+  if constexpr (Encode)
+    ec_enc_icdf(coder, field, icdf, 8);
+  else
+    field = static_cast<Field>(ec_dec_icdf8(coder, icdf));
+}
+
+template <bool Encode, typename Signal>
+static void silk_process_index_body(ec_ctx* coder, std::conditional_t<Encode, const SideInfoIndices, SideInfoIndices>& indices,
+                                    int condCoding, int frame_subframes, int fs_kHz, const silk_NLSF_CB_struct* codebook,
+                                    opus_int16& previous_lag, Signal& previous_signal) {
   opus_int16 ec_ix[16];
   const int nb_subfr = std::min(static_cast<int>(frame_subframes), 4);
   if (condCoding == 2) {
-    ec_enc_icdf(coder, indices.GainsIndices[0], silk_delta_gain_iCDF.data(), 8);
-  } else {
+    silk_process_icdf8<Encode>(coder, indices.GainsIndices[0], silk_delta_gain_iCDF.data());
+  } else if constexpr (Encode) {
     ec_enc_icdf(coder, indices.GainsIndices[0] >> 3, silk_gain_iCDF[indices.signalType].data(), 8);
     ec_enc_icdf(coder, indices.GainsIndices[0] & 7, silk_uniform8_iCDF.data(), 8);
-  }
-  for (int i = 1; i < nb_subfr; ++i)
-    ec_enc_icdf(coder, indices.GainsIndices[i], silk_delta_gain_iCDF.data(), 8);
-  ec_enc_icdf(coder, indices.NLSFIndices[0], silk_nlsf_cb1_icdf(codebook, indices.signalType), 8);
-  silk_NLSF_unpack_entropy(ec_ix, codebook, indices.NLSFIndices[0]);
-  for (int i = 0; i < codebook->order; ++i) {
-    const int index = indices.NLSFIndices[i + 1];
-    const int base = std::clamp(index + 4, 0, 8);
-    ec_enc_icdf(coder, base, &codebook->ec_iCDF[ec_ix[i]], 8);
-    if (base == 0) {
-      ec_enc_icdf(coder, -index - 4, silk_NLSF_EXT_iCDF.data(), 8);
-    } else if (base == 8) {
-      ec_enc_icdf(coder, index - 4, silk_NLSF_EXT_iCDF.data(), 8);
-    }
-  }
-  if (frame_subframes == 4)
-    ec_enc_icdf(coder, indices.NLSFInterpCoef_Q2, silk_NLSF_interpolation_factor_iCDF.data(), 8);
-  if (indices.signalType == 2) {
-    bool absolute_lag = true;
-    if (condCoding == 2 && previous_signal == 2) {
-      const int delta = indices.lagIndex - previous_lag;
-      const int symbol = delta < -8 || delta > 11 ? 0 : delta + 9;
-      ec_enc_icdf(coder, symbol, silk_pitch_delta_iCDF.data(), 8);
-      absolute_lag = symbol == 0;
-    }
-    if (absolute_lag) {
-      const int divisor = fs_kHz >> 1;
-      ec_enc_icdf(coder, indices.lagIndex / divisor, silk_pitch_lag_iCDF.data(), 8);
-      ec_enc_icdf(coder, indices.lagIndex % divisor, silk_pitch_lag_low_bits_icdf(fs_kHz), 8);
-    }
-    previous_lag = indices.lagIndex;
-    ec_enc_icdf(coder, indices.contourIndex, silk_pitch_contour_icdf(fs_kHz, frame_subframes).data(), 8);
-    ec_enc_icdf(coder, indices.PERIndex, silk_LTP_per_index_iCDF.data(), 8);
-    for (int k = 0; k < nb_subfr; ++k)
-      ec_enc_icdf(coder, indices.LTPIndex[k], silk_LTP_codebook(indices.PERIndex).gain_icdf.data(), 8);
-    if (condCoding == 0)
-      ec_enc_icdf(coder, indices.LTP_scaleIndex, silk_LTPscale_iCDF.data(), 8);
-  }
-  previous_signal = indices.signalType;
-  ec_enc_icdf(coder, indices.Seed, silk_uniform4_iCDF.data(), 8);
-}
-
-static void silk_decode_index_body(silk_symbol_state* state, ec_ctx* coder, int condCoding) {
-  auto& indices = state->indices;
-  opus_int16 ec_ix[16];
-  const int nb_subfr = std::min(static_cast<int>(state->nb_subfr), 4);
-  if (condCoding == 2) {
-    indices.GainsIndices[0] =
-        static_cast<opus_int8>(ec_dec_icdf8(coder, silk_delta_gain_iCDF.data()));
   } else {
     const auto gain_high = ec_dec_icdf8(coder, silk_gain_iCDF[indices.signalType].data());
     const auto gain_low = ec_dec_icdf8(coder, silk_uniform8_iCDF.data());
     indices.GainsIndices[0] = static_cast<opus_int8>((gain_high << 3) + gain_low);
   }
-  for (int i = 1; i < nb_subfr; ++i) {
-    indices.GainsIndices[i] =
-        static_cast<opus_int8>(ec_dec_icdf8(coder, silk_delta_gain_iCDF.data()));
-  }
-  indices.NLSFIndices[0] = static_cast<opus_int8>(
-      ec_dec_icdf8(coder, silk_nlsf_cb1_icdf(state->psNLSF_CB, indices.signalType)));
-  silk_NLSF_unpack_entropy(ec_ix, state->psNLSF_CB, indices.NLSFIndices[0]);
-  for (int i = 0; i < state->psNLSF_CB->order; ++i) {
-    int base = ec_dec_icdf8(coder, &state->psNLSF_CB->ec_iCDF[ec_ix[i]]);
-    if (base == 0) {
-      base -= ec_dec_icdf8(coder, silk_NLSF_EXT_iCDF.data());
-    } else if (base == 8) {
-      base += ec_dec_icdf8(coder, silk_NLSF_EXT_iCDF.data());
+  for (int i = 1; i < nb_subfr; ++i)
+    silk_process_icdf8<Encode>(coder, indices.GainsIndices[i], silk_delta_gain_iCDF.data());
+  silk_process_icdf8<Encode>(coder, indices.NLSFIndices[0], silk_nlsf_cb1_icdf(codebook, indices.signalType));
+  silk_NLSF_unpack_entropy(ec_ix, codebook, indices.NLSFIndices[0]);
+  for (int i = 0; i < codebook->order; ++i) {
+    if constexpr (Encode) {
+      const int index = indices.NLSFIndices[i + 1];
+      const int base = std::clamp(index + 4, 0, 8);
+      ec_enc_icdf(coder, base, &codebook->ec_iCDF[ec_ix[i]], 8);
+      if (base == 0) {
+        ec_enc_icdf(coder, -index - 4, silk_NLSF_EXT_iCDF.data(), 8);
+      } else if (base == 8) {
+        ec_enc_icdf(coder, index - 4, silk_NLSF_EXT_iCDF.data(), 8);
+      }
+    } else {
+      int base = ec_dec_icdf8(coder, &codebook->ec_iCDF[ec_ix[i]]);
+      if (base == 0) {
+        base -= ec_dec_icdf8(coder, silk_NLSF_EXT_iCDF.data());
+      } else if (base == 8) {
+        base += ec_dec_icdf8(coder, silk_NLSF_EXT_iCDF.data());
+      }
+      indices.NLSFIndices[i + 1] = static_cast<opus_int8>(base - 4);
     }
-    indices.NLSFIndices[i + 1] = static_cast<opus_int8>(base - 4);
   }
-  if (state->nb_subfr == 4) {
-    indices.NLSFInterpCoef_Q2 =
-        static_cast<opus_uint8>(ec_dec_icdf8(coder, silk_NLSF_interpolation_factor_iCDF.data()));
-  } else {
+  if (frame_subframes == 4)
+    silk_process_icdf8<Encode>(coder, indices.NLSFInterpCoef_Q2, silk_NLSF_interpolation_factor_iCDF.data());
+  else if constexpr (!Encode)
     indices.NLSFInterpCoef_Q2 = 4;
-  }
   if (indices.signalType == 2) {
     bool absolute_lag = true;
-    if (condCoding == 2 && state->ec_prevSignalType == 2) {
-      const int delta_lag = ec_dec_icdf8(coder, silk_pitch_delta_iCDF.data());
-      if (delta_lag > 0) {
-        indices.lagIndex = static_cast<opus_int16>(state->ec_prevLagIndex + delta_lag - 9);
-        absolute_lag = false;
+    if (condCoding == 2 && previous_signal == 2) {
+      if constexpr (Encode) {
+        const int delta = indices.lagIndex - previous_lag;
+        const int symbol = delta < -8 || delta > 11 ? 0 : delta + 9;
+        ec_enc_icdf(coder, symbol, silk_pitch_delta_iCDF.data(), 8);
+        absolute_lag = symbol == 0;
+      } else {
+        const int delta_lag = ec_dec_icdf8(coder, silk_pitch_delta_iCDF.data());
+        if (delta_lag > 0) {
+          indices.lagIndex = static_cast<opus_int16>(previous_lag + delta_lag - 9);
+          absolute_lag = false;
+        }
       }
     }
     if (absolute_lag) {
-      const int divisor = state->fs_kHz >> 1;
-      const auto high = ec_dec_icdf8(coder, silk_pitch_lag_iCDF.data());
-      const auto low =
-          ec_dec_icdf8(coder, silk_pitch_lag_low_bits_icdf(state->fs_kHz));
-      indices.lagIndex = static_cast<opus_int16>(high * divisor + low);
+      const int divisor = fs_kHz >> 1;
+      if constexpr (Encode) {
+        ec_enc_icdf(coder, indices.lagIndex / divisor, silk_pitch_lag_iCDF.data(), 8);
+        ec_enc_icdf(coder, indices.lagIndex % divisor, silk_pitch_lag_low_bits_icdf(fs_kHz), 8);
+      } else {
+        const auto high = ec_dec_icdf8(coder, silk_pitch_lag_iCDF.data());
+        const auto low = ec_dec_icdf8(coder, silk_pitch_lag_low_bits_icdf(fs_kHz));
+        indices.lagIndex = static_cast<opus_int16>(high * divisor + low);
+      }
     }
-    state->ec_prevLagIndex = indices.lagIndex;
-    indices.contourIndex = static_cast<opus_uint8>(
-        ec_dec_icdf8(coder, silk_pitch_contour_icdf(state->fs_kHz, state->nb_subfr).data()));
-    indices.PERIndex = static_cast<opus_uint8>(ec_dec_icdf8(coder, silk_LTP_per_index_iCDF.data()));
-    for (int k = 0; k < nb_subfr; ++k) {
-      indices.LTPIndex[k] = static_cast<opus_uint8>(
-          ec_dec_icdf8(coder, silk_LTP_codebook(indices.PERIndex).gain_icdf.data()));
-    }
-    if (condCoding == 0) {
-      indices.LTP_scaleIndex = static_cast<opus_uint8>(ec_dec_icdf8(coder, silk_LTPscale_iCDF.data()));
-    } else {
+    previous_lag = indices.lagIndex;
+    silk_process_icdf8<Encode>(coder, indices.contourIndex, silk_pitch_contour_icdf(fs_kHz, frame_subframes).data());
+    silk_process_icdf8<Encode>(coder, indices.PERIndex, silk_LTP_per_index_iCDF.data());
+    for (int k = 0; k < nb_subfr; ++k)
+      silk_process_icdf8<Encode>(coder, indices.LTPIndex[k], silk_LTP_codebook(indices.PERIndex).gain_icdf.data());
+    if (condCoding == 0)
+      silk_process_icdf8<Encode>(coder, indices.LTP_scaleIndex, silk_LTPscale_iCDF.data());
+    else if constexpr (!Encode)
       indices.LTP_scaleIndex = 0;
-    }
   }
-  state->ec_prevSignalType = indices.signalType;
-  indices.Seed = static_cast<opus_uint8>(ec_dec_icdf8(coder, silk_uniform4_iCDF.data()));
+  previous_signal = indices.signalType;
+  silk_process_icdf8<Encode>(coder, indices.Seed, silk_uniform4_iCDF.data());
 }
 
 template <typename Sum>
@@ -14493,7 +14465,8 @@ silk_decode_symbols(silk_symbol_state* psDec, ec_dec* psRangeDec, int FrameIndex
       ec_dec_icdf8(psRangeDec, vad ? silk_type_offset_VAD_iCDF.data() : silk_type_offset_no_VAD_iCDF.data()) + 2 * vad;
   psDec->indices.signalType = static_cast<opus_uint8>(type_offset >> 1);
   psDec->indices.quantOffsetType = static_cast<opus_uint8>(type_offset & 1);
-  silk_decode_index_body(psDec, psRangeDec, condCoding);
+  silk_process_index_body<false>(psRangeDec, psDec->indices, condCoding, psDec->nb_subfr, psDec->fs_kHz, psDec->psNLSF_CB,
+                                 psDec->ec_prevLagIndex, psDec->ec_prevSignalType);
   const int signal_type = psDec->indices.signalType;
   const int quant_offset_type = psDec->indices.quantOffsetType;
   const int block_count = (psDec->frame_length + 15) >> 4;
@@ -14901,8 +14874,8 @@ static void silk_encode_indices(State* psEncC, const SideInfoIndices& indices, e
   const int type_offset = 2 * indices.signalType + indices.quantOffsetType;
   const bool use_vad_table = lbrr || type_offset >= 2;
   ec_enc_icdf(psRangeEnc, use_vad_table ? type_offset - 2 : type_offset, use_vad_table ? silk_type_offset_VAD_iCDF.data() : silk_type_offset_no_VAD_iCDF.data(), 8);
-  silk_encode_index_body(psRangeEnc, indices, condCoding, psEncC->nb_subfr, psEncC->fs_kHz, psEncC->psNLSF_CB,
-                         psEncC->ec_prevLagIndex, psEncC->ec_prevSignalType);
+  silk_process_index_body<true>(psRangeEnc, indices, condCoding, psEncC->nb_subfr, psEncC->fs_kHz, psEncC->psNLSF_CB,
+                                psEncC->ec_prevLagIndex, psEncC->ec_prevSignalType);
 }
 
 static void silk_gains_quant(opus_int8 ind[4], opus_int32 gain_Q16[4], opus_int8* prev_ind, const int conditional, const int nb_subfr, unsigned empty_subframes, const int signal_type) {
