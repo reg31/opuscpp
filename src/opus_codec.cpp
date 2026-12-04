@@ -2489,8 +2489,6 @@ static void silk_stereo_encode_mid_only(ec_enc* psRangeEnc, opus_int8 mid_only_f
 static int silk_stereo_decode_mid_only(ec_dec* psRangeDec) {
   return ec_dec_icdf8(psRangeDec, silk_stereo_only_code_mid_iCDF.data());
 }
-static void silk_shell_code_node(ec_ctx* coder, std::span<opus_int16> pulses, int total_pulses);
-static void silk_decode_pulse_magnitudes(ec_ctx* coder, opus_int16* pulses, int* pulse_sums, int block_count, int signal_type);
 constexpr int silk_ltp_order = 5;
 constexpr int silk_ltp_matrix_values = silk_ltp_order * (silk_ltp_order + 1) / 2;
 constexpr int silk_ltp_row_offset(int row) noexcept {
@@ -14217,29 +14215,73 @@ struct silk_shell_tree {
   std::array<opus_uint8, 2> octets;
 };
 
-template <std::size_t Count>
+template <bool Encode, std::size_t Count, typename Magnitude>
   requires(Count == 2 || Count == 4 || Count == 8 || Count == 16)
-static void silk_shell_encode_tree(ec_ctx* coder, const opus_uint8* magnitudes, const silk_shell_tree& tree, int offset, int total_pulses) {
-  if (total_pulses == 0)
+static void silk_shell_code_tree(ec_ctx* coder, Magnitude* magnitudes, const silk_shell_tree* tree, int offset, int total_pulses) {
+  if (total_pulses == 0) {
+    if constexpr (!Encode)
+      std::fill_n(magnitudes + offset, Count, Magnitude{0});
     return;
-  const int left = [&] {
-    if constexpr (Count == 16)
-      return tree.octets[0];
-    else if constexpr (Count == 8)
-      return tree.quads[offset / 4];
-    else if constexpr (Count == 4)
-      return tree.pairs[offset / 2];
-    else
-      return magnitudes[offset];
-  }();
+  }
+  int left = 0;
+  if constexpr (Encode)
+    left = Count == 16  ? tree->octets[0]
+           : Count == 8 ? tree->quads[offset / 4]
+           : Count == 4 ? tree->pairs[offset / 2]
+                        : magnitudes[offset];
   const auto* table = Count == 2   ? silk_shell_code_table0.data()
                       : Count == 4 ? silk_shell_code_table1.data()
                       : Count == 8 ? silk_shell_code_table2.data()
                                    : silk_shell_code_table3.data();
-  ec_enc_icdf(coder, left, table + silk_shell_code_table_offsets[static_cast<std::size_t>(total_pulses)], 8);
+  silk_process_icdf8<Encode>(coder, left, table + silk_shell_code_table_offsets[static_cast<std::size_t>(total_pulses)]);
   if constexpr (Count > 2) {
-    silk_shell_encode_tree<Count / 2>(coder, magnitudes, tree, offset, left);
-    silk_shell_encode_tree<Count / 2>(coder, magnitudes, tree, offset + Count / 2, total_pulses - left);
+    silk_shell_code_tree<Encode, Count / 2>(coder, magnitudes, tree, offset, left);
+    silk_shell_code_tree<Encode, Count / 2>(coder, magnitudes, tree, offset + Count / 2, total_pulses - left);
+  } else if constexpr (!Encode) {
+    magnitudes[offset] = static_cast<Magnitude>(left);
+    magnitudes[offset + 1] = static_cast<Magnitude>(total_pulses - left);
+  }
+}
+
+template <bool Encode, typename Magnitude>
+static void silk_process_pulse_magnitudes(ec_ctx* coder, Magnitude* magnitudes, const silk_shell_tree* trees, std::span<const opus_int8> pulses,
+                                          int* pulse_sums, int* shifts, int block_count, int signal_type, int rate_level) {
+  silk_process_icdf8<Encode>(coder, rate_level, silk_rate_levels_iCDF[signal_type >> 1].data());
+  const auto* block_icdf = silk_pulses_per_block_iCDF[rate_level].data();
+  for (int block_index = 0; block_index < block_count; ++block_index) {
+    const auto* count_icdf = block_icdf;
+    int shift = 0;
+    int symbol = 0;
+    do {
+      if constexpr (Encode)
+        symbol = shift < shifts[block_index] ? 17 : pulse_sums[block_index];
+      silk_process_icdf8<Encode>(coder, symbol, count_icdf);
+      count_icdf = silk_pulses_per_block_iCDF[9].data() + (++shift == 10);
+    } while (symbol == 17);
+    if constexpr (!Encode) {
+      shifts[block_index] = shift - 1;
+      pulse_sums[block_index] = symbol;
+    }
+  }
+  for (int block_index = 0; block_index < block_count; ++block_index)
+    silk_shell_code_tree<Encode, 16>(coder, magnitudes + block_index * 16, Encode ? trees + block_index : nullptr, 0, pulse_sums[block_index]);
+  for (int block_index = 0; block_index < block_count; ++block_index) {
+    if (shifts[block_index] == 0) {
+      continue;
+    }
+    for (int index = block_index * 16; index < block_index * 16 + 16; ++index) {
+      int magnitude = Encode ? (index < static_cast<int>(pulses.size()) ? std::abs(static_cast<int>(pulses[index])) : 0) : magnitudes[index];
+      for (int shift = shifts[block_index] - 1; shift >= 0; --shift) {
+        if constexpr (Encode)
+          ec_enc_binary_icdf8(coder, (magnitude >> shift) & 1, silk_lsb_iCDF[0]);
+        else
+          magnitude = wrap_shift_left(magnitude, 1) + ec_dec_binary_icdf8(coder, silk_lsb_iCDF[0]);
+      }
+      if constexpr (!Encode)
+        magnitudes[index] = static_cast<Magnitude>(magnitude);
+    }
+    if constexpr (!Encode)
+      pulse_sums[block_index] |= shifts[block_index] << 5;
   }
 }
 
@@ -14295,73 +14337,12 @@ static void silk_process_pulses(ec_ctx* coder, std::span<const opus_int8> pulses
         rate_level = candidate;
       }
     }
-    ec_enc_icdf(coder, rate_level, silk_rate_levels_iCDF[signal_type >> 1].data(), 8);
-    const auto* block_icdf = silk_pulses_per_block_iCDF[rate_level].data();
-    for (int block_index = 0; block_index < block_count; ++block_index) {
-      const auto* count_icdf = block_icdf;
-      for (int shift = 0; shift < shifts[block_index]; ++shift) {
-        ec_enc_icdf(coder, 17, count_icdf, 8);
-        count_icdf = silk_pulses_per_block_iCDF[9].data();
-      }
-      ec_enc_icdf(coder, pulse_sums[block_index], count_icdf, 8);
-    }
   }
 
-  for (int block_index = 0; block_index < block_count; ++block_index) {
-    const int offset = block_index * 16;
-    silk_shell_encode_tree<16>(coder, magnitudes.data() + offset, shell_trees[block_index], 0, pulse_sums[block_index]);
-  }
-
-  for (int block_index = 0; block_index < block_count; ++block_index) {
-    if (shifts[block_index] == 0) {
-      continue;
-    }
-    const auto offset = block_index * 16;
-    const auto write_lsb = [&](int magnitude) {
-      for (int shift = shifts[block_index] - 1; shift >= 0; --shift) {
-        ec_enc_binary_icdf8(coder, (magnitude >> shift) & 1, silk_lsb_iCDF[0]);
-      }
-    };
-    const auto count = std::min(16, frame_length - offset);
-    for (int i = 0; i < count; ++i)
-      write_lsb(std::abs(static_cast<int>(pulses[offset + i])));
-    for (int i = count; i < 16; ++i)
-      write_lsb(0);
-  }
+  silk_process_pulse_magnitudes<true>(coder, magnitudes.data(), shell_trees.data(), pulses, pulse_sums.data(), shifts.data(), block_count, signal_type,
+                                      rate_level);
   const auto sums = std::span<const int>{pulse_sums.data(), static_cast<std::size_t>(block_count)};
   silk_process_signs<true>(coder, pulses, signal_type, quant_offset_type, sums);
-}
-
-static void silk_decode_pulse_magnitudes(ec_ctx* coder, opus_int16* pulses, int* pulse_sums, int block_count, int signal_type) {
-  std::array<int, silk_max_frame_length / 16> shifts;
-  const int rate_level = ec_dec_icdf8(coder, silk_rate_levels_iCDF[signal_type >> 1].data());
-  const auto* block_icdf = silk_pulses_per_block_iCDF[rate_level].data();
-  for (int block_index = 0; block_index < block_count; ++block_index) {
-    shifts[block_index] = 0;
-    pulse_sums[block_index] = ec_dec_icdf8(coder, block_icdf);
-    while (pulse_sums[block_index] == 17) {
-      ++shifts[block_index];
-      pulse_sums[block_index] = ec_dec_icdf8(coder, silk_pulses_per_block_iCDF[9].data() + (shifts[block_index] == 10));
-    }
-  }
-  for (int block_index = 0; block_index < block_count; ++block_index) {
-    const int offset = block_index * 16;
-    silk_shell_code_node(coder, std::span<opus_int16>{pulses + offset, 16}, pulse_sums[block_index]);
-  }
-  for (int block_index = 0; block_index < block_count; ++block_index) {
-    if (shifts[block_index] == 0) {
-      continue;
-    }
-    auto block_pulses = std::span<opus_int16>{pulses + block_index * 16, 16};
-    for (auto& pulse : block_pulses) {
-      auto magnitude = static_cast<int>(pulse);
-      for (int shift = 0; shift < shifts[block_index]; ++shift) {
-        magnitude = wrap_shift_left(magnitude, 1) + ec_dec_binary_icdf8(coder, silk_lsb_iCDF[0]);
-      }
-      pulse = static_cast<opus_int16>(magnitude);
-    }
-    pulse_sums[block_index] |= shifts[block_index] << 5;
-  }
 }
 
 static void
@@ -14378,9 +14359,10 @@ silk_decode_symbols(silk_symbol_state* psDec, ec_dec* psRangeDec, int FrameIndex
   const int quant_offset_type = psDec->indices.quantOffsetType;
   const int block_count = (psDec->frame_length + 15) >> 4;
   std::array<int, silk_max_frame_length / 16> pulse_sums;
+  std::array<int, silk_max_frame_length / 16> shifts;
   const auto decoded_pulses = pulses.first(static_cast<std::size_t>(block_count * 16));
   auto sums = std::span{pulse_sums}.first(static_cast<std::size_t>(block_count));
-  silk_decode_pulse_magnitudes(psRangeDec, decoded_pulses.data(), sums.data(), block_count, signal_type);
+  silk_process_pulse_magnitudes<false>(psRangeDec, decoded_pulses.data(), nullptr, {}, sums.data(), shifts.data(), block_count, signal_type, 0);
   silk_process_signs<false>(psRangeDec, decoded_pulses, signal_type, quant_offset_type, sums, reconstruct_signs);
 }
 
@@ -15617,26 +15599,6 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
   NSQ->lagPrev = pitchL[psEncC->nb_subfr - 1];
   std::memmove(NSQ->xq, &NSQ->xq[psEncC->frame_length], ltp_mem_length * sizeof(opus_int16));
   std::memmove(NSQ->sLTP_shp_Q14, &NSQ->sLTP_shp_Q14[psEncC->frame_length], ltp_mem_length * sizeof(opus_int32));
-}
-
-static void silk_shell_code_node(ec_ctx* coder, std::span<opus_int16> pulses, const int total_pulses) {
-  if (pulses.size() <= 1 || total_pulses == 0) {
-    std::fill(pulses.begin(), pulses.end(), static_cast<opus_int16>(total_pulses));
-    return;
-  }
-  const auto half = pulses.size() / 2;
-  const std::span<const opus_uint8> table = pulses.size() == 2   ? silk_shell_code_table0
-                                            : pulses.size() == 4 ? silk_shell_code_table1
-                                            : pulses.size() == 8 ? silk_shell_code_table2
-                                                                 : silk_shell_code_table3;
-  const auto left = ec_dec_icdf8(coder, table.data() + silk_shell_code_table_offsets[static_cast<std::size_t>(total_pulses)]);
-  if (pulses.size() == 2) {
-    pulses[0] = static_cast<opus_int16>(left);
-    pulses[1] = static_cast<opus_int16>(total_pulses - left);
-    return;
-  }
-  silk_shell_code_node(coder, pulses.first(half), left);
-  silk_shell_code_node(coder, pulses.last(half), total_pulses - left);
 }
 
 constexpr std::array<opus_int32, 4> silk_vad_noise_level_bias{50, 25, 16, 12};
