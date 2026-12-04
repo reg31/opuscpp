@@ -13484,7 +13484,8 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
     for (int n = 0; n < decControl->nChannelsInternal; ++n) {
       auto& state = *channel_state[n];
       const auto* icdf = state.nFramesPerPacket == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data();
-      const int LBRR_symbol = !packet_has_lbrr[n] ? 0 : state.nFramesPerPacket == 1 ? 1 : ec_dec_icdf8(psRangeDec, icdf) + 1;
+      const int LBRR_symbol = !packet_has_lbrr[n] ? 0 : state.nFramesPerPacket == 1 ? 1
+                                                                                    : ec_dec_icdf8(psRangeDec, icdf) + 1;
       for (int i = 0; i < 3; ++i)
         state.LBRR_flags[i] = (LBRR_symbol >> i) & 1;
     }
