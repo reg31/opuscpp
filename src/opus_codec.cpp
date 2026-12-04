@@ -17612,8 +17612,12 @@ static void silk_find_LTP_FLP(float XX[4 * silk_ltp_matrix_values], float xX[4 *
         xX[row] = static_cast<float>(silk_ordered_inner_product(0.0, basis - row, residual, length));
       const float energy = static_cast<float>(silk_energy_FLP(residual, length + silk_ltp_order));
       const float scale = 1.0f / std::max(energy, 0.015f * (XX[0] + XX[silk_ltp_matrix_values - 1]) + 1.0f);
-      std::for_each(XX, XX + silk_ltp_matrix_values, [scale](float& value) { value *= scale; });
-      std::for_each(xX, xX + silk_ltp_order, [scale](float& value) { value *= scale; });
+      std::for_each(XX, XX + silk_ltp_matrix_values, [scale](float& value) {
+        value *= scale;
+      });
+      std::for_each(xX, xX + silk_ltp_order, [scale](float& value) {
+        value *= scale;
+      });
     };
     constexpr int lag_prefix = silk_ltp_order - 1;
     const auto safe_input = [](const float* data, int count) noexcept {
@@ -17723,9 +17727,8 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
     psEnc->sCmn.sum_log_gain_Q7 = 0;
   }
   scratch.lpc[0] = 0.f;
-  (psEnc->sCmn.indices.signalType == 2 ? silk_LTP_analysis_filter_FLP<true> : silk_LTP_analysis_filter_FLP<false>)(
-      LPC_in_pre, x - psEnc->sCmn.predictLPCOrder, psEncCtrl->LTPCoef, psEncCtrl->pitchL, invGains, psEnc->sCmn.subfr_length,
-      psEnc->sCmn.nb_subfr, psEnc->sCmn.predictLPCOrder);
+  (psEnc->sCmn.indices.signalType == 2 ? silk_LTP_analysis_filter_FLP<true> : silk_LTP_analysis_filter_FLP<false>)(LPC_in_pre, x - psEnc->sCmn.predictLPCOrder, psEncCtrl->LTPCoef, psEncCtrl->pitchL, invGains, psEnc->sCmn.subfr_length,
+                                                                                                                   psEnc->sCmn.nb_subfr, psEnc->sCmn.predictLPCOrder);
   if (psEnc->sCmn.first_frame_after_reset) {
     minInvGain = 1.0f / 1e2f;
   } else {
