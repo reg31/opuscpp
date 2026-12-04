@@ -6999,7 +6999,8 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
     }
     const bool constrained_steady = (!st->vbr || st->constrained_vbr) && !isTransient;
     const bool stereo_low_boost = st->channels == 2 && st->bitrate >= 40000 && st->constrained_vbr && !isTransient && effectiveBytes > 60;
-    const int low_boost_end = stereo_low_boost ? 4 : effectiveBytes > 320 ? 1 : 0;
+    const int low_boost_end = stereo_low_boost ? 4 : effectiveBytes > 320 ? 1
+                                                                          : 0;
     const auto low_boost = stereo_low_boost ? std::min<celt_glog>(4.f, 2e-2f * (effectiveBytes - 60)) : std::min<celt_glog>(1.5f, 1e-3f * (effectiveBytes - 320));
     const celt_glog boost_rounding = C == 2 && start == 0 ? .5f : 0.f;
     for (i = start; i < end; i++) {
@@ -7041,7 +7042,8 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
       follower[i] = std::min(follower[i], 4.0f);
       const int width = C * (eBands[i + 1] - eBands[i]) << LM;
       const int quanta = std::min(width << 3, std::max(6 << 3, width));
-      const int boost = width < 6 ? static_cast<int>(follower[i] + boost_rounding) : width > 48 ? static_cast<int>(follower[i] * 8 + boost_rounding) : static_cast<int>(follower[i] * width / 6 + boost_rounding);
+      const int boost = width < 6 ? static_cast<int>(follower[i] + boost_rounding) : width > 48 ? static_cast<int>(follower[i] * 8 + boost_rounding)
+                                                                                                : static_cast<int>(follower[i] * width / 6 + boost_rounding);
       if ((!st->vbr || (st->constrained_vbr && !isTransient)) && (tot_boost + boost * quanta) >> 3 >> 3 > 2 * effectiveBytes / 3) {
         offsets[i] = std::max(0, ((2 * effectiveBytes / 3) << 3 << 3) - tot_boost) / quanta;
         tot_boost += offsets[i] * quanta;
