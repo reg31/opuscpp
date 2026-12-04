@@ -267,9 +267,7 @@ template <int Order>
   return silk_lpc_prediction_loop(history_end, coefficients, Order);
 }
 
-template <typename Source>
-  requires std::is_invocable_r_v<opus_int32, Source&, int>
-static inline void silk_decode_lpc_subframe_q14(opus_int32* sLPC_Q14, Source&& source, opus_int16* pxq, const int length, const opus_int16* A_Q12, const opus_int32 gain_Q10, const bool order16) noexcept {
+static inline void silk_decode_lpc_subframe_q14(opus_int32* sLPC_Q14, opus_int16* pxq, const int length, const opus_int16* A_Q12, const opus_int32 gain_Q10, const bool order16) noexcept {
   const auto synthesize = [&]<int Order>() noexcept {
 #if defined(OPUSCPP_HAS_SIMD)
     opuscpp_simd::DecoderLpcTaps taps;
@@ -284,7 +282,7 @@ static inline void silk_decode_lpc_subframe_q14(opus_int32* sLPC_Q14, Source&& s
 #endif
         return silk_lpc_prediction_q10_fixed<Order>(sLPC_Q14 + 16 + i, A_Q12);
       }();
-      sLPC_Q14[16 + i] = saturating_add_int32(source(i), saturating_left_shift<4>(pred_Q10));
+      sLPC_Q14[16 + i] = saturating_add_int32(sLPC_Q14[16 + i], saturating_left_shift<4>(pred_Q10));
       pxq[i] = scale_and_saturate_q14<8>(sLPC_Q14[16 + i], gain_Q10);
     }
   };
@@ -308,10 +306,12 @@ static inline void silk_decode_lpc_subframe_q14(opus_int32* sLPC_Q14, Source&& s
   return prediction_q10;
 }
 
-static void silk_lpc_synth_q14(opus_int32* s, const opus_int16* A_Q12, int order, int n) noexcept {
+static void silk_lpc_synth_q14(opus_int32* s, opus_int32* history, const opus_int16* A_Q12, int order, int n) noexcept {
+  std::memcpy(s - 16, history, static_cast<std::size_t>(16 * sizeof(opus_int32)));
   for (int i = 0; i < n; ++i) {
     s[i] = saturating_add_int32(s[i], saturating_left_shift<4>(silk_lpc_prediction_loop(s + i, A_Q12, order)));
   }
+  std::memcpy(history, s + n - 16, static_cast<std::size_t>(16 * sizeof(opus_int32)));
 }
 
 [[nodiscard]] static auto silk_ltp_prediction_5tap(const opus_int32* pred_lag_ptr, const opus_int16* coefficients) noexcept -> opus_int32 {
@@ -1296,11 +1296,6 @@ static void silk_CNG_Reset(silk_decoder_state* psDec) {
   }
   psCNG->CNG_smth_Gain_Q16 = 0;
   psCNG->rand_seed = 3176576;
-}
-static void silk_release_cng(silk_decoder_state* psDec) noexcept {
-  if (psDec != nullptr && psDec->sCNG != nullptr) {
-    std::free(psDec->sCNG);
-  }
 }
 
 struct silk_decoder_control {
@@ -2413,11 +2408,13 @@ static void silk_stereo_decode_pred(ec_dec* psRangeDec, opus_int32* pred_Q13) {
   }
 }
 
+static void silk_stereo_swap_history(std::array<opus_int16, 2>& history, opus_int16 x[], int frame_length) noexcept {
+  std::memcpy(x, history.data(), static_cast<std::size_t>(2 * sizeof(opus_int16)));
+  std::memcpy(history.data(), &x[frame_length], static_cast<std::size_t>(2 * sizeof(opus_int16)));
+}
+
 static void silk_stereo_MS_to_LR(stereo_dec_state* state, opus_int16 x1[], opus_int16 x2[], const opus_int32 pred_Q13[], int fs_kHz, int frame_length) {
-  std::memcpy(x1, state->sMid.data(), static_cast<std::size_t>(2 * sizeof(opus_int16)));
-  std::memcpy(x2, state->sSide.data(), static_cast<std::size_t>(2 * sizeof(opus_int16)));
-  std::memcpy(state->sMid.data(), &x1[frame_length], static_cast<std::size_t>(2 * sizeof(opus_int16)));
-  std::memcpy(state->sSide.data(), &x2[frame_length], static_cast<std::size_t>(2 * sizeof(opus_int16)));
+  silk_stereo_swap_history(state->sSide, x2, frame_length);
   opus_int32 pred0_Q13 = state->pred_prev_Q13[0];
   opus_int32 pred1_Q13 = state->pred_prev_Q13[1];
   const opus_int32 denom_Q16 = static_cast<opus_int32>((static_cast<opus_int32>(1) << 16) / (8 * fs_kHz));
@@ -5286,7 +5283,8 @@ struct band_ctx {
 };
 
 struct split_ctx {
-  int inv, imid, iside, delta, itheta, qalloc;
+  int inv, delta, itheta, qalloc;
+  opus_val32 mid, side;
 };
 
 static opus_val32 celt_gram_angle(opus_val32 left, opus_val32 right, opus_val32 cross) {
@@ -5308,9 +5306,16 @@ static opus_val32 celt_gram_angle(opus_val32 left, opus_val32 right, opus_val32 
   return (16384 + static_cast<opus_int32>(static_cast<opus_int16>((N - 1) << 7)) * static_cast<opus_int16>(bitexact_log2tan(iside, imid))) >> 15;
 }
 
-static void compute_theta(band_ctx* ctx, split_ctx* sctx, celt_norm* X, celt_norm* Y, int N, int* b, int B, int B0, int LM, int stereo, int* fill) {
+static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N, int* b, int B, int B0, int LM, int stereo, int* fill) {
   const int encode = ctx->encode, i = ctx->i;
   auto* ec = ctx->ec;
+  const auto code_range = [&](int fl, int fh, int ft) {
+    if (encode) {
+      ec_encode(ec, fl, fh, ft);
+    } else {
+      ec_dec_update(ec, fl, fh, ft);
+    }
+  };
   const int pulse_cap = celt_mode()->logN[i] + LM * (1 << 3);
   const int offset = (pulse_cap >> 1) - (stereo && N == 2 ? 16 : 4);
   int qn = compute_qn(N, *b, offset, pulse_cap, stereo);
@@ -5352,19 +5357,12 @@ static void compute_theta(band_ctx* ctx, split_ctx* sctx, celt_norm* X, celt_nor
     }
     if (stereo && N > 2) {
       const int p0 = 3, x0 = qn / 2, ft = p0 * (x0 + 1) + x0;
-      int x = itheta;
       if (!encode) {
         const int fs = ec_decode(ec, ft);
-        x = fs < (x0 + 1) * p0 ? fs / p0 : x0 + 1 + (fs - (x0 + 1) * p0);
-        itheta = x;
+        itheta = fs < (x0 + 1) * p0 ? fs / p0 : x0 + 1 + (fs - (x0 + 1) * p0);
       }
-      const int fl = x <= x0 ? p0 * x : (x - 1 - x0) + (x0 + 1) * p0;
-      const int fh = x <= x0 ? p0 * (x + 1) : (x - x0) + (x0 + 1) * p0;
-      if (encode) {
-        ec_encode(ec, fl, fh, ft);
-      } else {
-        ec_dec_update(ec, fl, fh, ft);
-      }
+      const int x = itheta;
+      code_range(x <= x0 ? p0 * x : (x - 1 - x0) + (x0 + 1) * p0, x <= x0 ? p0 * (x + 1) : (x - x0) + (x0 + 1) * p0, ft);
     } else if (B0 > 1 || stereo) {
       if (encode) {
         ec_enc_uint(ec, itheta, qn + 1);
@@ -5372,24 +5370,14 @@ static void compute_theta(band_ctx* ctx, split_ctx* sctx, celt_norm* X, celt_nor
         itheta = ec_dec_uint(ec, qn + 1);
     } else {
       const int half = qn >> 1, ft = (half + 1) * (half + 1);
-      int fs, fl;
-      if (encode) {
-        fs = itheta <= half ? itheta + 1 : qn + 1 - itheta;
-        fl = itheta <= half ? itheta * (itheta + 1) >> 1 : ft - ((qn + 1 - itheta) * (qn + 2 - itheta) >> 1);
-        ec_encode(ec, fl, fl + fs, ft);
-      } else {
+      if (!encode) {
         const int fm = ec_decode(ec, ft);
-        if (fm < (half * (half + 1) >> 1)) {
-          itheta = static_cast<int>((celt_isqrt32_runtime(8 * static_cast<opus_uint32>(fm) + 1) - 1) >> 1);
-          fs = itheta + 1;
-          fl = itheta * (itheta + 1) >> 1;
-        } else {
-          itheta = qn + 1 - static_cast<int>((celt_isqrt32_runtime(8 * static_cast<opus_uint32>(ft - fm - 1) + 1) + 1) >> 1);
-          fs = qn + 1 - itheta;
-          fl = ft - ((qn + 1 - itheta) * (qn + 2 - itheta) >> 1);
-        }
-        ec_dec_update(ec, fl, fl + fs, ft);
+        itheta = fm < (half * (half + 1) >> 1) ? static_cast<int>((celt_isqrt32_runtime(8 * static_cast<opus_uint32>(fm) + 1) - 1) >> 1)
+                                               : qn + 1 - static_cast<int>((celt_isqrt32_runtime(8 * static_cast<opus_uint32>(ft - fm - 1) + 1) + 1) >> 1);
       }
+      const int fs = itheta <= half ? itheta + 1 : qn + 1 - itheta;
+      const int fl = itheta <= half ? itheta * (itheta + 1) >> 1 : ft - ((qn + 1 - itheta) * (qn + 2 - itheta) >> 1);
+      code_range(fl, fl + fs, ft);
     }
     itheta = celt_quantized_theta_runtime(itheta, qn);
     if (encode && stereo) {
@@ -5429,7 +5417,7 @@ static void compute_theta(band_ctx* ctx, split_ctx* sctx, celt_norm* X, celt_nor
   } else {
     delta = celt_theta_delta(N, gains[0], gains[1]);
   }
-  *sctx = {inv, gains[0], gains[1], delta, itheta, qalloc};
+  return {inv, delta, itheta, qalloc, (1.f / 32768) * gains[0], (1.f / 32768) * gains[1]};
 }
 
 static constexpr auto celt_pvq_table_row_count = 15U;
@@ -5917,10 +5905,8 @@ static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B
       fill = (fill & 1) | (fill << 1);
     }
     B = (B + 1) >> 1;
-    split_ctx split;
-    compute_theta(ctx, &split, X, Y, N, &b, B, B0, LM, 0, &fill);
-    const auto mid = (1.f / 32768) * split.imid;
-    const auto side = (1.f / 32768) * split.iside;
+    auto split = compute_theta(ctx, X, Y, N, &b, B, B0, LM, 0, &fill);
+    const auto mid = split.mid, side = split.side;
     if (B0 > 1 && (split.itheta & 0x3fff)) {
       if (split.itheta > 8192) {
         split.delta -= split.delta >> (4 - LM);
@@ -6081,10 +6067,8 @@ static unsigned quant_band_stereo(band_ctx* ctx, celt_norm* X, celt_norm* Y, int
     } else
       copy_n_items(Y, static_cast<std::size_t>(N), X);
   }
-  split_ctx split;
-  compute_theta(ctx, &split, X, Y, N, &b, B, B, LM, 1, &fill);
-  const auto mid = (1.f / 32768) * split.imid;
-  const auto side = (1.f / 32768) * split.iside;
+  const auto split = compute_theta(ctx, X, Y, N, &b, B, B, LM, 1, &fill);
+  const auto mid = split.mid, side = split.side;
   int mbits, sbits;
   if (N == 2) {
     int sign = 0;
@@ -6229,7 +6213,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
   ctx.decode_pulse_scratch = decode_pulse_scratch.data();
   ctx.avoid_split_noise = B > 1;
   ctx.rotation_cache = encode ? &rotation_cache : nullptr;
-  int lowband_offset = 0, fold_offset = 0, update_lowband = 1;
+  int fold_offset = 0, update_lowband = 1;
   bool deep_fold = false;
   const int process_end = encode ? std::min(end, codedBands) : end;
   const auto mark_fold_sources = [&](int band, unsigned& mask) {
@@ -6261,28 +6245,23 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
     }
     const bool foldable = M * eBands[i] - N >= M * eBands[start] || i == start + 1;
     deep_fold = deep_fold || (encode && foldable && update_lowband);
+    if ((resynth || mono_plan != nullptr) && foldable && (update_lowband || fold_offset == 0))
+      fold_offset = i;
     if (mono_plan != nullptr) {
       ctx.changed_blocks = false;
-      if (foldable && (update_lowband || fold_offset == 0))
-        fold_offset = i;
       mono_plan->fold_mask = 0;
       mark_fold_sources(i, mono_plan->fold_mask);
     }
-    if (resynth) {
-      if (foldable && (update_lowband || lowband_offset == 0)) {
-        lowband_offset = i;
-      }
-      if (i == start + 1) {
-        special_hybrid_folding(norm, norm2, start, M, dual_stereo);
-      }
+    if (resynth && i == start + 1) {
+      special_hybrid_folding(norm, norm2, start, M, dual_stereo);
     }
     const int tf_change = tf_res[i];
     ctx.tf_change = tf_change;
     if (last) {
       lowband_scratch = nullptr;
     }
-    if (lowband_offset != 0 && (spread != 3 || B > 1 || tf_change < 0)) {
-      const auto [begin, fold_start, fold_end] = celt_lookup_fold_range(start, i, lowband_offset);
+    if (resynth && fold_offset != 0 && (spread != 3 || B > 1 || tf_change < 0)) {
+      const auto [begin, fold_start, fold_end] = celt_lookup_fold_range(start, i, fold_offset);
       effective_lowband = M * begin - norm_offset;
       x_cm = y_cm = 0;
       for (int fold_i = fold_start; fold_i < fold_end; ++fold_i) {
@@ -13243,11 +13222,7 @@ static void silk_CNG(silk_decoder_state* psDec, silk_decoder_control* psDecCtrl,
   const bool updates_cng_history = psDec->lossCnt == 0 && psDec->prevSignalType == 0;
   const bool generates_cng = psDec->lossCnt != 0;
   if ((updates_cng_history || generates_cng) && psDec->sCNG == nullptr) {
-    auto* cng = static_cast<silk_CNG_struct*>(std::calloc(1, sizeof(silk_CNG_struct)));
-    if (cng == nullptr) {
-      return;
-    }
-    psDec->sCNG = cng;
+    psDec->sCNG = static_cast<silk_CNG_struct*>(std::calloc(1, sizeof(silk_CNG_struct)));
     silk_CNG_Reset(psDec);
   }
   silk_CNG_struct* psCNG = psDec->sCNG;
@@ -13287,17 +13262,15 @@ static void silk_CNG(silk_decoder_state* psDec, silk_decoder_control* psDecCtrl,
     const opus_int32 gain_Q10 = ((gain_Q16) >> (6));
     const int exc_mask = static_cast<int>(std::bit_floor(static_cast<unsigned>(length) + 1U) - 1U);
     silk_NLSF2A(A_Q12, psCNG->CNG_smth_NLSF_Q15, psDec->LPC_order);
-    std::memcpy(CNG_sig_Q14, psCNG->CNG_synth_state, static_cast<std::size_t>(16 * sizeof(opus_int32)));
     for (int i = 0; i < length; ++i) {
       psCNG->rand_seed = silk_next_rand_seed(psCNG->rand_seed);
       const int index = (psCNG->rand_seed >> 24) & exc_mask;
       CNG_sig_Q14[16 + i] = silk_read_excitation(psCNG->CNG_exc_low[index], psCNG->CNG_exc_high[index]);
     }
-    silk_lpc_synth_q14(CNG_sig_Q14 + 16, A_Q12, psDec->LPC_order, length);
+    silk_lpc_synth_q14(CNG_sig_Q14 + 16, psCNG->CNG_synth_state, A_Q12, psDec->LPC_order, length);
     for (int i = 0; i < length; ++i) {
       frame[i] = saturate_int16_from_int32(static_cast<opus_int32>(frame[i]) + scale_and_saturate_q14<8>(CNG_sig_Q14[16 + i], gain_Q10));
     }
-    std::memcpy(psCNG->CNG_synth_state, &CNG_sig_Q14[length], static_cast<std::size_t>(16 * sizeof(opus_int32)));
   } else {
     std::memset(psCNG->CNG_synth_state, 0, static_cast<std::size_t>(psDec->LPC_order * sizeof(opus_int32)));
   }
@@ -13342,15 +13315,13 @@ void silk_process_signs(Coder* coder, PulseSpan pulses, const int signalType, co
 }
 
 static void silk_PLC_update(silk_decoder_state* psDec, silk_decoder_control* psDecCtrl) {
-  opus_int32 LTP_Gain_Q14 = 0, temp_LTP_Gain_Q14;
+  opus_int32 LTP_Gain_Q14 = 0;
   auto* psPLC = &psDec->sPLC;
   psDec->prevSignalType = psDec->indices.signalType;
   if (psDec->indices.signalType == 2) {
     for (int j = 0; j < psDec->nb_subfr && j * psDec->subfr_length < psDecCtrl->pitchL[psDec->nb_subfr - 1]; j++) {
-      temp_LTP_Gain_Q14 = 0;
-      for (int i = 0; i < 5; i++) {
-        temp_LTP_Gain_Q14 += psDecCtrl->LTPCoef_Q14[static_cast<std::size_t>((psDec->nb_subfr - 1 - j) * 5 + i)];
-      }
+      const auto* coefficients = psDecCtrl->LTPCoef_Q14 + (psDec->nb_subfr - 1 - j) * 5;
+      const opus_int32 temp_LTP_Gain_Q14 = std::accumulate(coefficients, coefficients + 5, opus_int32{0});
       if (temp_LTP_Gain_Q14 > LTP_Gain_Q14) {
         LTP_Gain_Q14 = temp_LTP_Gain_Q14;
         psPLC->pitchL_Q8 = wrap_shift_left(psDecCtrl->pitchL[psDec->nb_subfr - 1 - j], 8);
@@ -13391,8 +13362,8 @@ static void silk_PLC_energy(opus_int32* energy1, int* shift1, opus_int32* energy
 }
 
 static void silk_PLC_conceal(silk_decoder_state* psDec, silk_decoder_control* psDecCtrl, std::span<opus_int16> frame) {
-  opus_int16 A_Q12[16];
   silk_PLC_struct* psPLC = &psDec->sPLC;
+  const auto* A_Q12 = psPLC->prevLPC_Q12;
   const opus_int32 prevGain_Q10[2]{((psPLC->prevGain_Q16[0]) >> (6)), ((psPLC->prevGain_Q16[1]) >> (6))};
   std::array<opus_int32, silk_max_ltp_buffer_length> sLTP_Q14;
   if (psDec->first_frame_after_reset) {
@@ -13419,15 +13390,13 @@ static void silk_PLC_conceal(silk_decoder_state* psDec, silk_decoder_control* ps
       psDec->lossCnt == 0 && psDec->prevSignalType != 2 && (energy2 >> shift1) <= ((energy1 >> shift2) >> 4);
   opus_int32 conceal_gain_Q16 = 1 << 16;
   const opus_int32 conceal_gain_step_Q16 = fade_collapsed_unvoiced ? (1 << 11) / static_cast<int>(psDec->frame_length) : 0;
-  const int rand_offset = ((energy1) >> (shift2)) < ((energy2) >> (shift1))
-                              ? std::max(0, (psPLC->nb_subfr - 1) * psPLC->subfr_length - 128)
-                              : std::max(0, psPLC->nb_subfr * psPLC->subfr_length - 128);
+  const int rand_subframes = ((energy1) >> (shift2)) < ((energy2) >> (shift1)) ? psPLC->nb_subfr - 1 : psPLC->nb_subfr;
+  const int rand_offset = std::max(0, rand_subframes * psPLC->subfr_length - 128);
   opus_int16 rand_scale_Q14 = psPLC->randScale_Q14;
   const opus_int32 harm_Gain_Q15 = psDec->lossCnt == 0 ? 31948 : 28672;
   opus_int32 rand_Gain_Q15 = psDec->prevSignalType == 2 ? psDec->lossCnt == 0 ? 31130 : 26214 : psDec->lossCnt == 0 ? 32440
                                                                                                                     : 29491;
   silk_bwexpander(psPLC->prevLPC_Q12, static_cast<std::size_t>(psDec->LPC_order), fixed_q<16>(0.99));
-  copy_n_items(psPLC->prevLPC_Q12, static_cast<std::size_t>(psDec->LPC_order), A_Q12);
   if (psDec->lossCnt == 0) {
     rand_scale_Q14 = 1 << 14;
     if (psDec->prevSignalType == 2) {
@@ -13469,14 +13438,12 @@ static void silk_PLC_conceal(silk_decoder_state* psDec, silk_decoder_control* ps
     psPLC->pitchL_Q8 = std::min(psPLC->pitchL_Q8, wrap_shift_left(18 * psDec->fs_kHz, 8));
     lag = rounded_rshift(psPLC->pitchL_Q8, 8);
   }
-  auto* sLPC_Q14_ptr = &sLTP_Q14[psDec->ltp_mem_length - 16];
-  std::memcpy(sLPC_Q14_ptr, psDec->sLPC_Q14_buf, static_cast<std::size_t>(16 * sizeof(opus_int32)));
-  silk_lpc_synth_q14(sLPC_Q14_ptr + 16, A_Q12, psDec->LPC_order, psDec->frame_length);
+  auto* sLPC_Q14_ptr = &sLTP_Q14[psDec->ltp_mem_length];
+  silk_lpc_synth_q14(sLPC_Q14_ptr, psDec->sLPC_Q14_buf, A_Q12, psDec->LPC_order, psDec->frame_length);
   for (int i = 0; i < psDec->frame_length; i++) {
     conceal_gain_Q16 -= conceal_gain_step_Q16;
-    frame[i] = scale_and_saturate_q14<8>(sLPC_Q14_ptr[16 + i], multiply_q16(prevGain_Q10[1], conceal_gain_Q16));
+    frame[i] = scale_and_saturate_q14<8>(sLPC_Q14_ptr[i], multiply_q16(prevGain_Q10[1], conceal_gain_Q16));
   }
-  std::memcpy(psDec->sLPC_Q14_buf, &sLPC_Q14_ptr[psDec->frame_length], static_cast<std::size_t>(16 * sizeof(opus_int32)));
   psPLC->rand_seed = rand_seed;
   psPLC->randScale_Q14 = rand_scale_Q14;
   std::fill_n(psDecCtrl->pitchL, static_cast<std::size_t>(4), lag);
@@ -13526,7 +13493,7 @@ static void silk_reset_prediction_history(silk_decoder_state* psDec) noexcept {
 }
 
 static void silk_reset_decoder(silk_decoder_state* psDec) {
-  silk_release_cng(psDec);
+  std::free(psDec->sCNG);
   *psDec = {};
   psDec->first_frame_after_reset = 1;
   psDec->prev_gain_Q16 = 65536;
@@ -13597,22 +13564,20 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
         const int start_idx = state.ltp_mem_length - lag - state.LPC_order - 5 / 2;
         const int length = state.ltp_mem_length - start_idx;
         auto* filtered = sLTP + start_idx;
+        const auto* input = state.outBuf + start_idx;
         if (k == 2) {
           const int current_length = 2 * state.subfr_length;
           const int history_length = std::max(0, length - current_length);
-          const auto* input = xq + std::max(0, current_length - length);
+          input = xq + std::max(0, current_length - length);
           if (history_length != 0) {
             copy_n_items(state.outBuf + state.ltp_mem_length - history_length, static_cast<std::size_t>(history_length), filtered);
-            copy_n_items(xq + std::max(0, current_length - length), static_cast<std::size_t>(length - history_length), filtered + history_length);
+            copy_n_items(input, static_cast<std::size_t>(length - history_length), filtered + history_length);
             input = filtered;
           }
-          silk_LPC_analysis_filter(filtered, input, A_Q12, length, state.LPC_order);
         } else {
-          silk_LPC_analysis_filter(filtered, state.outBuf + start_idx, A_Q12, length, state.LPC_order);
-        }
-        if (k == 0) {
           inv_gain_Q31 = wrap_shift_left(silk_mul_wb(inv_gain_Q31, control.LTP_scale_Q14), 2);
         }
+        silk_LPC_analysis_filter(filtered, input, A_Q12, length, state.LPC_order);
         for (int i = 0; i < lag + 5 / 2; ++i) {
           sLTP_Q15[sLTP_buf_idx - i - 1] = silk_mul_wb(inv_gain_Q31, sLTP[state.ltp_mem_length - i - 1]);
         }
@@ -13624,40 +13589,31 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
         }
       }
       auto* pred_lag_ptr = &sLTP_Q15[sLTP_buf_idx - lag + 5 / 2];
+      const auto store_ltp_residual = [&](int i, opus_int32 LTP_pred_Q13) noexcept {
+        const auto residual = wrap_add(decode_excitation(subframe_offset + i), wrap_shift_left(LTP_pred_Q13, 1));
+        sLTP_Q15[sLTP_buf_idx++] = wrap_shift_left(residual, 1);
+        sLPC_Q14[16 + i] = residual;
+      };
       int i = 0;
 #if defined(OPUSCPP_HAS_SIMD)
       if (lag >= 10) {
         for (; i + 8 <= state.subfr_length; i += 8) {
           std::array<opus_int32, 8> predictions;
           opuscpp_simd::ltp_prediction_5tap8(pred_lag_ptr, B_Q14, predictions.data());
-          for (int lane = 0; lane < 8; ++lane) {
-            const auto residual = wrap_add(decode_excitation(subframe_offset + i + lane),
-                                           wrap_shift_left(predictions[lane], 1));
-            sLTP_Q15[sLTP_buf_idx + lane] = wrap_shift_left(residual, 1);
-            sLPC_Q14[16 + i + lane] = residual;
-          }
-          sLTP_buf_idx += 8;
+          for (int lane = 0; lane < 8; ++lane)
+            store_ltp_residual(i + lane, predictions[lane]);
           pred_lag_ptr += 8;
         }
       }
 #endif
-      for (; i < state.subfr_length; ++i) {
-        const opus_int32 LTP_pred_Q13 = silk_ltp_prediction_5tap(pred_lag_ptr, B_Q14);
-        ++pred_lag_ptr;
-        const auto residual = wrap_add(decode_excitation(subframe_offset + i), wrap_shift_left(LTP_pred_Q13, 1));
-        sLTP_Q15[sLTP_buf_idx] = wrap_shift_left(residual, 1);
-        ++sLTP_buf_idx;
-        sLPC_Q14[16 + i] = residual;
-      }
+      for (; i < state.subfr_length; ++i)
+        store_ltp_residual(i, silk_ltp_prediction_5tap(pred_lag_ptr++, B_Q14));
     } else {
       for (int i = 0; i < state.subfr_length; ++i) {
         sLPC_Q14[16 + i] = decode_excitation(subframe_offset + i);
       }
     }
-    silk_decode_lpc_subframe_q14(sLPC_Q14, [&](int i) noexcept {
-      return sLPC_Q14[16 + i];
-    },
-                                 pxq, state.subfr_length, A_Q12, Gain_Q10, state.LPC_order == 16);
+    silk_decode_lpc_subframe_q14(sLPC_Q14, pxq, state.subfr_length, A_Q12, Gain_Q10, state.LPC_order == 16);
     if (k + 1 < state.nb_subfr) {
       std::memcpy(sLPC_Q14, &sLPC_Q14[state.subfr_length], static_cast<std::size_t>(16 * sizeof(opus_int32)));
     } else if (store_state) {
@@ -14034,7 +13990,7 @@ static void silk_decoder_set_fs(silk_decoder_state* psDec, int fs_kHz, opus_int3
 
 static void silk_release_decoder_channel(silk_decoder_state*& channel) noexcept {
   if (channel != nullptr) {
-    silk_release_cng(channel);
+    std::free(channel->sCNG);
     std::free(channel);
     channel = nullptr;
   }
@@ -14126,6 +14082,7 @@ int silk_Decode(void* decState, silk_DecControlStruct* decControl, int lostFlag,
   }
   const int stereo_to_mono =
       decControl->nChannelsInternal == 1 && psDec->nChannelsInternal == 2 && (decControl->internalSampleRate == 1000 * mid.fs_kHz);
+  const bool mono_to_stereo = decControl->nChannelsAPI == 2 && decControl->nChannelsInternal == 2 && psDec->nChannelsInternal == 1;
   if (mid.nFramesDecoded == 0 && decControl->nChannelsInternal > 0) {
     const int payload_ms = decControl->payloadSize_ms;
     const bool short_packet = payload_ms == 0 || payload_ms == 10;
@@ -14141,11 +14098,10 @@ int silk_Decode(void* decState, silk_DecControlStruct* decControl, int lostFlag,
       if (fs_kHz_dec != 8 && fs_kHz_dec != 12 && fs_kHz_dec != 16) {
         return -200;
       }
-      silk_decoder_set_fs(channel_state[n], fs_kHz_dec, decControl->API_sampleRate,
-                          !(n == 1 && decControl->nChannelsAPI == 2 && decControl->nChannelsInternal == 2 && psDec->nChannelsInternal == 1));
+      silk_decoder_set_fs(channel_state[n], fs_kHz_dec, decControl->API_sampleRate, !(n == 1 && mono_to_stereo));
     }
   }
-  if (decControl->nChannelsAPI == 2 && decControl->nChannelsInternal == 2 && psDec->nChannelsInternal == 1) {
+  if (mono_to_stereo) {
     zero_object(psDec->sStereo.pred_prev_Q13);
     zero_object(psDec->sStereo.sSide);
     std::memcpy(&channel_state[1]->resampler_state, &mid.resampler_state, static_cast<std::size_t>(sizeof(silk_resampler_state_struct)));
@@ -14165,14 +14121,10 @@ int silk_Decode(void* decState, silk_DecControlStruct* decControl, int lostFlag,
     for (int n = 0; n < decControl->nChannelsInternal; ++n) {
       zero_object(channel_state[n]->LBRR_flags);
       if (packet_has_lbrr[n]) {
-        if (channel_state[n]->nFramesPerPacket == 1) {
-          channel_state[n]->LBRR_flags[0] = 1;
-        } else {
-          const auto* icdf = channel_state[n]->nFramesPerPacket == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data();
-          const auto LBRR_symbol = ec_dec_icdf8(psRangeDec, icdf) + 1;
-          for (int i = 0; i < channel_state[n]->nFramesPerPacket; ++i) {
-            channel_state[n]->LBRR_flags[i] = ((LBRR_symbol) >> (i)) & 1;
-          }
+        const auto* icdf = channel_state[n]->nFramesPerPacket == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data();
+        const auto LBRR_symbol = channel_state[n]->nFramesPerPacket == 1 ? 1 : ec_dec_icdf8(psRangeDec, icdf) + 1;
+        for (int i = 0; i < channel_state[n]->nFramesPerPacket; ++i) {
+          channel_state[n]->LBRR_flags[i] = ((LBRR_symbol) >> (i)) & 1;
         }
       }
     }
@@ -14198,11 +14150,9 @@ int silk_Decode(void* decState, silk_DecControlStruct* decControl, int lostFlag,
   if (decControl->nChannelsInternal == 2) {
     if (lostFlag == 0 || (lostFlag == 2 && mid.LBRR_flags[mid.nFramesDecoded] == 1)) {
       silk_stereo_decode_pred(psRangeDec, MS_pred_Q13.data());
-      if ((lostFlag == 0 && channel_state[1]->VAD_flags[mid.nFramesDecoded] == 0) ||
-          (lostFlag == 2 && channel_state[1]->LBRR_flags[mid.nFramesDecoded] == 0)) {
+      const auto* side_flags = lostFlag == 0 ? channel_state[1]->VAD_flags : channel_state[1]->LBRR_flags;
+      if (side_flags[mid.nFramesDecoded] == 0) {
         decode_only_middle = silk_stereo_decode_mid_only(psRangeDec);
-      } else {
-        decode_only_middle = 0;
       }
     } else {
       std::ranges::copy(psDec->sStereo.pred_prev_Q13, MS_pred_Q13.begin());
@@ -14212,8 +14162,7 @@ int silk_Decode(void* decState, silk_DecControlStruct* decControl, int lostFlag,
     silk_reset_prediction_history(channel_state[1]);
   }
   std::array<opus_int16, celt_max_channels*(silk_max_frame_length + 2)> decoded_channel_storage;
-  auto* samplesOut1_tmp_storage1 = decoded_channel_storage.data();
-  std::array<opus_int16*, 2> samplesOut1_tmp{samplesOut1_tmp_storage1, samplesOut1_tmp_storage1 + mid.frame_length + 2};
+  std::array<opus_int16*, 2> samplesOut1_tmp{decoded_channel_storage.data(), decoded_channel_storage.data() + mid.frame_length + 2};
   const int has_side = lostFlag == 0 ? !decode_only_middle
                                      : !psDec->prev_decode_only_middle || (decControl->nChannelsInternal == 2 && lostFlag == 2 &&
                                                                            channel_state[1]->LBRR_flags[channel_state[1]->nFramesDecoded] == 1);
@@ -14230,11 +14179,9 @@ int silk_Decode(void* decState, silk_DecControlStruct* decControl, int lostFlag,
     }
     channel_state[n]->nFramesDecoded++;
   }
+  silk_stereo_swap_history(psDec->sStereo.sMid, samplesOut1_tmp[0], nSamplesOutDec);
   if (decControl->nChannelsAPI == 2 && decControl->nChannelsInternal == 2) {
     silk_stereo_MS_to_LR(&psDec->sStereo, samplesOut1_tmp[0], samplesOut1_tmp[1], MS_pred_Q13.data(), mid.fs_kHz, nSamplesOutDec);
-  } else {
-    std::memcpy(samplesOut1_tmp[0], psDec->sStereo.sMid.data(), static_cast<std::size_t>(2 * sizeof(opus_int16)));
-    std::memcpy(psDec->sStereo.sMid.data(), &samplesOut1_tmp[0][nSamplesOutDec], static_cast<std::size_t>(2 * sizeof(opus_int16)));
   }
   *nSamplesOut = static_cast<opus_int32>((nSamplesOutDec * decControl->API_sampleRate) / (mid.fs_kHz * 1000));
   std::array<opus_int16, OPUS_FRAME_SIZE_20MS> samplesOut2_tmp;
@@ -16565,10 +16512,8 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
       side[n] = rounded_rshift_to_int16<1>(diff);
     }
   }
-  std::memcpy(mid, state->sMid.data(), static_cast<std::size_t>(2 * sizeof(opus_int16)));
-  std::memcpy(side, state->sSide.data(), static_cast<std::size_t>(2 * sizeof(opus_int16)));
-  std::memcpy(state->sMid.data(), &mid[frame_length], static_cast<std::size_t>(2 * sizeof(opus_int16)));
-  std::memcpy(state->sSide.data(), &side[frame_length], static_cast<std::size_t>(2 * sizeof(opus_int16)));
+  silk_stereo_swap_history(state->sMid, mid, frame_length);
+  silk_stereo_swap_history(state->sSide, side, frame_length);
   std::array<opus_int16, silk_max_frame_length> LP_mid;
   std::array<opus_int16, silk_max_frame_length> HP_mid;
   std::array<opus_int16, silk_max_frame_length> LP_side;
@@ -19340,8 +19285,7 @@ static void silk_Encode(void* encState, silk_EncControlStruct* encControl, const
           }
         }
       } else {
-        std::memcpy(input_buffers[0].data(), psEnc->sStereo.sMid.data(), static_cast<std::size_t>(2 * sizeof(opus_int16)));
-        std::memcpy(psEnc->sStereo.sMid.data(), &input_buffers[0].data()[state_Fxx[0].sCmn.frame_length], static_cast<std::size_t>(2 * sizeof(opus_int16)));
+        silk_stereo_swap_history(psEnc->sStereo.sMid, input_buffers[0].data(), state_Fxx[0].sCmn.frame_length);
       }
       silk_encode_do_VAD(&state_Fxx[0].sCmn, input_buffers[0].data());
       bool side_worth_protecting = false;
