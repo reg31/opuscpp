@@ -13010,8 +13010,6 @@ static void silk_decode_parameters(silk_decoder_state& state, silk_decoder_contr
     control.LTP_scale_Q14 = silk_LTPScales_table_Q14[state.indices.LTP_scaleIndex];
   } else {
     zero_n_items(control.pitchL, static_cast<std::size_t>(state.nb_subfr));
-    zero_n_items(control.LTPCoef_Q14, static_cast<std::size_t>(5 * state.nb_subfr));
-    state.indices.PERIndex = 0;
     control.LTP_scale_Q14 = 0;
   }
 }
@@ -13298,7 +13296,6 @@ silk_decode_symbols(silk_symbol_state* psDec, ec_dec* psRangeDec, int FrameIndex
 static void silk_decode_frame(silk_decoder_state* psDec, ec_dec* psRangeDec, opus_int16 pOut[], int lostFlag, int condCoding) {
   const int L = psDec->frame_length;
   silk_decoder_control psDecCtrl;
-  psDecCtrl.LTP_scale_Q14 = 0;
   if (lostFlag == 0 || (lostFlag == 2 && psDec->LBRR_flags[psDec->nFramesDecoded] == 1)) {
     std::array<opus_int16, silk_max_frame_length> pulse_storage;
     silk_decode_symbols(psDec, psRangeDec, psDec->nFramesDecoded, lostFlag, condCoding, pulse_storage, true);
