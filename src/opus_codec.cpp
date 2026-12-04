@@ -651,7 +651,6 @@ struct CeltEncoderInternal {
 
 struct alignas(8) CeltDecoderInternal {
   opus_int8 channels, stream_channels, downsample, start, end;
-  opus_uint8 prefix_head;
   opus_int16 last_pitch_index;
   int loss_duration;
   opus_int16 postfilter_period, postfilter_period_old;
@@ -728,9 +727,7 @@ static void celt_encoder_init(CeltEncoderInternal* st, opus_int32 sampling_rate,
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0);
 static void celt_encoder_reset_state(CeltEncoderInternal* st);
 static inline int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec,
-                                      opus_int16* pcm16 = nullptr, bool update_pitch_cache = true);
-static bool celt_can_use_retained_plc_history(const CeltDecoderInternal* st, int N) noexcept;
-static int celt_decode_pitch_480(CeltDecoderInternal* st, opus_res* pcm, int frame_size);
+                                      opus_int16* pcm16 = nullptr);
 static void celt_decoder_reset_state(CeltDecoderInternal* st);
 template <typename T>
 using numeric_blob_storage_t =
@@ -1353,9 +1350,9 @@ static void smooth_fade(const opus_res* in1, const opus_res* in2, opus_res* out,
 }
 
 template <int Channels>
-static int celt_decode_then_add_workspace(CeltDecoderInternal* celt_dec, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, bool update_pitch_cache) {
+static int celt_decode_then_add_workspace(CeltDecoderInternal* celt_dec, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec) {
   std::array<opus_res, celt_max_frame_samples * Channels> mix;
-  const int ret = celt_decode_with_ec(celt_dec, data, len, mix.data(), frame_size, dec, nullptr, update_pitch_cache);
+  const int ret = celt_decode_with_ec(celt_dec, data, len, mix.data(), frame_size, dec);
   if (ret >= 0) {
     const auto mix_samples = static_cast<std::size_t>(ret) * Channels;
     for (std::size_t i = 0; i < mix_samples; ++i) {
@@ -1365,10 +1362,10 @@ static int celt_decode_then_add_workspace(CeltDecoderInternal* celt_dec, const u
   return ret;
 }
 
-static inline int celt_decode_then_add(CeltDecoderInternal* celt_dec, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, int channels, bool update_pitch_cache = true) {
+static inline int celt_decode_then_add(CeltDecoderInternal* celt_dec, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, int channels) {
   if (channels == 1)
-    return celt_decode_then_add_workspace<1>(celt_dec, data, len, pcm, frame_size, dec, update_pitch_cache);
-  return celt_decode_then_add_workspace<celt_max_channels>(celt_dec, data, len, pcm, frame_size, dec, update_pitch_cache);
+    return celt_decode_then_add_workspace<1>(celt_dec, data, len, pcm, frame_size, dec);
+  return celt_decode_then_add_workspace<celt_max_channels>(celt_dec, data, len, pcm, frame_size, dec);
 }
 
 static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_res* pcm, int frame_size, int decode_fec) {
@@ -1496,16 +1493,12 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
   }
   celt_dec->start = start_band;
   if (mode != opus_mode_silk_only) {
-    const bool update_pitch_cache = !(mode == opus_mode_hybrid && start_band == 17 && !st->prev_redundancy && !redundancy && !decode_fec && data != nullptr && len > 1);
     int celt_frame_size = std::min(F20, frame_size);
     if (mode != st->prev_mode && st->prev_mode > 0 && !st->prev_redundancy) {
       celt_decoder_reset_state(celt_dec);
     }
     if (mode != opus_mode_celt_only) {
-      celt_ret = celt_decode_then_add(celt_dec, decode_fec ? nullptr : data, len, pcm, celt_frame_size, &dec, st->channels, update_pitch_cache);
-    } else if (data == nullptr && len == 0 && pcm != nullptr && celt_frame_size * celt_dec->downsample == OPUS_FRAME_SIZE_10MS &&
-               celt_dec->loss_duration < 40 && !celt_dec->skip_plc && celt_can_use_retained_plc_history(celt_dec, OPUS_FRAME_SIZE_10MS)) {
-      celt_ret = celt_decode_pitch_480(celt_dec, pcm, celt_frame_size);
+      celt_ret = celt_decode_then_add(celt_dec, decode_fec ? nullptr : data, len, pcm, celt_frame_size, &dec, st->channels);
     } else {
       celt_ret = celt_decode_with_ec(celt_dec, decode_fec ? nullptr : data, len, pcm, celt_frame_size, &dec);
     }
@@ -6710,12 +6703,7 @@ static auto process_celt_dynalloc(ec_ctx* coder, std::span<const opus_int16> eBa
 
 static constexpr int celt_encoder_history_size = 1024;
 static constexpr int celt_decoder_history_size = 2048;
-static constexpr int celt_decoder_compact_prefix = 600;
-static constexpr int celt_decoder_retained_overlap = celt_default_overlap / 2;
-static constexpr int celt_decoder_raw_start = celt_decoder_compact_prefix - 2;
-static constexpr int celt_decoder_prefix_pairs = celt_decoder_compact_prefix / celt_short_mdct_size;
-static constexpr int celt_decoder_channel_storage = celt_decoder_compact_prefix / 2 + 2 * celt_decoder_prefix_pairs +
-                                                    celt_decoder_history_size - celt_decoder_raw_start + celt_decoder_retained_overlap;
+static constexpr int celt_decoder_channel_storage = celt_decoder_history_size + celt_default_overlap;
 
 template <class State>
   requires(std::same_as<State, CeltEncoderInternal> || std::same_as<State, CeltDecoderInternal>)
@@ -8801,7 +8789,6 @@ static void celt_decoder_reset_state(CeltDecoderInternal* st) {
       static_cast<std::size_t>(celt_decoder_energy_channel_count * celt_default_nb_ebands);
   static_assert(std::is_standard_layout_v<CeltDecoderInternal>);
   zero_object_tail(*st, offsetof(CeltDecoderInternal, last_pitch_index));
-  st->prefix_head = 0;
   zero_n_items(celt_storage(st), celt_decoder_storage_count(st->channels));
   auto* old_log_energy =
       reinterpret_cast<celt_glog*>(celt_storage(st) + celt_decoder_channel_storage * st->channels) + band_count;
@@ -8952,8 +8939,6 @@ constexpr int celt_plc_scratch_samples = celt_plc_max_period + celt_lpc_order;
 static_assert(celt_plc_scratch_samples >= celt_decode_buffer_size / 2 &&
               celt_plc_scratch_samples <= celt_max_channels * celt_max_frame_samples);
 constexpr int celt_plc_max_pitch_period = 720;
-constexpr int celt_decoder_prefix_storage = celt_decoder_compact_prefix / 2 + 2 * celt_decoder_prefix_pairs;
-constexpr int celt_decoder_inplace_history_size = celt_decoder_channel_storage - celt_decoder_retained_overlap;
 static void _celt_lpc(opus_val16* _lpc, const opus_val32* ac, int p) {
   opus_val32 error = ac[0];
   float* lpc = _lpc;
@@ -9140,131 +9125,30 @@ static void pitch_whiten(opus_val16* x_lp, int len) {
 }
 
 struct celt_decoder_views {
-  int history_size, raw_offset;
-  int cache_backup_start = 0, cache_backup_count = 0;
-  std::array<celt_sig*, 2> cache_backup{};
   std::array<celt_sig*, 2> decode_mem{}, out_syn{};
   celt_glog *oldBandE, *oldLogE, *oldLogE2, *backgroundLogE;
   opus_val16* lpc;
 };
 
-static void celt_bind_decoder_energy_views(celt_decoder_views& views, celt_sig* storage, int channels) noexcept {
+[[nodiscard]] static auto make_celt_decoder_views(CeltDecoderInternal* st, int N) noexcept -> celt_decoder_views {
   constexpr int band_count = celt_decoder_energy_channel_count * celt_default_nb_ebands;
-  views.oldBandE = reinterpret_cast<celt_glog*>(storage + celt_decoder_channel_storage * channels);
+  auto* const decode_storage = celt_storage(st);
+  celt_decoder_views views;
+  for (int channel = 0; channel < st->channels; ++channel) {
+    views.decode_mem[channel] = decode_storage + channel * celt_decoder_channel_storage;
+    views.out_syn[channel] = views.decode_mem[channel] + celt_decode_buffer_size - N;
+  }
+  views.oldBandE = reinterpret_cast<celt_glog*>(decode_storage + celt_decoder_channel_storage * st->channels);
   views.oldLogE = views.oldBandE + band_count;
   views.oldLogE2 = views.oldLogE + band_count;
   views.backgroundLogE = views.oldLogE2 + band_count;
-  views.lpc = reinterpret_cast<opus_val16*>(views.backgroundLogE + channels * celt_default_nb_ebands);
-}
-
-[[nodiscard]] static auto make_celt_decoder_views(CeltDecoderInternal* st, int N, celt_sig* workspace, bool inplace, bool update_pitch_cache) noexcept -> celt_decoder_views {
-  auto* const decode_storage = celt_storage(st);
-  celt_decoder_views views;
-  views.history_size = inplace ? celt_decoder_inplace_history_size : celt_decode_buffer_size;
-  views.raw_offset = celt_decode_buffer_size - views.history_size;
-  views.cache_backup_count = inplace ? std::min(N, celt_decoder_prefix_storage) : 0;
-  views.cache_backup_start = inplace ? celt_decoder_prefix_storage - views.cache_backup_count : 0;
-  for (int channel = 0; channel < st->channels; ++channel) {
-    views.decode_mem[channel] = inplace ? decode_storage + channel * celt_decoder_channel_storage : workspace + channel * (celt_decode_buffer_size + celt_default_overlap);
-    views.out_syn[channel] = views.decode_mem[channel] + views.history_size - N;
-    if (inplace && update_pitch_cache)
-      views.cache_backup[channel] = workspace + channel * N;
-  }
-  celt_bind_decoder_energy_views(views, decode_storage, st->channels);
+  views.lpc = reinterpret_cast<opus_val16*>(views.backgroundLogE + st->channels * celt_default_nb_ebands);
   return views;
 }
 
-static void celt_load_decode_history(CeltDecoderInternal* st, celt_sig* history, bool need_old_overlap = true) {
-  for (int channel = 0; channel < st->channels; ++channel) {
-    const auto* stored = celt_storage(st) + channel * celt_decoder_channel_storage;
-    copy_n_items(stored + celt_decoder_prefix_storage,
-                 static_cast<std::size_t>(celt_decode_buffer_size - celt_decoder_raw_start + (need_old_overlap ? celt_decoder_retained_overlap : 0)),
-                 history + channel * (celt_decode_buffer_size + celt_default_overlap) + celt_decoder_raw_start);
-  }
-}
-
-static void celt_store_decode_history(CeltDecoderInternal* st, const celt_decoder_views& decoder) {
-  for (int channel = 0; channel < st->channels; ++channel) {
-    auto* stored = celt_storage(st) + channel * celt_decoder_channel_storage;
-    if (decoder.raw_offset == 0) {
-      copy_n_items(decoder.decode_mem[channel] + celt_decoder_raw_start,
-                   static_cast<std::size_t>(celt_decode_buffer_size - celt_decoder_raw_start + celt_decoder_retained_overlap),
-                   stored + celt_decoder_prefix_storage);
-    } else if (decoder.cache_backup[channel] != nullptr) {
-      copy_n_items(decoder.cache_backup[channel], static_cast<std::size_t>(decoder.cache_backup_count), stored + decoder.cache_backup_start);
-    }
-  }
-}
-
-static void celt_shift_pitch_history(CeltDecoderInternal* st, int N, const std::array<celt_sig*, 2>& cache_backup, int backup_start) {
-  const bool backup = cache_backup[0] != nullptr;
-  if (N <= 240)
-    backup_start = celt_decoder_prefix_storage - N;
-  int head = N == 960 ? 0 : st->prefix_head + N / celt_short_mdct_size;
-  if (head >= celt_decoder_prefix_pairs)
-    head -= celt_decoder_prefix_pairs;
-  const int base = head * (celt_short_mdct_size / 2);
-  const int retained_prefix = std::max(0, celt_decoder_compact_prefix - N);
-  const int old_count = retained_prefix / 2;
-  const int prefix_pairs = retained_prefix / celt_short_mdct_size;
-  const int tail_start = backup ? backup_start : celt_decoder_prefix_storage;
-  const int pair = celt_decoder_compact_prefix / 2 + 2 * head;
-  for (int channel = 0; channel < st->channels; ++channel) {
-    auto* lowpass = celt_storage(st) + channel * celt_decoder_channel_storage;
-    const auto* raw = lowpass + celt_decoder_prefix_storage;
-    auto* saved = backup ? cache_backup[channel] : nullptr;
-    if (backup && N != 960)
-      copy_n_items(lowpass + tail_start, celt_decoder_prefix_storage - tail_start, saved);
-    auto location = [&](int physical) {
-      return backup && physical >= tail_start ? saved + physical - tail_start : lowpass + physical;
-    };
-    int i = std::max(1, old_count);
-    while (i < celt_decoder_compact_prefix / 2) {
-      int physical = base + i;
-      if (physical >= celt_decoder_compact_prefix / 2)
-        physical -= celt_decoder_compact_prefix / 2;
-      const int limit = std::min(celt_decoder_compact_prefix / 2 - i,
-                                 (physical < tail_start ? std::min(tail_start, celt_decoder_compact_prefix / 2) : celt_decoder_compact_prefix / 2) - physical);
-      auto* destination = location(physical);
-      const int stop = i + limit;
-      const int count = (backup || N != 240) ? stop - i : (stop - i) & ~3;
-      for (int end = i + count; i < end; ++i) {
-        const int center = 2 * i + N - celt_decoder_raw_start;
-        *destination++ = .25f * raw[center - 1] + .25f * raw[center + 1] + .5f * raw[center];
-      }
-      i = stop;
-    }
-    for (int i = prefix_pairs; i < celt_decoder_prefix_pairs; ++i) {
-      const int source = i * celt_short_mdct_size + N - celt_decoder_raw_start;
-      int pair = head + i;
-      if (pair >= celt_decoder_prefix_pairs)
-        pair -= celt_decoder_prefix_pairs;
-      const int physical = celt_decoder_compact_prefix / 2 + 2 * pair;
-      *location(physical) = raw[source];
-      *location(physical + 1) = raw[source + 1];
-    }
-    *location(base) = .25f * *location(pair + 1) + .5f * *location(pair);
-  }
-  st->prefix_head = static_cast<opus_uint8>(head);
-}
-
-static void celt_slide_decode_history(CeltDecoderInternal* st, const celt_decoder_views& decoder, int channels, int N,
-                                      int source, bool from_stored, bool update_pitch_cache = true) {
-  const auto* decode_mem = decoder.decode_mem.data();
-  const auto count = static_cast<std::size_t>(decoder.history_size - source + celt_decoder_retained_overlap);
-  if (update_pitch_cache)
-    celt_shift_pitch_history(st, N, decoder.cache_backup, decoder.cache_backup_start);
-  if (from_stored && decoder.raw_offset == 0) {
-    for (int channel = 0; channel < channels; ++channel) {
-      const auto* raw = celt_storage(st) + channel * celt_decoder_channel_storage + celt_decoder_prefix_storage;
-      copy_n_items(raw + source - celt_decoder_raw_start, count, decode_mem[channel] + source - N);
-    }
-    return;
-  }
-  move_n_items(decode_mem[0] + source, count, decode_mem[0] + source - N);
-  if (channels == 2) {
-    move_n_items(decode_mem[1] + source, count, decode_mem[1] + source - N);
-  }
+static void celt_slide_decode_history(const celt_decoder_views& decoder, int channels, int N) {
+  for (int channel = 0; channel < channels; ++channel)
+    move_n_items(decoder.decode_mem[channel] + N, static_cast<std::size_t>(celt_decode_buffer_size - N + celt_default_overlap / 2), decoder.decode_mem[channel]);
 }
 
 static void celt_apply_postfilter(CeltDecoderInternal* st, celt_sig* const* out_syn, int N, int LM, int target_period, opus_val16 target_gain, int target_tapset) {
@@ -9292,14 +9176,15 @@ static void celt_apply_postfilter(CeltDecoderInternal* st, celt_sig* const* out_
   st->postfilter_tapset = target_tapset;
 }
 
-static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, int pitch_index, int exc_length, opus_val16 fade, bool update_lpc, int history_size, int raw_offset, const celt_sig* old_buf, int old_history_size, opus_val16* exc_storage) {
+static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, int pitch_index, int exc_length, opus_val16 fade, bool update_lpc, opus_val16* exc_storage) {
+  constexpr int history_size = celt_decode_buffer_size;
   std::array<opus_val16, celt_lpc_order> lpc_mem;
   auto* exc = exc_storage + celt_lpc_order;
   opus_val16 decay, attenuation;
   opus_val32 S1 = 0;
   if (update_lpc) {
     std::array<opus_val32, celt_lpc_order + 1> ac;
-    _celt_autocorr(old_buf + old_history_size - celt_plc_max_period, ac.data(), celt_mode()->window, celt_default_overlap, celt_lpc_order, celt_plc_max_period);
+    _celt_autocorr(buf + history_size - celt_plc_max_period, ac.data(), celt_mode()->window, celt_default_overlap, celt_lpc_order, celt_plc_max_period);
     ac[0] *= 1.0001f;
     for (int i = 1; i <= celt_lpc_order; ++i) {
       ac[i] -= ac[i] * (0.008f * 0.008f) * i * i;
@@ -9307,13 +9192,13 @@ static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, 
     _celt_lpc(lpc, ac.data(), celt_lpc_order);
   }
   const auto safe_exc_length = std::max(exc_length, 0);
-  const auto residual_energy = celt_fir_c(old_buf + old_history_size - safe_exc_length, lpc, exc + celt_plc_max_period - safe_exc_length, safe_exc_length);
+  const auto residual_energy = celt_fir_c(buf + history_size - safe_exc_length, lpc, exc + celt_plc_max_period - safe_exc_length, safe_exc_length);
   {
     opus_val32 E1 = residual_energy[0], E2 = residual_energy[1];
     E1 = std::min(E1, E2);
     decay = static_cast<opus_val16>(std::sqrt(static_cast<float>(E1) / E2));
   }
-  const auto* original_pitch = old_buf + old_history_size - pitch_index;
+  const auto* original_pitch = buf + history_size - pitch_index;
   for (int i = 0, j = 0; i < N + celt_default_overlap; ++i, ++j) {
     if (j >= pitch_index) {
       j -= pitch_index;
@@ -9321,12 +9206,7 @@ static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, 
     const auto sample = original_pitch[j];
     S1 += static_cast<opus_val32>(sample) * static_cast<opus_val32>(sample);
   }
-  const int source = N + celt_decoder_raw_start - raw_offset;
-  if (old_buf == buf) {
-    move_n_items(buf + source, static_cast<std::size_t>(history_size - source), buf + source - N);
-  } else {
-    copy_n_items(old_buf + old_history_size - celt_lpc_order, static_cast<std::size_t>(celt_lpc_order), buf + history_size - N - celt_lpc_order);
-  }
+  move_n_items(buf + N, static_cast<std::size_t>(history_size - N), buf);
   const auto extrapolation_offset = celt_plc_max_period - pitch_index, extrapolation_len = N + celt_default_overlap;
   attenuation = fade * decay;
   int excitation_phase = 0;
@@ -9355,26 +9235,16 @@ static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, 
   }
 }
 
-static inline int celt_plc_pitch_search(CeltDecoderInternal* st, std::span<celt_sig* const> decode_mem, int raw_offset, opus_val16* lp_pitch_buf) {
+static inline int celt_plc_pitch_search(CeltDecoderInternal* st, const celt_decoder_views& decoder, opus_val16* lp_pitch_buf) {
   auto fill_channel = [&]<bool Accumulate>(int channel) {
-    const auto* lowpass = celt_storage(st) + channel * celt_decoder_channel_storage;
-    const auto* raw = decode_mem[channel];
-    const int base = st->prefix_head * (celt_short_mdct_size / 2);
-    const int first = celt_decoder_compact_prefix / 2 - base;
-    for (int i = 0; i < first; ++i) {
-      if constexpr (!Accumulate)
-        lp_pitch_buf[i] = lowpass[base + i];
-      else
-        lp_pitch_buf[i] += lowpass[base + i];
-    }
-    for (int i = first; i < celt_decoder_compact_prefix / 2; ++i) {
-      if constexpr (!Accumulate)
-        lp_pitch_buf[i] = lowpass[i - first];
-      else
-        lp_pitch_buf[i] += lowpass[i - first];
-    }
-    for (int i = celt_decoder_compact_prefix / 2; i < 2048 / 2; ++i) {
-      const auto value = .25f * raw[2 * i - raw_offset - 1] + .25f * raw[2 * i - raw_offset + 1] + .5f * raw[2 * i - raw_offset];
+    const auto* raw = decoder.decode_mem[channel];
+    const celt_sig first = .25f * raw[1] + .5f * raw[0];
+    if constexpr (!Accumulate)
+      lp_pitch_buf[0] = first;
+    else
+      lp_pitch_buf[0] += first;
+    for (int i = 1; i < 2048 / 2; ++i) {
+      const auto value = .25f * raw[2 * i - 1] + .25f * raw[2 * i + 1] + .5f * raw[2 * i];
       if constexpr (!Accumulate)
         lp_pitch_buf[i] = value;
       else
@@ -9391,14 +9261,13 @@ static inline int celt_plc_pitch_search(CeltDecoderInternal* st, std::span<celt_
 
 static void celt_consume_pending_fold(CeltDecoderInternal* st, celt_sig* scratch) {
   constexpr auto overlap = celt_default_overlap;
-  constexpr auto H = celt_decoder_inplace_history_size;
+  constexpr auto H = celt_decode_buffer_size;
   std::array<opus_val32, celt_default_overlap> filter_storage;
   auto* etmp = filter_storage.data();
   const int prior_count = st->postfilter_gain == 0 ? 0 : std::max(static_cast<int>(st->postfilter_period), 15) + 2;
   for (int channel = 0; channel < st->channels; ++channel) {
     auto* stored = celt_storage(st) + channel * celt_decoder_channel_storage;
-    copy_n_items(stored + H - prior_count, static_cast<std::size_t>(prior_count + overlap / 2), scratch + celt_plc_max_period - prior_count);
-    copy_n_items(stored + st->prefix_head * (celt_short_mdct_size / 2), static_cast<std::size_t>(overlap / 2), scratch + celt_plc_max_period + overlap / 2);
+    copy_n_items(stored + H - prior_count, static_cast<std::size_t>(prior_count + overlap), scratch + celt_plc_max_period - prior_count);
     comb_filter(etmp, scratch + celt_plc_max_period, st->postfilter_period_old, st->postfilter_period, overlap,
                 -st->postfilter_gain_old, -st->postfilter_gain, st->postfilter_tapset_old, st->postfilter_tapset, 0);
     for (int i = 0; i < overlap / 2; ++i)
@@ -9407,29 +9276,19 @@ static void celt_consume_pending_fold(CeltDecoderInternal* st, celt_sig* scratch
   }
 }
 
-static bool celt_can_use_retained_plc_history(const CeltDecoderInternal* st, int N) noexcept {
-  return N == 240 || (N == 480 &&
-                      st->postfilter_period_old <= celt_plc_max_period - 2 && st->postfilter_period <= celt_plc_max_period - 2 &&
-                      (st->last_frame_type != 3 || (st->last_pitch_index >= 100 && st->last_pitch_index <= celt_plc_max_pitch_period)));
-}
-
-template <bool RetainedPitchOnly = false>
-static bool celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_decoder_views& decoder, celt_norm* scratch) {
+static void celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_decoder_views& decoder, celt_norm* scratch) {
   const int C = st->channels;
   constexpr int nbEBands = celt_default_nb_ebands;
   const auto* eBands = celt_mode()->eBands;
-  auto decode_mem = decoder.decode_mem;
   auto out_syn = decoder.out_syn;
   auto *oldBandE = decoder.oldBandE, *backgroundLogE = decoder.backgroundLogE, *lpc = decoder.lpc;
   const int loss_duration = st->loss_duration;
   const int start = st->start;
-  const bool use_noise_fill = !RetainedPitchOnly && (loss_duration >= 40 || start != 0 || st->skip_plc);
-  const bool from_retained = RetainedPitchOnly || (!use_noise_fill && celt_can_use_retained_plc_history(st, N) && decoder.raw_offset == 0);
+  const bool use_noise_fill = loss_duration >= 40 || start != 0 || st->skip_plc;
   if (use_noise_fill) {
     const int end = st->end;
     const int effEnd = std::max(start, std::min(end, celt_default_nb_ebands));
-    const int source = std::max(N, celt_decoder_raw_start - decoder.raw_offset);
-    celt_slide_decode_history(st, decoder, C, N, source, false);
+    celt_slide_decode_history(decoder, C, N);
     auto decay = static_cast<celt_glog>((1 << LM) * .0625f);
     if (st->last_frame_type != 2)
       decay += std::max<celt_glog>(1.f, std::min(160, loss_duration) * .0625f);
@@ -9456,45 +9315,26 @@ static bool celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_
     st->skip_plc = 1;
   } else {
     opus_val16 fade = 1.0f;
-    auto old_mem = decode_mem;
-    const int old_history_size = from_retained ? celt_decoder_inplace_history_size : decoder.history_size;
-    const int old_raw_offset = celt_decode_buffer_size - old_history_size;
-    if (from_retained) {
-      for (int c = 0; c < C; ++c)
-        old_mem[c] = celt_storage(st) + c * celt_decoder_channel_storage;
-    }
     const auto update_lpc = st->last_frame_type != 3;
     int pitch_index;
     if (update_lpc) {
-      st->last_pitch_index = pitch_index =
-          celt_plc_pitch_search(st, std::span<celt_sig* const>{old_mem.data(), static_cast<std::size_t>(C)}, old_raw_offset, scratch);
+      st->last_pitch_index = pitch_index = celt_plc_pitch_search(st, decoder, scratch);
     } else {
       pitch_index = st->last_pitch_index;
       fade = (.8f);
     }
     const auto exc_length = std::min(2 * pitch_index, celt_plc_max_period);
-    celt_shift_pitch_history(st, N, decoder.cache_backup, decoder.cache_backup_start);
     for (int c = 0; c < C; ++c)
-      celt_plc_extrapolate_channel(decode_mem[c], lpc + c * celt_lpc_order, N, pitch_index, exc_length, fade, update_lpc, decoder.history_size, decoder.raw_offset, old_mem[c], old_history_size, scratch);
-    for (int c = 0; c < C; ++c) {
-      auto* stored = celt_storage(st) + c * celt_decoder_channel_storage;
-      copy_n_items(decode_mem[c] + decoder.history_size + celt_default_overlap / 2, static_cast<std::size_t>(celt_default_overlap / 2),
-                   stored + st->prefix_head * (celt_short_mdct_size / 2));
-      if (from_retained) {
-        move_n_items(old_mem[c] + celt_decoder_prefix_storage + N, static_cast<std::size_t>(old_history_size - celt_decoder_prefix_storage - N), old_mem[c] + celt_decoder_prefix_storage);
-        copy_n_items(out_syn[c], static_cast<std::size_t>(N + celt_decoder_retained_overlap), old_mem[c] + old_history_size - N);
-      }
-    }
+      celt_plc_extrapolate_channel(decoder.decode_mem[c], lpc + c * celt_lpc_order, N, pitch_index, exc_length, fade, update_lpc, scratch);
   }
   st->loss_duration = std::min(10000, loss_duration + (1 << LM));
   st->last_frame_type = use_noise_fill ? 2 : 3;
-  return from_retained;
 }
 
 #if defined(OPUSCPP_SIMD_AVX2) && (defined(__GNUC__) || defined(__clang__))
 [[gnu::aligned(128)]]
 #endif
-static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16, celt_sig* workspace, bool inplace, bool update_pitch_cache) {
+static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16) {
   ec_dec _dec;
   const int CC = st->channels;
   const int C = st->stream_channels;
@@ -9507,19 +9347,14 @@ static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char
   const int M = 1 << LM;
   const int N = M * celt_short_mdct_size;
   std::array<celt_norm, celt_max_channels * celt_max_frame_samples> spectrum;
-  auto* view_workspace = inplace ? spectrum.data() + std::max(C, CC) * N : workspace;
-  auto decoder = make_celt_decoder_views(st, N, view_workspace, inplace, update_pitch_cache);
+  auto decoder = make_celt_decoder_views(st, N);
   auto& out_syn = decoder.out_syn;
   auto *oldBandE = decoder.oldBandE, *oldLogE = decoder.oldLogE, *oldLogE2 = decoder.oldLogE2, *backgroundLogE = decoder.backgroundLogE;
   if (data == nullptr || len <= 1) {
     if (st->last_frame_type == 3 && (st->loss_duration >= 40 || st->start != 0 || st->skip_plc))
       celt_consume_pending_fold(st, spectrum.data());
-    if (!inplace && (!celt_can_use_retained_plc_history(st, N) || st->loss_duration >= 40 || st->start != 0 || st->skip_plc))
-      celt_load_decode_history(st, workspace, st->loss_duration >= 40 || st->start != 0 || st->skip_plc);
-    const bool retained_committed = celt_decode_lost(st, N, LM, decoder, spectrum.data());
+    celt_decode_lost(st, N, LM, decoder, spectrum.data());
     deemphasis(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
-    if (!retained_committed)
-      celt_store_decode_history(st, decoder);
     return frame_size / st->downsample;
   }
   if (st->last_frame_type == 3)
@@ -9605,39 +9440,7 @@ static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char
   const int codedBands = clt_compute_allocation(start, end, offsets.data(), cap.data(), alloc_trim, &intensity, &dual_stereo, bits,
                                                 &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, dec, 0, 0, 0);
   process_fine_energy<false>(start, end, oldBandE, nullptr, fine_quant.data(), dec, C);
-  const bool postfilter_history = st->postfilter_gain_old != 0 || st->postfilter_gain != 0 || postfilter_gain != 0;
-  const int period_span = std::max({15, static_cast<int>(st->postfilter_period_old), static_cast<int>(st->postfilter_period), postfilter_pitch}) + 2;
-  bool backup = decoder.cache_backup[0] != nullptr;
-  if (decoder.raw_offset == 0 && N == 960 && period_span <= celt_decoder_inplace_history_size - N) {
-    decoder.history_size = celt_decoder_inplace_history_size;
-    decoder.raw_offset = celt_decode_buffer_size - decoder.history_size;
-    decoder.cache_backup_start = postfilter_history ? std::max(0, std::min(celt_decoder_prefix_storage, celt_decoder_inplace_history_size - N - period_span)) : celt_decoder_prefix_storage;
-    decoder.cache_backup_count = celt_decoder_prefix_storage - decoder.cache_backup_start;
-    for (int channel = 0; channel < CC; ++channel) {
-      decoder.decode_mem[channel] = celt_storage(st) + channel * celt_decoder_channel_storage;
-      out_syn[channel] = decoder.decode_mem[channel] + decoder.history_size - N;
-    }
-    backup = update_pitch_cache && decoder.cache_backup_count != 0;
-  }
-  const int raw_start = celt_decoder_raw_start - decoder.raw_offset;
-  const bool half_frame_backup = N == 480 && decoder.raw_offset != 0 && update_pitch_cache && start == 0;
-  const bool skip_old_history = !postfilter_history || (decoder.raw_offset != 0 && N <= 240);
-  const int history_source = N == 960 || half_frame_backup
-                                 ? std::max(N, std::min(N + raw_start, decoder.history_size - (postfilter_history ? period_span : 0)))
-                             : skip_old_history ? N + raw_start
-                                                : std::max(N, raw_start);
-  if (half_frame_backup) {
-    decoder.cache_backup_start = history_source - N;
-    decoder.cache_backup_count = celt_decoder_prefix_storage - decoder.cache_backup_start;
-    backup = decoder.cache_backup_count != 0;
-  }
-  if (decoder.raw_offset != 0 && (!postfilter_history || N <= 240)) {
-    backup = false;
-  }
-  for (int channel = 0; channel < CC; ++channel) {
-    decoder.cache_backup[channel] = backup ? view_workspace + channel * N : nullptr;
-  }
-  celt_slide_decode_history(st, decoder, CC, N, history_source, true, update_pitch_cache);
+  celt_slide_decode_history(decoder, CC, N);
   std::array<unsigned char, celt_max_channels * celt_default_nb_ebands> collapse_masks;
   quant_all_bands(0, start, end, spectrum.data(), C == 2 ? spectrum.data() + N : nullptr, collapse_masks.data(), nullptr, pulses.data(),
                   shortBlocks, spread_decision, dual_stereo, intensity, tf_res.data(), len * (8 << 3) - anti_collapse_rsv, balance, dec, LM,
@@ -9665,42 +9468,11 @@ static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char
   }
   st->loss_duration = 0;
   st->last_frame_type = 1;
-  celt_store_decode_history(st, decoder);
   return ec_tell(dec) > 8 * len ? -3 : frame_size / st->downsample;
 }
 
-static int celt_decode_pitch_480(CeltDecoderInternal* st, opus_res* pcm, int frame_size) {
-  constexpr int LM = 2, N = celt_short_mdct_size << LM;
-  constexpr int history_size = N + celt_lpc_order, stride = history_size + celt_default_overlap;
-  std::array<celt_sig, celt_max_channels * stride> workspace;
-  std::array<celt_norm, celt_plc_scratch_samples> scratch;
-  celt_decoder_views decoder;
-  decoder.history_size = history_size;
-  decoder.raw_offset = celt_decode_buffer_size - history_size;
-  for (int channel = 0; channel < st->channels; ++channel) {
-    decoder.decode_mem[channel] = workspace.data() + channel * stride;
-    decoder.out_syn[channel] = decoder.decode_mem[channel] + celt_lpc_order;
-  }
-  celt_bind_decoder_energy_views(decoder, celt_storage(st), st->channels);
-  celt_decode_lost<true>(st, N, LM, decoder, scratch.data());
-  deemphasis(decoder.out_syn.data(), pcm, N, st->channels, st->downsample, st->preemph_memD);
-  return frame_size;
-}
-
-template <int Channels>
-static int celt_decode_with_ec_workspace(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16, bool update_pitch_cache) {
-  std::array<celt_sig, Channels*(celt_decode_buffer_size + celt_default_overlap)> workspace;
-  return celt_decode_with_ec_body(st, data, len, pcm, frame_size, dec, pcm16, workspace.data(), false, update_pitch_cache);
-}
-
-static inline int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16, bool update_pitch_cache) {
-  const int N = frame_size * st->downsample;
-  const bool pitch_plc = (data == nullptr || len <= 1) && st->loss_duration < 40 && st->start == 0 && !st->skip_plc;
-  if (!pitch_plc && N <= celt_max_frame_samples / 2)
-    return celt_decode_with_ec_body(st, data, len, pcm, N, dec, pcm16, nullptr, true, update_pitch_cache);
-  if (st->channels == 1)
-    return celt_decode_with_ec_workspace<1>(st, data, len, pcm, N, dec, pcm16, update_pitch_cache);
-  return celt_decode_with_ec_workspace<celt_max_channels>(st, data, len, pcm, N, dec, pcm16, update_pitch_cache);
+static inline int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16) {
+  return celt_decode_with_ec_body(st, data, len, pcm, frame_size * st->downsample, dec, pcm16);
 }
 template <bool AtEnd> static int ec_write_byte(ec_enc* _this, unsigned _value) {
   if (_this->offs + _this->end_offs >= _this->storage) {
