@@ -17883,7 +17883,9 @@ static void silk_lag_dots(const float* x, int length, int lag, int end, Emit&& e
 
 static void silk_autocorrelation_FLP(float* results, const float* inputData, int inputDataSize, int correlationCount) {
   silk_lag_dots(inputData, inputDataSize, 0, std::min(correlationCount, inputDataSize),
-                [&](int lag, double dot) { results[lag] = static_cast<float>(dot); });
+                [&](int lag, double dot) {
+                  results[lag] = static_cast<float>(dot);
+                });
 }
 
 static void silk_k2a_FLP(float* A, const float* rc, opus_int32 order) {
