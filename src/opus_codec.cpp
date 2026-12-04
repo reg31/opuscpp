@@ -15352,9 +15352,13 @@ constinit const std::array<opus_int8, 2 + 1> silk_nb_cbk_searchs_stage3 = numeri
 static opus_int32 silk_A2NLSF_eval_poly(opus_int32* p, const opus_int32 x, const int dd) {
   opus_int32 y32 = p[dd];
   const opus_int32 x_Q16 = wrap_shift_left(x, 4);
-  const auto horner = [&](int n) { y32 = static_cast<opus_int32>(p[n] + ((static_cast<opus_int64>(y32) * x_Q16) >> 16)); };
+  const auto horner = [&](int n) {
+    y32 = static_cast<opus_int32>(p[n] + ((static_cast<opus_int64>(y32) * x_Q16) >> 16));
+  };
   if (8 == dd) {
-    [&]<int... N>(std::integer_sequence<int, N...>) { (horner(7 - N), ...); }(std::make_integer_sequence<int, 8>{});
+    [&]<int... N>(std::integer_sequence<int, N...>) {
+      (horner(7 - N), ...);
+    }(std::make_integer_sequence<int, 8>{});
   } else {
     for (int n = dd - 1; n >= 0; --n) {
       horner(n);
