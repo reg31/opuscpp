@@ -867,7 +867,7 @@ static opus_int32 pad_uniform_packet(unsigned char* data, int nb_frames, const u
 }
 static int ref_opus_packet_get_samples_per_frame(const unsigned char* data, opus_int32 Fs) {
   const int frame_shift = (data[0] >> 3) & 0x3;
-  const int quarter_centiseconds = (data[0] & 0x80)          ? 1 << frame_shift
+  const int quarter_centiseconds = (data[0] & 0x80)           ? 1 << frame_shift
                                    : (data[0] & 0x60) == 0x60 ? 4 << (frame_shift & 1)
                                    : frame_shift == 3         ? 24
                                                               : 4 << frame_shift;
