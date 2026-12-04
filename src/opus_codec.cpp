@@ -1007,7 +1007,7 @@ static void silk_InitEncoder(void* encState, int channels);
 [[nodiscard]] constexpr auto silk_decoder_get_size() noexcept -> int;
 static void silk_ResetDecoder(void* decState);
 static int silk_Decode(void* decState, silk_DecControlStruct* decControl, int lostFlag, int newPacketFlag, ec_dec* psRangeDec, opus_res* samplesOut, opus_int32* nSamplesOut);
-static bool silk_Encode(void* encState, silk_EncControlStruct* encControl, const opus_res* samplesIn, int nSamplesIn, ec_enc* psRangeEnc, opus_int32* nBytesOut, const int prefillFlag, funded_lbrr_packet* funding = nullptr);
+static void silk_Encode(void* encState, silk_EncControlStruct* encControl, const opus_res* samplesIn, int nSamplesIn, ec_enc* psRangeEnc, opus_int32* nBytesOut, const int prefillFlag, funded_lbrr_packet* funding = nullptr);
 [[nodiscard]] inline auto float2int(float x) noexcept -> opus_int32 {
   return static_cast<opus_int32>(std::lrint(x));
 }
@@ -2499,24 +2499,14 @@ struct silk_shape_state_FLP {
 };
 
 static auto silk_short2float_array(float* out, const opus_int16* in, opus_int32 length) noexcept -> void;
-enum class silk_suffix_representation : opus_uint8 {
-  repeated_prefix,
-  stored
-};
-struct silk_sample_suffix {
-  std::array<opus_int16, 320> base{};
-  std::array<opus_uint8, 16> tags{};
-};
 struct silk_sample_history {
-  std::array<opus_int16, 400> base{};
-  std::array<opus_uint8, 20> tags{};
-  silk_suffix_representation representation{};
-  silk_sample_suffix* suffix{};
+  std::array<opus_int16, 720> samples{};
+  std::array<opus_uint8, 36> tags{};
 
-  static void expand(float* values, const opus_int16* samples, const opus_uint8* signs, std::size_t count) noexcept {
-    silk_short2float_array(values, samples, static_cast<opus_int32>(count));
+  void unpack(float* values, std::size_t count) const noexcept {
+    silk_short2float_array(values, samples.data(), static_cast<opus_int32>(count));
     for (std::size_t byte = 0; byte < count / 20; ++byte) {
-      const auto bits = signs[byte];
+      const auto bits = tags[byte];
       if (bits == 0)
         continue;
       for (unsigned lane = 0; lane < 4; ++lane) {
@@ -2528,86 +2518,30 @@ struct silk_sample_history {
       }
     }
   }
-  void unpack(float* values, std::size_t count) const noexcept {
-    expand(values, base.data(), tags.data(), count);
-  }
-  void unpack(float* values) const noexcept {
-    expand(values, base.data(), tags.data(), base.size());
-    if (representation == silk_suffix_representation::repeated_prefix) {
-      copy_n_items(values + 80, 320, values + 400);
-    } else {
-      expand(values + 400, suffix->base.data(), suffix->tags.data(), suffix->base.size());
-    }
-  }
-  bool store_suffix() noexcept {
-    if (suffix == nullptr) {
-      auto* storage = static_cast<silk_sample_suffix*>(std::malloc(sizeof(silk_sample_suffix)));
-      if (storage == nullptr)
-        return false;
-      suffix = std::construct_at(storage);
-    }
-    if (representation == silk_suffix_representation::repeated_prefix) {
-      copy_n_items(base.data() + 80, 320, suffix->base.data());
-      copy_n_items(tags.data() + 4, 16, suffix->tags.data());
-    }
-    representation = silk_suffix_representation::stored;
-    return true;
-  }
-  void release() noexcept {
-    std::free(suffix);
-    suffix = nullptr;
-    representation = silk_suffix_representation::repeated_prefix;
-  }
   void write(const opus_int16* values, std::size_t offset, std::size_t count) noexcept {
-    const auto first = offset < base.size() ? std::min(count, base.size() - offset) : 0;
-    if (first != 0) {
-      copy_n_items(values, first, base.data() + offset);
-      zero_n_items(tags.data() + offset / 20, first / 20);
-    }
-    if (first != count) {
-      const auto tail_offset = offset + first - base.size();
-      copy_n_items(values + first, count - first, suffix->base.data() + tail_offset);
-      zero_n_items(suffix->tags.data() + tail_offset / 20, (count - first) / 20);
-    }
-  }
-  void dither(std::size_t index, bool positive) noexcept {
-    const auto shift = 2 * ((index / 5) % 4);
-    const unsigned tag = positive ? 1U : 2U;
-    auto& signs = index < base.size() ? tags[index / 20] : suffix->tags[(index - base.size()) / 20];
-    signs = static_cast<opus_uint8>((signs & ~(3U << shift)) | (tag << shift));
-  }
-  void advance(std::size_t frame, std::size_t history) noexcept {
-    const auto first = std::min(history, base.size() - frame);
-    std::memmove(base.data(), base.data() + frame, first * sizeof(opus_int16));
-    std::memmove(tags.data(), tags.data() + frame / 20, first / 20);
-    if (first != history) {
-      copy_n_items(suffix->base.data(), history - first, base.data() + first);
-      copy_n_items(suffix->tags.data(), (history - first) / 20, tags.data() + first / 20);
-    }
+    copy_n_items(values, count, samples.data() + offset);
+    zero_n_items(tags.data() + offset / 20, count / 20);
   }
   void commit(const opus_int16* values, std::size_t frame, std::size_t history) noexcept {
-    if (frame == 320 && history == 400) {
-      std::memmove(base.data(), base.data() + frame, (history - frame) * sizeof(opus_int16));
-      std::memmove(tags.data(), tags.data() + frame / 20, (history - frame) / 20);
-      copy_n_items(values, frame, base.data() + history - frame);
-      static constexpr auto frame_tags = [] {
-        std::array<opus_uint8, 16> result{};
-        for (std::size_t i = 0; i < 8; ++i)
-          result[2 * i] = static_cast<opus_uint8>((i & 2) == 0 ? 1 : 2);
-        return result;
-      }();
-      copy_n_items(frame_tags.data(), frame_tags.size(), tags.data() + 4);
-      representation = silk_suffix_representation::repeated_prefix;
-    } else {
-      write(values, history, frame);
-      for (unsigned i = 0; i < 8; ++i)
-        dither(history + i * (frame >> 3), (i & 2) == 0);
-      advance(frame, history);
-    }
+    const auto append = [&](std::size_t count, std::size_t retained) {
+      const auto carry = retained - count;
+      std::memmove(samples.data(), samples.data() + count, carry * sizeof(opus_int16));
+      std::memmove(tags.data(), tags.data() + count / 20, carry / 20);
+      write(values, carry, count);
+      for (unsigned i = 0; i < 8; ++i) {
+        const auto index = carry + i * (count >> 3);
+        tags[index / 20] |= static_cast<opus_uint8>(((i & 2) == 0 ? 1U : 2U) << (2 * ((index / 5) % 4)));
+      }
+      copy_n_items(values, count, samples.data() + retained);
+      copy_n_items(tags.data() + carry / 20, count / 20, tags.data() + retained / 20);
+    };
+    if (frame == 320 && history == 400)
+      append(320, 400);
+    else
+      append(frame, history);
   }
 };
-static_assert(sizeof(silk_sample_suffix) == 656);
-static_assert(sizeof(silk_sample_history) == 824 + sizeof(silk_sample_suffix*));
+static_assert(sizeof(silk_sample_history) == 1476);
 
 struct silk_encoder_state_FLP {
   silk_encoder_state sCmn;
@@ -4499,8 +4433,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       } else {
         zero_n_items(stage_storage.active.data(), static_cast<std::size_t>(prefill_offset));
       }
-      if (!silk_Encode(silk_enc, &st->silk_mode, stage_storage.active.data(), st->encoder_buffer, nullptr, &zero, prefill))
-        return OPUS_ALLOC_FAIL;
+      silk_Encode(silk_enc, &st->silk_mode, stage_storage.active.data(), st->encoder_buffer, nullptr, &zero, prefill);
       st->silk_mode.opusCanSwitch = 0;
     }
     const auto channels = silk_encoder_channel_states(static_cast<silk_encoder*>(silk_enc));
@@ -4508,8 +4441,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       auto& omission = channels[channel].sCmn.dtx_omitted;
       omission = static_cast<opus_int8>((omission & 1) | (emit_dtx ? 2 : 0));
     }
-    if (!silk_Encode(silk_enc, &st->silk_mode, frame_pcm.data(), frame_size, &enc, &nBytes, 0, fundable_hybrid ? &funding : nullptr))
-      return OPUS_ALLOC_FAIL;
+    silk_Encode(silk_enc, &st->silk_mode, frame_pcm.data(), frame_size, &enc, &nBytes, 0, fundable_hybrid ? &funding : nullptr);
     if (st->mode == opus_mode_silk_only) {
       curr_bandwidth = st->silk_mode.internalSampleRate == 8000 ? 1101 : st->silk_mode.internalSampleRate == 12000 ? 1102
                                                                                                                    : 1103;
@@ -13057,29 +12989,89 @@ static inline int celt_base_fine_bits(int band, int bits, int C, int LM, int int
   return fine;
 }
 
-static int interp_bits2pulses(int start, int end, int skip_start, const int* bits1, const int* bits2, const int* thresh, const int* cap, opus_int32 total, opus_int32* _balance, int skip_rsv, int* intensity, int intensity_rsv, int* dual_stereo, int dual_stereo_rsv, int* bits, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int encode, int prev, int signalBandwidth, const celt_band_distortion* distortion) {
+static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, opus_int32 total, opus_int32* balance, int* bits, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int encode, int prev, int signalBandwidth, const celt_band_distortion* distortion) {
+  total = std::max(total, 0);
+  constexpr int len = celt_default_nb_ebands;
   const int alloc_floor = C << 3;
   const int stereo = C > 1;
-  const auto interpolate = [&]<bool Store>(int fraction) {
+  int skip_start = start;
+  const int skip_rsv = total >= 1 << 3 ? 1 << 3 : 0;
+  total -= skip_rsv;
+  int intensity_rsv = 0;
+  int dual_stereo_rsv = 0;
+  if (C == 2) {
+    intensity_rsv = LOG2_FRAC_TABLE[end - start];
+    if (intensity_rsv > total) {
+      intensity_rsv = 0;
+    } else {
+      total -= intensity_rsv;
+      dual_stereo_rsv = total >= 1 << 3 ? 1 << 3 : 0;
+      total -= dual_stereo_rsv;
+    }
+  }
+  std::array<std::array<int, celt_default_nb_ebands>, 4> allocation_workspace;
+  auto& [bits1, bits2, thresh, trim_offset] = allocation_workspace;
+  auto& band_channel_width = bits1;
+  for (int band = start; band < end; ++band) {
+    const auto band_width = celt_mode()->eBands[band + 1] - celt_mode()->eBands[band];
+    const auto band_min_bits = ((3 * band_width) << LM << 3) >> 4;
+    thresh[band] = std::max(alloc_floor, band_min_bits);
+    band_channel_width[band] = C * band_width;
+    trim_offset[band] = band_channel_width[band] * (alloc_trim - 5 - LM) * (end - band - 1) * (1 << (LM + 3)) >> 6;
+    if ((band_width << LM) == 1) {
+      trim_offset[band] -= alloc_floor;
+    }
+  }
+  const auto vector_bits = [&](int vector, int band, bool add_offset) {
+    int value = band_channel_width[band] * celt_mode()->allocVectors[vector * len + band] << LM >> 2;
+    if (value > 0) {
+      value = std::max(0, value + trim_offset[band]);
+    }
+    return value + (add_offset ? offsets[band] : 0);
+  };
+  const auto sweep = [&]<bool Store>(auto value_of) {
     opus_int32 sum = 0;
     bool done = false;
     for (int band = end; band-- > start;) {
-      int value = bits1[band] + (fraction * static_cast<opus_int32>(bits2[band]) >> 6);
+      int value = value_of(band);
       if (value < thresh[band] && !done) {
         value = value >= alloc_floor ? alloc_floor : 0;
       } else {
         done = true;
       }
       value = std::min(value, cap[band]);
-      if constexpr (Store) {
+      if constexpr (Store)
         bits[band] = value;
-      }
       sum += value;
     }
     return sum;
   };
-  int lo = 0;
-  int hi = 1 << 6;
+  int lo = 1;
+  int hi = celt_allocation_vector_count - 1;
+  for (; lo <= hi;) {
+    const int mid = (lo + hi) >> 1;
+    if (sweep.operator()<false>([&](int band) { return vector_bits(mid, band, true); }) > total) {
+      hi = mid - 1;
+    } else
+      lo = mid + 1;
+  }
+  hi = lo--;
+  for (int band = start; band < end; ++band) {
+    const int bits1j = vector_bits(lo, band, lo > 0);
+    int bits2j =
+        hi >= celt_allocation_vector_count ? std::max(0, cap[band] + trim_offset[band]) + offsets[band] : vector_bits(hi, band, true);
+    if (offsets[band] > 0) {
+      skip_start = band;
+    }
+    bits2j = std::max(0, bits2j - bits1j);
+    bits1[band] = bits1j;
+    bits2[band] = bits2j;
+  }
+  const auto interpolate = [&]<bool Store>(int fraction) {
+    return sweep.template operator()<Store>([&](int band) { return bits1[band] + (fraction * static_cast<opus_int32>(bits2[band]) >> 6); });
+  };
+  lo = 0;
+  hi = 1 << 6;
   for (int iteration = 0; iteration < 6; ++iteration) {
     const int mid = (lo + hi) >> 1;
     if (interpolate.operator()<false>(mid) > total) {
@@ -13089,17 +13081,43 @@ static int interp_bits2pulses(int start, int end, int skip_start, const int* bit
     }
   }
   opus_int32 psum = interpolate.operator()<true>(lo);
+  const auto distribute = [&](int cut, opus_int32 left, int edge, int dual, auto&& visit) {
+    const int coefficients = celt_mode()->eBands[cut] - celt_mode()->eBands[start];
+    const opus_int32 percoeff = celt_udiv(left, coefficients);
+    left -= coefficients * percoeff;
+    opus_int32 carry = 0;
+    for (int band = start; band < cut; ++band) {
+      const int N0 = celt_mode()->eBands[band + 1] - celt_mode()->eBands[band];
+      const int remainder = static_cast<int>(std::min(left, N0));
+      left -= remainder;
+      const opus_int32 bit = bits[band] + static_cast<int>(percoeff) * N0 + remainder + carry;
+      const bool angular = (N0 << LM) > 1;
+      const int given = std::min<opus_int32>(bit, angular ? cap[band] : alloc_floor);
+      int priority = 1;
+      int fine = angular ? celt_base_fine_bits(band, given, C, LM, edge, dual, &priority) : 0;
+      const int shape = given - (C * fine << 3);
+      opus_int32 excess = bit - given;
+      if (excess > 0) {
+        const int extra_fine = std::min<int>(excess >> (stereo + 3), 8 - fine);
+        fine += extra_fine;
+        const int extra_bits = extra_fine * C << 3;
+        priority = extra_bits >= excess - carry;
+        excess -= extra_bits;
+      }
+      visit(band, shape, fine, priority);
+      carry = excess;
+    }
+    return carry;
+  };
   int codedBands = end;
-  opus_int32 left;
-  opus_int32 percoeff;
   for (;; --codedBands) {
     const int band = codedBands - 1;
     if (band <= skip_start) {
       total += skip_rsv;
       break;
     }
-    left = total - psum;
-    percoeff = celt_udiv(left, celt_mode()->eBands[codedBands] - celt_mode()->eBands[start]);
+    opus_int32 left = total - psum;
+    const opus_int32 percoeff = celt_udiv(left, celt_mode()->eBands[codedBands] - celt_mode()->eBands[start]);
     left -= (celt_mode()->eBands[codedBands] - celt_mode()->eBands[start]) * percoeff;
     const int rem = std::max<opus_int32>(left - (celt_mode()->eBands[band] - celt_mode()->eBands[start]), 0);
     const int band_width = celt_mode()->eBands[codedBands] - celt_mode()->eBands[band];
@@ -13138,32 +13156,13 @@ static int interp_bits2pulses(int start, int end, int skip_start, const int* bit
             const int available = active - distributed;
             if (available < 0)
               return std::pair{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
-            const auto* edges = celt_mode()->eBands;
-            const int coefficients = edges[cut] - edges[start];
-            const int average = available / coefficients;
-            int extra = available - average * coefficients;
-            int carry = 0;
             float sum = 0.f, worst = 0.f;
             const int right_edge = remaining > 0 ? std::min(*intensity, cut) : 0;
-            const int dual = right_edge > start ? *dual_stereo : 0;
-            for (int i = start; i < cut; ++i) {
-              const int n = edges[i + 1] - edges[i];
-              const int residue = std::min(extra, n);
-              extra -= residue;
-              const int requested = bits[i] + average * n + residue + carry;
-              const bool angular = (n << LM) > 1;
-              const auto ceiling = angular ? cap[i] : alloc_floor;
-              const int given = std::min(requested, ceiling);
-              int fine = angular ? celt_base_fine_bits(i, given, C, LM, right_edge, dual, nullptr) : 0;
-              const auto shape = given - ((C * fine) << 3);
-              carry = requested - given;
-              const int add_fine = std::min(carry >> (stereo + 3), 8 - fine);
-              fine += add_fine;
-              carry -= (add_fine * C) << 3;
+            distribute(cut, available, right_edge, right_edge > start ? *dual_stereo : 0, [&](int i, int shape, int fine, int) {
               const auto band_error = band_loss(i, shape, fine, right_edge);
               sum += band_error;
               worst = std::max(worst, band_error);
-            }
+            });
             return std::pair{sum, worst};
           };
           const int next_intensity = intensity_rsv > 0 ? LOG2_FRAC_TABLE[band - start] : 0;
@@ -13221,122 +13220,17 @@ static int interp_bits2pulses(int start, int end, int skip_start, const int* bit
       *dual_stereo = ec_dec_bit_logp(ec, 1);
   } else
     *dual_stereo = 0;
-  left = total - psum;
-  percoeff = celt_udiv(left, celt_mode()->eBands[codedBands] - celt_mode()->eBands[start]);
-  left -= (celt_mode()->eBands[codedBands] - celt_mode()->eBands[start]) * percoeff;
-  opus_int32 balance = 0;
-  int band = start;
-  for (; band < codedBands; ++band) {
-    const int N0 = celt_mode()->eBands[band + 1] - celt_mode()->eBands[band];
-    const int remainder = static_cast<int>(std::min(left, N0));
-    bits[band] += static_cast<int>(percoeff) * N0 + remainder;
-    left -= remainder;
-    const int N = N0 << LM;
-    const opus_int32 bit = static_cast<opus_int32>(bits[band]) + balance;
-    opus_int32 excess;
-    if (N > 1) {
-      excess = std::max(bit - cap[band], 0);
-      bits[band] = bit - excess;
-      ebits[band] = celt_base_fine_bits(band, bits[band], C, LM, *intensity, *dual_stereo, &fine_priority[band]);
-      bits[band] -= C * ebits[band] << 3;
-    } else {
-      excess = std::max(0, bit - (C << 3));
-      bits[band] = bit - excess;
-      ebits[band] = 0;
-      fine_priority[band] = 1;
-    }
-    if (excess > 0) {
-      const int extra_fine = std::min<int>(excess >> (stereo + 3), 8 - ebits[band]);
-      ebits[band] += extra_fine;
-      const int extra_bits = extra_fine * C << 3;
-      fine_priority[band] = extra_bits >= excess - balance;
-      excess -= extra_bits;
-    }
-    balance = excess;
-  }
-  *_balance = balance;
-  for (; band < end; ++band) {
+  *balance = distribute(codedBands, total - psum, *intensity, *dual_stereo, [&](int band, int shape, int fine, int priority) {
+    bits[band] = shape;
+    ebits[band] = fine;
+    fine_priority[band] = priority;
+  });
+  for (int band = codedBands; band < end; ++band) {
     ebits[band] = bits[band] >> stereo >> 3;
     bits[band] = 0;
     fine_priority[band] = ebits[band] < 1;
   }
   return codedBands;
-}
-
-static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, opus_int32 total, opus_int32* balance, int* pulses, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int encode, int prev, int signalBandwidth, const celt_band_distortion* distortion) {
-  total = std::max(total, 0);
-  constexpr int len = celt_default_nb_ebands;
-  int skip_start = start;
-  const int skip_rsv = total >= 1 << 3 ? 1 << 3 : 0;
-  total -= skip_rsv;
-  int intensity_rsv = 0;
-  int dual_stereo_rsv = 0;
-  if (C == 2) {
-    intensity_rsv = LOG2_FRAC_TABLE[end - start];
-    if (intensity_rsv > total) {
-      intensity_rsv = 0;
-    } else {
-      total -= intensity_rsv;
-      dual_stereo_rsv = total >= 1 << 3 ? 1 << 3 : 0;
-      total -= dual_stereo_rsv;
-    }
-  }
-  std::array<std::array<int, celt_default_nb_ebands>, 4> allocation_workspace;
-  auto& [bits1, bits2, thresh, trim_offset] = allocation_workspace;
-  auto& band_channel_width = bits1;
-  for (int band = start; band < end; ++band) {
-    const auto band_width = celt_mode()->eBands[band + 1] - celt_mode()->eBands[band];
-    const auto channel_min_bits = C << 3;
-    const auto band_min_bits = ((3 * band_width) << LM << 3) >> 4;
-    thresh[band] = std::max(channel_min_bits, band_min_bits);
-    band_channel_width[band] = C * band_width;
-    trim_offset[band] = band_channel_width[band] * (alloc_trim - 5 - LM) * (end - band - 1) * (1 << (LM + 3)) >> 6;
-    if ((band_width << LM) == 1) {
-      trim_offset[band] -= channel_min_bits;
-    }
-  }
-  const auto vector_bits = [&](int vector, int band, bool add_offset) {
-    int value = band_channel_width[band] * celt_mode()->allocVectors[vector * len + band] << LM >> 2;
-    if (value > 0) {
-      value = std::max(0, value + trim_offset[band]);
-    }
-    return value + (add_offset ? offsets[band] : 0);
-  };
-  int lo = 1;
-  int hi = celt_allocation_vector_count - 1;
-  for (; lo <= hi;) {
-    bool done = false;
-    int psum = 0;
-    const int mid = (lo + hi) >> 1;
-    for (int band = end; band-- > start;) {
-      const int value = vector_bits(mid, band, true);
-      if (value >= thresh[band] || done) {
-        done = true;
-        psum += std::min(value, cap[band]);
-      } else if (value >= C << 3) {
-        psum += C << 3;
-      }
-    }
-    if (psum > total) {
-      hi = mid - 1;
-    } else
-      lo = mid + 1;
-  }
-  hi = lo--;
-  for (int band = start; band < end; ++band) {
-    const int bits1j = vector_bits(lo, band, lo > 0);
-    int bits2j =
-        hi >= celt_allocation_vector_count ? std::max(0, cap[band] + trim_offset[band]) + offsets[band] : vector_bits(hi, band, true);
-    if (offsets[band] > 0) {
-      skip_start = band;
-    }
-    bits2j = std::max(0, bits2j - bits1j);
-    bits1[band] = bits1j;
-    bits2[band] = bits2j;
-  }
-  return interp_bits2pulses(start, end, skip_start, bits1.data(), bits2.data(), thresh.data(), cap, total, balance, skip_rsv, intensity,
-                            intensity_rsv, dual_stereo, dual_stereo_rsv, pulses, ebits, fine_priority, C, LM, ec, encode, prev,
-                            signalBandwidth, distortion);
 }
 
 static opus_int32 stereo_itheta(const celt_norm* X, const celt_norm* Y, int stereo, int N) {
@@ -17243,7 +17137,6 @@ static void silk_prepare_pitch_frames(const float* frame, int frame_length, int 
 }
 
 static void silk_init_encoder(silk_encoder_state_FLP* psEnc) {
-  psEnc->x_buf.release();
   zero_object(*psEnc);
   psEnc->sCmn.variable_HP_smth1_Q15 = silk_log_60_q15;
   psEnc->sCmn.first_frame_after_reset = 1;
@@ -17574,19 +17467,17 @@ static void silk_HP_variable_cutoff(silk_encoder_state_FLP state_Fxx[]) {
   }
 }
 
-static bool silk_setup_resamplers(silk_encoder_state_FLP* psEnc, int fs_kHz) {
+static void silk_setup_resamplers(silk_encoder_state_FLP* psEnc, int fs_kHz) {
   if (psEnc->sCmn.fs_kHz != fs_kHz) {
     if (psEnc->sCmn.fs_kHz == 0) {
       silk_resampler_init(&psEnc->sCmn.resampler_state, psEnc->sCmn.API_fs_Hz, fs_kHz * 1000, 1);
     } else {
-      if (!psEnc->x_buf.store_suffix())
-        return false;
       const opus_int32 buf_length_ms = (psEnc->sCmn.nb_subfr * 5 << 1) + 5;
       const opus_int32 old_buf_samples = buf_length_ms * psEnc->sCmn.fs_kHz;
       const opus_int32 new_buf_samples = buf_length_ms * fs_kHz;
       std::array<opus_int16, silk_max_resampler_reconfig_samples> resampled;
       std::array<float, 720> x_buffer;
-      psEnc->x_buf.unpack(x_buffer.data());
+      psEnc->x_buf.unpack(x_buffer.data(), x_buffer.size());
       silk_float2short_array(resampled.data(), x_buffer.data(), old_buf_samples);
       silk_resampler_state_struct temp_resampler_state{};
       silk_resampler_init(&temp_resampler_state, psEnc->sCmn.fs_kHz * 1000, psEnc->sCmn.API_fs_Hz, 0);
@@ -17598,7 +17489,6 @@ static bool silk_setup_resamplers(silk_encoder_state_FLP* psEnc, int fs_kHz) {
       psEnc->x_buf.write(resampled.data(), 0, static_cast<std::size_t>(new_buf_samples));
     }
   }
-  return true;
 }
 
 static void silk_setup_fs(silk_encoder_state_FLP* psEnc, int fs_kHz, int PacketSize_ms) {
@@ -17666,7 +17556,7 @@ static void silk_setup_complexity(silk_encoder_state* psEncC, int Complexity) {
   psEncC->Complexity = Complexity;
 }
 
-static bool silk_control_encoder(silk_encoder_state_FLP* psEnc, silk_EncControlStruct* encControl, const int allow_bw_switch, const int force_fs_kHz) {
+static void silk_control_encoder(silk_encoder_state_FLP* psEnc, silk_EncControlStruct* encControl, const int allow_bw_switch, const int force_fs_kHz) {
   psEnc->sCmn.useCBR = encControl->useCBR;
   psEnc->sCmn.API_fs_Hz = encControl->API_sampleRate;
   psEnc->sCmn.nChannelsInternal = encControl->nChannelsInternal;
@@ -17674,11 +17564,9 @@ static bool silk_control_encoder(silk_encoder_state_FLP* psEnc, silk_EncControlS
   if (force_fs_kHz) {
     fs_kHz = force_fs_kHz;
   }
-  if (!silk_setup_resamplers(psEnc, fs_kHz))
-    return false;
+  silk_setup_resamplers(psEnc, fs_kHz);
   silk_setup_fs(psEnc, fs_kHz, encControl->payloadSize_ms);
   silk_setup_complexity(&psEnc->sCmn, encControl->complexity);
-  return true;
 }
 
 constexpr bool silk_binary32_gains = FLT_EVAL_METHOD == 0 && std::numeric_limits<float>::is_iec559 &&
@@ -19050,7 +18938,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   std::array<opus_int8, silk_max_frame_length> frame_pulses;
   std::array<opus_int16, silk_max_frame_length> nsq_samples;
   const int lookahead = 5 * psEnc->sCmn.fs_kHz;
-  copy_n_items(psEnc->x_buf.base.data() + psEnc->sCmn.ltp_mem_length, static_cast<std::size_t>(lookahead), nsq_samples.data());
+  copy_n_items(psEnc->x_buf.samples.data() + psEnc->sCmn.ltp_mem_length, static_cast<std::size_t>(lookahead), nsq_samples.data());
   copy_n_items(input_buffer + 1, static_cast<std::size_t>(psEnc->sCmn.frame_length - lookahead), nsq_samples.data() + lookahead);
   for (int index = 0; index < lookahead; index += 5) {
     const int history_index = psEnc->sCmn.ltp_mem_length + index;
@@ -19351,7 +19239,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   *pnBytesOut = ((ec_tell(psRangeEnc) + 7) >> (3));
 }
 
-static bool silk_Encode(void* encState, silk_EncControlStruct* encControl, const opus_res* samplesIn, int nSamplesIn, ec_enc* psRangeEnc, opus_int32* nBytesOut, const int prefillFlag, funded_lbrr_packet* funding) {
+static void silk_Encode(void* encState, silk_EncControlStruct* encControl, const opus_res* samplesIn, int nSamplesIn, ec_enc* psRangeEnc, opus_int32* nBytesOut, const int prefillFlag, funded_lbrr_packet* funding) {
   int saved_payload_size_ms, saved_complexity;
   auto* psEnc = static_cast<silk_encoder*>(encState);
   auto* state_Fxx = silk_encoder_channel_states(psEnc);
@@ -19418,19 +19306,9 @@ static bool silk_Encode(void* encState, silk_EncControlStruct* encControl, const
     }
   };
   for (int n = 0; n < encControl->nChannelsInternal; ++n) {
-    if (!silk_control_encoder(&state_Fxx[n], encControl, psEnc->allowBandwidthSwitch, n == 1 ? state_Fxx[0].sCmn.fs_kHz : 0)) {
-      restore_prefill();
-      return false;
-    }
+    silk_control_encoder(&state_Fxx[n], encControl, psEnc->allowBandwidthSwitch, n == 1 ? state_Fxx[0].sCmn.fs_kHz : 0);
     if (psEnc->lbrr != nullptr && (state_Fxx[n].sCmn.first_frame_after_reset || duration_changed)) {
       psEnc->lbrr->channels[static_cast<std::size_t>(n)].flags.fill(0);
-    }
-  }
-  for (int n = 0; n < encControl->nChannelsInternal; ++n) {
-    const auto& state = state_Fxx[n].sCmn;
-    if ((state.frame_length != 320 || state.ltp_mem_length + 5 * state.fs_kHz != 400) && !state_Fxx[n].x_buf.store_suffix()) {
-      restore_prefill();
-      return false;
     }
   }
   if (psEnc->lbrr != nullptr) {
@@ -19697,7 +19575,6 @@ static bool silk_Encode(void* encState, silk_EncControlStruct* encControl, const
   restore_prefill();
   encControl->signalType = state_Fxx[0].sCmn.indices.signalType;
   encControl->offset = silk_Quantization_Offsets_Q10[state_Fxx[0].sCmn.indices.signalType >> 1][state_Fxx[0].sCmn.indices.quantOffsetType];
-  return true;
 }
 
 namespace {
@@ -19940,9 +19817,6 @@ void opus_encoder_destroy(OpusEncoder* st) noexcept {
     std::free(st->classical_leak.pending_pcm);
     if (encoder_uses_silk(st->application)) {
       auto* silk_enc = static_cast<silk_encoder*>(encoder_silk_state(st));
-      auto* channels = silk_encoder_channel_states(silk_enc);
-      for (int n = 0; n < st->channels; ++n)
-        channels[n].x_buf.release();
       std::free(silk_enc->lbrr);
     }
     std::free(st->voice_denoise);
