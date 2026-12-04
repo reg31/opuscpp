@@ -16648,7 +16648,6 @@ static void silk_resampler_private_AR2(opus_int32 S[], opus_int32 out_Q8[], cons
 }
 
 namespace {
-#if defined(OPUSCPP_HAS_SIMD)
 constexpr auto silk_resampler_frac_FIR_packed = [] {
   std::array<std::array<opus_int16, 8>, 12> rows{};
   for (std::size_t phase = 0; phase < rows.size(); ++phase)
@@ -16668,19 +16667,6 @@ static_assert([] {
   }
   return true;
 }());
-#else
-[[nodiscard]] constexpr auto resampler_frac_fir_12_q15(std::span<const opus_int16, 8> buffer, std::span<const opus_int16, 4> leading, std::span<const opus_int16, 4> trailing) noexcept -> opus_int32 {
-  auto acc = opus_int32{0};
-  for (auto tap = std::size_t{}; tap < 4; ++tap) {
-    acc += static_cast<opus_int32>(buffer[tap]) * static_cast<opus_int32>(leading[tap]);
-  }
-  for (auto tap = std::size_t{}; tap < 4; ++tap) {
-    acc += static_cast<opus_int32>(buffer[4 + tap]) * static_cast<opus_int32>(trailing[3 - tap]);
-  }
-  return acc;
-}
-#endif
-
 }
 
 template <int Order, bool CorrectThird = false, silk_fir_projection Projection = silk_fir_projection::pcm>
@@ -16882,66 +16868,45 @@ static int silk_interpolate_eight_avx2(opus_int16* out, const opus_int16* input,
 static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16* buf, opus_int32 max_index_Q16, opus_int32 index_increment_Q16) noexcept -> opus_int16* {
 #if defined(OPUSCPP_HAS_SIMD)
   constexpr int index_per_pair = 1 << 17;
-  if (index_increment_Q16 == 43691 && max_index_Q16 > 0 &&
-      max_index_Q16 <= silk_max_frame_length * index_per_pair && max_index_Q16 % index_per_pair == 0) {
-    const opuscpp_simd::FirThreePhases phases(silk_resampler_frac_FIR_packed[0].data(),
-                                              silk_resampler_frac_FIR_packed[8].data(),
-                                              silk_resampler_frac_FIR_packed[4].data());
-    const int input_count = max_index_Q16 / index_per_pair;
+  const auto interpolate = [&]<bool AdvanceThird>() noexcept {
+    constexpr int stride = AdvanceThird ? 2 : 1;
+    const auto* first = silk_resampler_frac_FIR_packed[0].data();
+    const auto* second = silk_resampler_frac_FIR_packed[AdvanceThird ? 8 : 4].data();
+    const auto* third = silk_resampler_frac_FIR_packed[AdvanceThird ? 4 : 8].data();
+    const opuscpp_simd::FirThreePhases phases(first, second, third);
+    const int input_count = max_index_Q16 / (stride << 16);
     int input = 0;
 #if defined(OPUSCPP_SIMD_NEON)
-    input = silk_interpolate_four_neon<true>(out, buf, input_count, silk_resampler_frac_FIR_packed[0].data(),
-                                             silk_resampler_frac_FIR_packed[8].data(), silk_resampler_frac_FIR_packed[4].data());
-    out += 3 * input;
+    input = silk_interpolate_four_neon<AdvanceThird>(out, buf, input_count, first, second, third);
 #elif defined(OPUSCPP_SIMD_AVX2)
-    input = silk_interpolate_eight_avx2(out, buf, input_count);
-    out += 3 * input;
+    if constexpr (AdvanceThird)
+      input = silk_interpolate_eight_avx2(out, buf, input_count);
 #endif
+    out += 3 * input;
     for (; input < input_count; ++input) {
-      const auto dots = phases(buf + 2 * input);
+      const auto dots = phases.template operator()<AdvanceThird>(buf + stride * input);
       out[0] = rounded_rshift_to_int16<15>(dots[0]);
       out[1] = rounded_rshift_to_int16<15>(dots[1]);
       out[2] = rounded_rshift_to_int16<15>(dots[2]);
       out += 3;
     }
     return out;
-  }
-  if (index_increment_Q16 == 21846 && max_index_Q16 > 0 &&
-      max_index_Q16 <= silk_max_frame_length * index_per_pair && max_index_Q16 % index_per_pair == 0) {
-    const opuscpp_simd::FirThreePhases phases(silk_resampler_frac_FIR_packed[0].data(),
-                                              silk_resampler_frac_FIR_packed[4].data(),
-                                              silk_resampler_frac_FIR_packed[8].data());
-    const int input_count = max_index_Q16 >> 16;
-    int input = 0;
-#if defined(OPUSCPP_SIMD_NEON)
-    input = silk_interpolate_four_neon<false>(out, buf, input_count, silk_resampler_frac_FIR_packed[0].data(),
-                                              silk_resampler_frac_FIR_packed[4].data(), silk_resampler_frac_FIR_packed[8].data());
-    out += 3 * input;
-#endif
-    for (; input < input_count; ++input) {
-      const auto dots = phases.template operator()<false>(buf + input);
-      out[0] = rounded_rshift_to_int16<15>(dots[0]);
-      out[1] = rounded_rshift_to_int16<15>(dots[1]);
-      out[2] = rounded_rshift_to_int16<15>(dots[2]);
-      out += 3;
-    }
-    return out;
+  };
+  if (max_index_Q16 > 0 && max_index_Q16 <= silk_max_frame_length * index_per_pair && max_index_Q16 % index_per_pair == 0) {
+    if (index_increment_Q16 == 43691)
+      return interpolate.template operator()<true>();
+    if (index_increment_Q16 == 21846)
+      return interpolate.template operator()<false>();
   }
 #endif
   for (opus_int32 index_Q16 = 0; index_Q16 < max_index_Q16; index_Q16 += index_increment_Q16) {
     const opus_int32 table_index =
         static_cast<opus_int32>(((index_Q16 & 0xFFFF) * static_cast<opus_int64>(static_cast<opus_int16>(12))) >> 16);
     const auto* buf_ptr = &buf[index_Q16 >> 16];
-#if defined(OPUSCPP_HAS_SIMD)
     const auto& weights = silk_resampler_frac_FIR_packed[table_index];
     opus_int32 res_Q15 = 0;
     for (std::size_t tap = 0; tap < weights.size(); ++tap)
       res_Q15 += static_cast<opus_int32>(buf_ptr[tap]) * weights[tap];
-#else
-    const auto leading = std::span<const opus_int16, 4>{silk_resampler_frac_FIR_12[table_index]};
-    const auto trailing = std::span<const opus_int16, 4>{silk_resampler_frac_FIR_12[11 - table_index]};
-    const opus_int32 res_Q15 = resampler_frac_fir_12_q15(std::span<const opus_int16, 8>{buf_ptr, 8}, leading, trailing);
-#endif
     *out++ = rounded_rshift_to_int16<15>(res_Q15);
   }
   return out;
