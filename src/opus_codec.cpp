@@ -719,8 +719,8 @@ static int hybrid_celt_funding_reserve(int LM, int channels, int end, int nomina
 static void celt_encoder_init(CeltEncoderInternal* st, opus_int32 sampling_rate, int channels);
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0);
 static void celt_encoder_reset_state(CeltEncoderInternal* st);
-static inline int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec,
-                                      opus_int16* pcm16 = nullptr);
+static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec,
+                               opus_int16* pcm16 = nullptr);
 static void celt_decoder_reset_state(CeltDecoderInternal* st);
 template <typename T>
 using numeric_blob_storage_t =
@@ -5046,9 +5046,6 @@ static int denormalise_bands(std::array<const celt_norm*, Channels> normalized, 
       }
     }
   }
-  if constexpr (Channels == 1) {
-    bound = std::max(bound, prefix);
-  }
   for (auto* channel : frequency) {
     zero_n_items(channel + bound, static_cast<std::size_t>(N - bound));
   }
@@ -8647,45 +8644,43 @@ template <typename Sample> static void deemphasis(celt_sig* const* in, Sample* p
 }
 
 static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* oldBandE, int start, int effEnd, int C, int CC, int isTransient, int LM, int downsample, int silence) {
-  int i, b;
   constexpr int overlap = celt_default_overlap;
   const int N = celt_short_mdct_size << LM;
   const int M = 1 << LM;
   const int B = isTransient ? M : 1;
   const int shift = isTransient ? celt_max_lm : celt_max_lm - LM;
-  if (CC == C && C == 2) {
-    auto* freq1 = X + N;
+  auto* freq1 = X + N;
+  const auto backward = [&](celt_norm* freq, celt_sig* out, int live_bins) {
+    for (int b = 0; b < B; b++) {
+      clt_mdct_backward_c(&celt_mode()->mdct, &freq[b], out + celt_short_mdct_size * b, celt_mode()->window, overlap, shift, B, live_bins);
+    }
+  };
+  if (C == 2) {
     const int live_bins = denormalise_bands<2>({X, freq1}, {X, freq1}, {oldBandE, oldBandE + celt_default_nb_ebands}, start, effEnd, M, downsample, silence);
-    for (b = 0; b < B; b++) {
-      clt_mdct_backward_c(&celt_mode()->mdct, &X[b], out_syn[0] + celt_short_mdct_size * b, celt_mode()->window, overlap, shift, B, live_bins);
-      clt_mdct_backward_c(&celt_mode()->mdct, &freq1[b], out_syn[1] + celt_short_mdct_size * b, celt_mode()->window, overlap, shift, B, live_bins);
+    if (CC == 2) {
+      backward(X, out_syn[0], live_bins);
+      backward(freq1, out_syn[1], live_bins);
+      return;
+    }
+    for (int i = 0; i < N; i++) {
+      X[i] = (((.5f * (X[i]))) + ((.5f * (freq1[i]))));
     }
   } else {
     denormalise_bands<1>({X}, {X}, {oldBandE}, start, effEnd, M, downsample, silence);
-    if (CC != C) {
-      if (CC == 2) {
-        for (b = 0; b < B; b++) {
-          clt_mdct_backward_dual_history_c(&celt_mode()->mdct, &X[b], out_syn[0] + celt_short_mdct_size * b, out_syn[1] + celt_short_mdct_size * b, celt_mode()->window, overlap,
-                                           shift, B);
-        }
-        return;
+    if (CC == 2) {
+      for (int b = 0; b < B; b++) {
+        clt_mdct_backward_dual_history_c(&celt_mode()->mdct, &X[b], out_syn[0] + celt_short_mdct_size * b, out_syn[1] + celt_short_mdct_size * b, celt_mode()->window, overlap,
+                                         shift, B);
       }
-      auto* freq2 = out_syn[0] + overlap / 2;
-      denormalise_bands<1>({X + N}, {freq2}, {oldBandE + celt_default_nb_ebands}, start, effEnd, M, downsample, silence);
-      for (i = 0; i < N; i++) {
-        X[i] = (((.5f * (X[i]))) + ((.5f * (freq2[i]))));
-      }
-    }
-    for (b = 0; b < B; b++) {
-      clt_mdct_backward_c(&celt_mode()->mdct, &X[b], out_syn[0] + celt_short_mdct_size * b, celt_mode()->window, overlap, shift, B);
+      return;
     }
   }
+  backward(X, out_syn[0], -1);
 }
 
 constexpr int celt_decode_buffer_size = 2048, celt_plc_max_period = 1024, celt_lpc_order = 24;
-constexpr int celt_plc_scratch_samples = celt_plc_max_period + celt_lpc_order;
-static_assert(celt_plc_scratch_samples >= celt_decode_buffer_size / 2 &&
-              celt_plc_scratch_samples <= celt_max_channels * celt_max_frame_samples);
+static_assert(celt_plc_max_period >= celt_decode_buffer_size / 2 &&
+              celt_plc_max_period <= celt_max_channels * celt_max_frame_samples);
 constexpr int celt_plc_max_pitch_period = 720;
 static void _celt_lpc(opus_val16* _lpc, const opus_val32* ac, int p) {
   opus_val32 error = ac[0];
@@ -8737,33 +8732,25 @@ static std::array<opus_val32, 2> celt_fir_c(const opus_val16* x, const opus_val1
   return energy;
 }
 
-template <typename Source>
-static opus_val32 celt_iir(Source&& _x, const opus_val16* den, opus_val32* _y, int N, opus_val16* mem) {
-  const auto input = [&](int index) noexcept -> opus_val32 {
-    if constexpr (std::is_invocable_r_v<opus_val32, Source&, int>) {
-      return _x(index);
-    } else {
-      return _x[index];
-    }
-  };
+template <typename Excitation>
+static opus_val32 celt_iir(Excitation&& excitation, const opus_val16* den, opus_val32* _y, int N) {
   std::array<opus_val16, celt_lpc_order> rden;
   std::array<opus_val16, 2 * celt_lpc_order> y;
   std::reverse_copy(den, den + celt_lpc_order, rden.begin());
   for (int index = 0; index < celt_lpc_order; ++index) {
-    y[index] = -mem[celt_lpc_order - 1 - index];
+    y[index] = -_y[index - celt_lpc_order];
     y[index + celt_lpc_order] = y[index];
   }
   opus_val32 reconstruction_energy = 0;
   int pos = 0;
-  int i = 0;
-  for (; i < N - 3; i += 4) {
+  for (int i = 0; i < N - 3; i += 4) {
     auto* history = y.data() + pos;
     zero_n_items(history + celt_lpc_order, 4);
     std::array<opus_val32, 4> sum;
-    sum[0] = input(i);
-    sum[1] = input(i + 1);
-    sum[2] = input(i + 2);
-    sum[3] = input(i + 3);
+    sum[0] = excitation(i);
+    sum[1] = excitation(i + 1);
+    sum[2] = excitation(i + 2);
+    sum[3] = excitation(i + 3);
     xcorr_kernel_c(rden.data(), history, sum, celt_lpc_order);
     history[celt_lpc_order] = -(sum[0]);
     _y[i] = sum[0];
@@ -8787,9 +8774,6 @@ static opus_val32 celt_iir(Source&& _x, const opus_val16* den, opus_val32* _y, i
     pos += 4;
     if (pos == celt_lpc_order)
       pos = 0;
-  }
-  for (i = 0; i < celt_lpc_order; i++) {
-    mem[i] = _y[N - i - 1];
   }
   return reconstruction_energy;
 }
@@ -8916,18 +8900,15 @@ static void celt_apply_postfilter(CeltDecoderInternal* st, celt_sig* const* out_
   }
   const bool retain_previous = !zero_gains && LM == 0;
   st->postfilter_period_old = retain_previous ? st->postfilter_period : target_period;
-  st->postfilter_gain_old = zero_gains ? opus_val16{0} : retain_previous ? st->postfilter_gain
-                                                                         : target_gain;
+  st->postfilter_gain_old = retain_previous ? st->postfilter_gain : target_gain;
   st->postfilter_tapset_old = retain_previous ? st->postfilter_tapset : target_tapset;
   st->postfilter_period = target_period;
-  st->postfilter_gain = zero_gains ? opus_val16{0} : target_gain;
+  st->postfilter_gain = target_gain;
   st->postfilter_tapset = target_tapset;
 }
 
-static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, int pitch_index, int exc_length, opus_val16 fade, bool update_lpc, opus_val16* exc_storage) {
+static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, int pitch_index, int exc_length, opus_val16 fade, bool update_lpc, opus_val16* exc) {
   constexpr int history_size = celt_decode_buffer_size;
-  std::array<opus_val16, celt_lpc_order> lpc_mem;
-  auto* exc = exc_storage + celt_lpc_order;
   opus_val16 decay, attenuation;
   opus_val32 S1 = 0;
   if (update_lpc) {
@@ -8967,11 +8948,8 @@ static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, 
     ++excitation_phase;
     return sample;
   };
-  for (int i = 0; i < celt_lpc_order; ++i) {
-    lpc_mem[i] = buf[history_size - N - 1 - i];
-  }
   {
-    const opus_val32 S2 = celt_iir(excitation, lpc, buf + history_size - N, extrapolation_len, lpc_mem.data());
+    const opus_val32 S2 = celt_iir(excitation, lpc, buf + history_size - N, extrapolation_len);
     if (!(S1 > 0.2f * S2)) {
       zero_n_items(buf + history_size - N, static_cast<std::size_t>(extrapolation_len));
     } else if (S1 < S2) {
@@ -9007,16 +8985,14 @@ static inline int celt_plc_pitch_search(CeltDecoderInternal* st, const celt_deco
                                                   2048 - celt_plc_max_pitch_period, celt_plc_max_pitch_period - 100);
 }
 
-static void celt_consume_pending_fold(CeltDecoderInternal* st, celt_sig* scratch) {
+static void celt_consume_pending_fold(CeltDecoderInternal* st) {
   constexpr auto overlap = celt_default_overlap;
   constexpr auto H = celt_decode_buffer_size;
   std::array<opus_val32, celt_default_overlap> filter_storage;
   auto* etmp = filter_storage.data();
-  const int prior_count = st->postfilter_gain == 0 ? 0 : std::max(static_cast<int>(st->postfilter_period), 15) + 2;
   for (int channel = 0; channel < st->channels; ++channel) {
     auto* stored = celt_storage(st) + channel * celt_decoder_channel_storage;
-    copy_n_items(stored + H - prior_count, static_cast<std::size_t>(prior_count + overlap), scratch + celt_plc_max_period - prior_count);
-    comb_filter(etmp, scratch + celt_plc_max_period, st->postfilter_period_old, st->postfilter_period, overlap,
+    comb_filter(etmp, stored + H, st->postfilter_period_old, st->postfilter_period, overlap,
                 -st->postfilter_gain_old, -st->postfilter_gain, st->postfilter_tapset_old, st->postfilter_tapset, 0);
     for (int i = 0; i < overlap / 2; ++i)
       stored[H + i] =
@@ -9040,13 +9016,11 @@ static void celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_
     auto decay = static_cast<celt_glog>((1 << LM) * .0625f);
     if (st->last_frame_type != 2)
       decay += std::max<celt_glog>(1.f, std::min(160, loss_duration) * .0625f);
+    auto seed = st->rng;
     for (int c = 0; c < C; ++c) {
       for (int i = start; i < end; i++) {
         oldBandE[c * nbEBands + i] = std::max(backgroundLogE[c * nbEBands + i], oldBandE[c * nbEBands + i] - decay);
       }
-    }
-    auto seed = st->rng;
-    for (int c = 0; c < C; c++) {
       for (int i = start; i < effEnd; i++) {
         const int boffs = N * c + (eBands[i] << LM);
         const int blen = (eBands[i + 1] - eBands[i]) << LM;
@@ -9082,7 +9056,7 @@ static void celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_
 #if defined(OPUSCPP_SIMD_AVX2) && (defined(__GNUC__) || defined(__clang__))
 [[gnu::aligned(128)]]
 #endif
-static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16) {
+static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16) {
   ec_dec _dec;
   const int CC = st->channels;
   const int C = st->stream_channels;
@@ -9091,7 +9065,7 @@ static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char
   const int start = st->start;
   const int end = st->end;
   int intensity = 0, dual_stereo = 0;
-  const int LM = celt_frame_lm(frame_size);
+  const int LM = celt_frame_lm(frame_size * st->downsample);
   const int M = 1 << LM;
   const int N = M * celt_short_mdct_size;
   std::array<celt_norm, celt_max_channels * celt_max_frame_samples> spectrum;
@@ -9100,13 +9074,13 @@ static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char
   auto *oldBandE = decoder.oldBandE, *oldLogE = decoder.oldLogE, *oldLogE2 = decoder.oldLogE2, *backgroundLogE = decoder.backgroundLogE;
   if (data == nullptr || len <= 1) {
     if (st->last_frame_type == 3 && (st->loss_duration >= 40 || st->start != 0 || st->skip_plc))
-      celt_consume_pending_fold(st, spectrum.data());
+      celt_consume_pending_fold(st);
     celt_decode_lost(st, N, LM, decoder, spectrum.data());
     deemphasis(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
-    return frame_size / st->downsample;
+    return frame_size;
   }
   if (st->last_frame_type == 3)
-    celt_consume_pending_fold(st, spectrum.data());
+    celt_consume_pending_fold(st);
   if (st->loss_duration == 0) {
     st->skip_plc = 0;
   }
@@ -9216,11 +9190,7 @@ static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char
   }
   st->loss_duration = 0;
   st->last_frame_type = 1;
-  return ec_tell(dec) > 8 * len ? -3 : frame_size / st->downsample;
-}
-
-static inline int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16) {
-  return celt_decode_with_ec_body(st, data, len, pcm, frame_size * st->downsample, dec, pcm16);
+  return ec_tell(dec) > 8 * len ? -3 : frame_size;
 }
 template <bool AtEnd> static int ec_write_byte(ec_enc* _this, unsigned _value) {
   if (_this->offs + _this->end_offs >= _this->storage) {
@@ -13848,22 +13818,26 @@ static void silk_ResetDecoder(void* decState) {
 }
 
 static void silk_resampler_private_up2_HQ(opus_int32* S, opus_int16* out, const opus_int16* in, opus_int32 len);
-static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16* buf, opus_int32 max_index_Q16, opus_int32 index_increment_Q16) noexcept -> opus_int16*;
+template <int MaxBatch = silk_max_resampler_batch_size>
+static void silk_resampler_private_IIR_FIR(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen, opus_int32 batch);
+
+template <typename Process>
+static void silk_resampler_segments(silk_resampler_state_struct& S, const opus_int16* in, opus_int32 inLen, Process&& process) {
+  const int nSamples = S.Fs_in_kHz - S.inputDelay;
+  std::memcpy(S.delayBuf + S.inputDelay, in, static_cast<std::size_t>(nSamples * sizeof(opus_int16)));
+  process(S.delayBuf, &in[nSamples]);
+  std::memcpy(S.delayBuf, &in[inLen - S.inputDelay], static_cast<std::size_t>(S.inputDelay * sizeof(opus_int16)));
+}
 
 static void
 silk_resample_decoder_3x(silk_resampler_state_struct& resampler, std::span<opus_int16, OPUS_FRAME_SIZE_20MS> resampled,
                          const opus_int16* input, int input_samples) {
-  std::array<opus_int16, 2 * silk_max_frame_length + 8> upsampled;
   auto* delayed = resampled.data() + resampled.size() - input_samples;
-  const int head = resampler.Fs_in_kHz - resampler.inputDelay;
-  copy_n_items(input, static_cast<std::size_t>(head), resampler.delayBuf + resampler.inputDelay);
-  copy_n_items(resampler.delayBuf, static_cast<std::size_t>(resampler.Fs_in_kHz), delayed);
-  copy_n_items(input + head, static_cast<std::size_t>(input_samples - resampler.Fs_in_kHz), delayed + resampler.Fs_in_kHz);
-  copy_n_items(resampler.sFIR.i16, 8, upsampled.data());
-  silk_resampler_private_up2_HQ(resampler.sIIR, upsampled.data() + 8, delayed, input_samples);
-  silk_resampler_private_IIR_FIR_INTERPOL(resampled.data(), upsampled.data(), wrap_shift_left(input_samples, 17), resampler.invRatio_Q16);
-  copy_n_items(upsampled.data() + 2 * input_samples, 8, resampler.sFIR.i16);
-  copy_n_items(input + input_samples - resampler.inputDelay, static_cast<std::size_t>(resampler.inputDelay), resampler.delayBuf);
+  silk_resampler_segments(resampler, input, input_samples, [&](const opus_int16* head, const opus_int16* rest) {
+    copy_n_items(head, static_cast<std::size_t>(resampler.Fs_in_kHz), delayed);
+    copy_n_items(rest, static_cast<std::size_t>(input_samples - resampler.Fs_in_kHz), delayed + resampler.Fs_in_kHz);
+    silk_resampler_private_IIR_FIR<silk_max_frame_length>(&resampler, resampled.data(), delayed, input_samples, input_samples);
+  });
 }
 
 static void
@@ -15713,7 +15687,6 @@ constexpr std::array<std::array<opus_int16, 8 / 2>, 12> silk_resampler_frac_FIR_
   return output_hz * 6 == input_hz ? silk_resampler_ratio_config{1, 36, silk_Resampler_1_6_COEFS} : silk_resampler_ratio_config{0, 0, {}};
 }
 
-static void silk_resampler_private_IIR_FIR(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen);
 enum class silk_fir_projection {
   pcm,
   left,
@@ -15803,41 +15776,47 @@ void silk_resampler_init(silk_resampler_state_struct* S, opus_int32 Fs_Hz_in, op
 }
 
 void silk_resampler(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen) {
-  int nSamples = S->Fs_in_kHz - S->inputDelay;
-  std::memcpy(S->delayBuf + S->inputDelay, in, static_cast<std::size_t>(nSamples * sizeof(opus_int16)));
-  switch (S->resampler_function) {
-  case (1):
-    silk_resampler_private_up2_HQ(S->sIIR, out, S->delayBuf, S->Fs_in_kHz);
-    silk_resampler_private_up2_HQ(S->sIIR, &out[S->Fs_out_kHz], &in[nSamples], inLen - S->Fs_in_kHz);
-    break;
-  case (2):
-    silk_resampler_private_IIR_FIR(S, out, S->delayBuf, S->Fs_in_kHz);
-    silk_resampler_private_IIR_FIR(S, &out[S->Fs_out_kHz], &in[nSamples], inLen - S->Fs_in_kHz);
-    break;
-  case (3):
-    if (S->FIR_Order == 36 && S->invRatio_Q16 == (3 << 16)) {
-      silk_resampler_private_down_FIR<true>(S, out, S->delayBuf, S->Fs_in_kHz);
-      silk_resampler_private_down_FIR<true>(S, &out[S->Fs_out_kHz], &in[nSamples], inLen - S->Fs_in_kHz);
-    } else {
-      silk_resampler_private_down_FIR<false>(S, out, S->delayBuf, S->Fs_in_kHz);
-      silk_resampler_private_down_FIR<false>(S, &out[S->Fs_out_kHz], &in[nSamples], inLen - S->Fs_in_kHz);
+  silk_resampler_segments(*S, in, inLen, [&](const opus_int16* delayed, const opus_int16* rest) {
+    const auto both = [&](auto&& filter) {
+      filter(out, delayed, S->Fs_in_kHz);
+      filter(&out[S->Fs_out_kHz], rest, inLen - S->Fs_in_kHz);
+    };
+    switch (S->resampler_function) {
+    case (1):
+      return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) { silk_resampler_private_up2_HQ(S->sIIR, o, i, n); });
+    case (2):
+      return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) { silk_resampler_private_IIR_FIR(S, o, i, n, S->Fs_in_kHz * 10); });
+    case (3):
+      if (S->FIR_Order == 36 && S->invRatio_Q16 == (3 << 16))
+        return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) { silk_resampler_private_down_FIR<true>(S, o, i, n); });
+      return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) { silk_resampler_private_down_FIR<false>(S, o, i, n); });
+    default:
+      both([](opus_int16* o, const opus_int16* i, opus_int32 n) { std::memcpy(o, i, static_cast<std::size_t>(n * sizeof(opus_int16))); });
     }
-    break;
-  default:
-    std::memcpy(out, S->delayBuf, static_cast<std::size_t>(S->Fs_in_kHz * sizeof(opus_int16)));
-    std::memcpy(&out[S->Fs_out_kHz], &in[nSamples], static_cast<std::size_t>((inLen - S->Fs_in_kHz) * sizeof(opus_int16)));
+  });
+}
+
+template <std::size_t Capacity, int Stride = 1, opus_int32 Remainder = 0, typename T, typename Process>
+static void silk_resampler_batches(T* history, int order, const opus_int16* in, opus_int32 inLen, opus_int32 batch, Process&& process) {
+  opus_int32 nSamplesIn = 0;
+  std::array<T, Capacity> buf;
+  std::memcpy(buf.data(), history, static_cast<std::size_t>(order * sizeof(T)));
+  for (; inLen > Remainder;) {
+    nSamplesIn = std::min(inLen, batch);
+    process(buf.data(), in, nSamplesIn);
+    in += nSamplesIn;
+    inLen -= nSamplesIn;
+    if (inLen > Remainder) {
+      std::memcpy(buf.data(), buf.data() + Stride * nSamplesIn, static_cast<std::size_t>(order * sizeof(T)));
+    }
   }
-  std::memcpy(S->delayBuf, &in[inLen - S->inputDelay], static_cast<std::size_t>(S->inputDelay * sizeof(opus_int16)));
+  std::memcpy(history, buf.data() + Stride * nSamplesIn, static_cast<std::size_t>(order * sizeof(T)));
 }
 
 static void silk_resampler_down2_3(opus_int32* S, opus_int16* out, const opus_int16* in, opus_int32 inLen) {
-  opus_int32 nSamplesIn = 0;
-  std::array<opus_int32, (10 * 48) + 4> buf;
-  std::memcpy(buf.data(), S, static_cast<std::size_t>(4 * sizeof(opus_int32)));
-  for (; inLen > 0;) {
-    nSamplesIn = std::min(inLen, 10 * 48);
-    silk_resampler_private_AR2(&S[4], buf.data() + 4, in, silk_Resampler_2_3_COEFS_LQ.data(), nSamplesIn);
-    auto* buf_ptr = buf.data();
+  silk_resampler_batches<(10 * 48) + 4>(S, 4, in, inLen, 10 * 48, [&](opus_int32* buf, const opus_int16* batch, opus_int32 nSamplesIn) {
+    silk_resampler_private_AR2(&S[4], buf + 4, batch, silk_Resampler_2_3_COEFS_LQ.data(), nSamplesIn);
+    auto* buf_ptr = buf;
     for (opus_int32 counter = nSamplesIn; counter > 2; counter -= 3, buf_ptr += 3) {
       auto res_Q6 = silk_mul_wb(buf_ptr[0], silk_Resampler_2_3_COEFS_LQ[2]);
       res_Q6 = silk_mla_wb(res_Q6, buf_ptr[1], silk_Resampler_2_3_COEFS_LQ[3]);
@@ -15851,13 +15830,7 @@ static void silk_resampler_down2_3(opus_int32* S, opus_int16* out, const opus_in
       res_Q6 = silk_mla_wb(res_Q6, buf_ptr[4], silk_Resampler_2_3_COEFS_LQ[2]);
       *out++ = rounded_rshift_to_int16<6>(res_Q6);
     }
-    in += nSamplesIn;
-    inLen -= nSamplesIn;
-    if (inLen > 0) {
-      std::memcpy(buf.data(), buf.data() + nSamplesIn, static_cast<std::size_t>(4 * sizeof(opus_int32)));
-    }
-  }
-  std::memcpy(S, buf.data() + nSamplesIn, static_cast<std::size_t>(4 * sizeof(opus_int32)));
+  });
 }
 
 static void silk_resampler_private_AR2(opus_int32 S[], opus_int32 out_Q8[], const opus_int16 in[], const opus_int16 A_Q14[], opus_int32 len) {
@@ -15958,41 +15931,27 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
   return out;
 }
 
-static auto silk_resampler_private_down_FIR_INTERPOL(opus_int16* out, const opus_int32* buf, const opus_int16* FIR_Coefs, int FIR_Order, int FIR_Fracs, opus_int32 max_index_Q16, opus_int32 index_increment_Q16) noexcept -> opus_int16* {
-  switch (FIR_Order) {
-  case 18:
-    return silk_resampler_down_FIR_kernel<18>(out, buf, FIR_Coefs, FIR_Fracs, max_index_Q16, index_increment_Q16);
-  case 24:
-    return silk_resampler_down_FIR_kernel<24>(out, buf, FIR_Coefs, FIR_Fracs, max_index_Q16, index_increment_Q16);
-  default:
-    return silk_resampler_down_FIR_kernel<36>(out, buf, FIR_Coefs, FIR_Fracs, max_index_Q16, index_increment_Q16);
-  }
-}
-
 template <bool CorrectThird, silk_fir_projection Projection>
 static void silk_resampler_private_down_FIR(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen, silk_fir_joint_scratch* joint) {
-  opus_int32 nSamplesIn = 0;
-  std::array<opus_int32, silk_max_resampler_batch_size + silk_max_resampler_fir_order> buf;
-  std::memcpy(buf.data(), S->sFIR.i32, static_cast<std::size_t>(S->FIR_Order * sizeof(opus_int32)));
   const auto* FIR_Coefs = &S->Coefs[2];
   const opus_int32 index_increment_Q16 = S->invRatio_Q16;
-  for (; inLen > 1;) {
-    nSamplesIn = std::min(inLen, S->Fs_in_kHz * 10);
-    silk_resampler_private_AR2(S->sIIR, buf.data() + S->FIR_Order, in, S->Coefs, nSamplesIn);
+  constexpr auto capacity = std::size_t{silk_max_resampler_batch_size + silk_max_resampler_fir_order};
+  silk_resampler_batches<capacity, 1, 1>(S->sFIR.i32, S->FIR_Order, in, inLen, S->Fs_in_kHz * 10, [&](opus_int32* buf, const opus_int16* batch, opus_int32 nSamplesIn) {
+    silk_resampler_private_AR2(S->sIIR, buf + S->FIR_Order, batch, S->Coefs, nSamplesIn);
     const opus_int32 max_index_Q16 = wrap_shift_left(nSamplesIn, 16);
+    const auto kernel = [&]<int Order, bool Third = false>(const int FIR_Fracs, const opus_int32 increment_Q16) noexcept {
+      out = silk_resampler_down_FIR_kernel<Order, Third, Projection>(out, buf, FIR_Coefs, FIR_Fracs, max_index_Q16, increment_Q16, joint);
+    };
     if constexpr (CorrectThird) {
-      out = silk_resampler_down_FIR_kernel<36, true, Projection>(out, buf.data(), FIR_Coefs, 1, max_index_Q16, 3 << 16, joint);
+      kernel.template operator()<36, true>(1, 3 << 16);
+    } else if (S->FIR_Order == 18) {
+      kernel.template operator()<18>(S->FIR_Fracs, index_increment_Q16);
+    } else if (S->FIR_Order == 24) {
+      kernel.template operator()<24>(S->FIR_Fracs, index_increment_Q16);
     } else {
-      out = silk_resampler_private_down_FIR_INTERPOL(out, buf.data(), FIR_Coefs, S->FIR_Order, S->FIR_Fracs, max_index_Q16,
-                                                     index_increment_Q16);
+      kernel.template operator()<36>(S->FIR_Fracs, index_increment_Q16);
     }
-    in += nSamplesIn;
-    inLen -= nSamplesIn;
-    if (inLen > 1) {
-      std::memcpy(buf.data(), buf.data() + nSamplesIn, static_cast<std::size_t>(S->FIR_Order * sizeof(opus_int32)));
-    }
-  }
-  std::memcpy(S->sFIR.i32, buf.data() + nSamplesIn, static_cast<std::size_t>(S->FIR_Order * sizeof(opus_int32)));
+  });
 }
 
 static void silk_resampler_joint(silk_resampler_state_struct& left, silk_resampler_state_struct& right, opus_int16* left_out,
@@ -16140,23 +16099,14 @@ static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16*
   return out;
 }
 
-static void silk_resampler_private_IIR_FIR(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen) {
-  opus_int32 nSamplesIn = 0;
-  std::array<opus_int16, 2 * silk_max_resampler_batch_size + 8> buf;
-  std::memcpy(buf.data(), S->sFIR.i16, static_cast<std::size_t>(8 * sizeof(opus_int16)));
+template <int MaxBatch>
+static void silk_resampler_private_IIR_FIR(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen, opus_int32 batch) {
   const opus_int32 index_increment_Q16 = S->invRatio_Q16;
-  for (; inLen > 0;) {
-    nSamplesIn = std::min(inLen, S->Fs_in_kHz * 10);
-    silk_resampler_private_up2_HQ(S->sIIR, buf.data() + 8, in, nSamplesIn);
+  silk_resampler_batches<2 * MaxBatch + 8, 2>(S->sFIR.i16, 8, in, inLen, batch, [&](opus_int16* buf, const opus_int16* batch_in, opus_int32 nSamplesIn) {
+    silk_resampler_private_up2_HQ(S->sIIR, buf + 8, batch_in, nSamplesIn);
     const opus_int32 max_index_Q16 = wrap_shift_left(nSamplesIn, 16 + 1);
-    out = silk_resampler_private_IIR_FIR_INTERPOL(out, buf.data(), max_index_Q16, index_increment_Q16);
-    in += nSamplesIn;
-    inLen -= nSamplesIn;
-    if (inLen > 0) {
-      std::memcpy(buf.data(), buf.data() + (nSamplesIn << 1), static_cast<std::size_t>(8 * sizeof(opus_int16)));
-    }
-  }
-  std::memcpy(S->sFIR.i16, buf.data() + (nSamplesIn << 1), static_cast<std::size_t>(8 * sizeof(opus_int16)));
+    out = silk_resampler_private_IIR_FIR_INTERPOL(out, buf, max_index_Q16, index_increment_Q16);
+  });
 }
 
 static void silk_resampler_private_up2_HQ(opus_int32* S, opus_int16* out, const opus_int16* in, opus_int32 len) {
@@ -17582,12 +17532,6 @@ static double silk_energy_FLP(const float* data, int dataSize) {
   return silk_inner_product_FLP_c(data, data, dataSize);
 }
 
-constexpr int silk_pitch_8k_subframe_samples = 5 * 8;
-
-static inline double silk_pitch_energy_40_FLP(const float* data) {
-  return silk_energy_FLP(data, silk_pitch_8k_subframe_samples);
-}
-
 static auto silk_pitch_search_stage3(const float frame[], const int lag, const int min_lag, const int max_lag, const int sf_length, const int nb_subfr, const int complexity) -> std::array<int, 2> {
   constexpr int lag_span = 5;
   const int start_lag = std::max(lag - 2, min_lag);
@@ -17664,7 +17608,7 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
     const int frame_length = (20 + 5 * nb_subfr) * Fs_kHz;
     const int frame_length_4kHz = (20 + 5 * nb_subfr) * 4;
     const int frame_length_8kHz = (20 + 5 * nb_subfr) * 8;
-    constexpr int sf_length_4kHz = 20, sf_length_8kHz = silk_pitch_8k_subframe_samples;
+    constexpr int sf_length_4kHz = 20, sf_length_8kHz = 5 * 8;
     std::array<float, 40 * 8> frame_8kHz;
     std::array<opus_int16, 40 * silk_max_fs_kHz> resample_workspace;
     auto* candidate_map = resample_workspace.data();
@@ -17681,7 +17625,7 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
       celt_pitch_xcorr(target_4k, target_4k - max_lag_4kHz, coarse_cross_correlations.data(), sf_length_8kHz,
                        max_lag_4kHz - min_lag_4kHz + 1);
       auto cross_corr = static_cast<double>(coarse_cross_correlations[max_lag_4kHz - min_lag_4kHz]);
-      auto normalizer = silk_pitch_energy_40_FLP(target_4k) + silk_pitch_energy_40_FLP(basis) + sf_length_8kHz * 4000.0f;
+      auto normalizer = silk_energy_FLP(target_4k, sf_length_8kHz) + silk_energy_FLP(basis, sf_length_8kHz) + sf_length_8kHz * 4000.0f;
       lag_correlations[min_lag_4kHz] += static_cast<float>(2 * cross_corr / normalizer);
       for (int d = min_lag_4kHz + 1; d <= max_lag_4kHz; ++d) {
         --basis;
@@ -17732,13 +17676,13 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
     zero_n_items(lag_correlations.data(), lag_correlations.size());
     auto* target_8k = Fs_kHz == 8 ? &frame[(4 * 5) * 8] : &frame_8kHz[(4 * 5) * 8];
     for (int k = 0; k < nb_subfr; ++k) {
-      const double target_energy = silk_pitch_energy_40_FLP(target_8k) + 1.0;
+      const double target_energy = silk_energy_FLP(target_8k, sf_length_8kHz) + 1.0;
       for (int j = 0; j < expanded_count; ++j) {
         const int d = candidate_map[j];
         const auto* basis = target_8k - d;
         const double cross_corr = silk_inner_product_FLP_c(basis, target_8k, sf_length_8kHz);
         if (cross_corr > 0.0f) {
-          const double basis_energy = silk_pitch_energy_40_FLP(basis);
+          const double basis_energy = silk_energy_FLP(basis, sf_length_8kHz);
           lag_correlations[k * pitch_stage2_cols + d] = static_cast<float>(2 * cross_corr / (basis_energy + target_energy));
         }
       }
@@ -17787,23 +17731,19 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
     }
   }
   result.correlation = static_cast<float>(best_correlation / nb_subfr);
+  auto codebook = stage2_codebook;
   if (Fs_kHz > 8) {
     lag = Fs_kHz == 12 ? rounded_i16_product_shift<1>(lag, 3) : wrap_shift_left(lag, 1);
     lag = std::clamp(lag, min_lag, max_lag);
     const auto stage3 = silk_pitch_search_stage3(frame, lag, min_lag, max_lag, sf_length, nb_subfr, complexity);
-    const int lag_new = stage3[0];
+    lag = stage3[0];
     best_contour = stage3[1];
-    const auto stage3_codebook = silk_stage3_pitch_codebook_view(nb_subfr, complexity);
-    for (int k = 0; k < nb_subfr; ++k) {
-      result.lags[k] = std::clamp(lag_new + stage3_codebook.at(k, best_contour), min_lag, 18 * Fs_kHz);
-    }
-    result.lag_index = static_cast<opus_int16>(lag_new - min_lag);
-  } else {
-    for (int k = 0; k < nb_subfr; ++k) {
-      result.lags[k] = std::clamp(lag + stage2_codebook.at(k, best_contour), min_lag_8kHz, 18 * 8);
-    }
-    result.lag_index = static_cast<opus_int16>(lag - min_lag_8kHz);
+    codebook = silk_stage3_pitch_codebook_view(nb_subfr, complexity);
   }
+  for (int k = 0; k < nb_subfr; ++k) {
+    result.lags[k] = std::clamp(lag + codebook.at(k, best_contour), min_lag, 18 * Fs_kHz);
+  }
+  result.lag_index = static_cast<opus_int16>(lag - min_lag);
   result.contour_index = static_cast<opus_uint8>(best_contour);
   result.voiced = true;
   return result;
@@ -17972,10 +17912,10 @@ static float silk_burg_modified_FLP(float A[], const float x[], const float minI
       CAb[n - k + 1] += rc * tmp1;
     }
   }
+  for (int index = 0; index < D; ++index) {
+    A[index] = static_cast<float>(-Af[index]);
+  }
   if (reached_max_gain) {
-    for (int index = 0; index < D; ++index) {
-      A[index] = static_cast<float>(-Af[index]);
-    }
     for (int s = 0; s < nb_subfr; ++s) {
       C0 -= silk_energy_FLP(x + s * subfr_length, D);
     }
@@ -17987,11 +17927,25 @@ static float silk_burg_modified_FLP(float A[], const float x[], const float minI
       const double Atmp = Af[k];
       nrg_f += CAf[k + 1] * Atmp;
       tmp1 += Atmp * Atmp;
-      A[k] = static_cast<float>(-Atmp);
     }
     nrg_f -= 1e-5f * C0 * tmp1;
   }
   return static_cast<float>(nrg_f);
+}
+
+static auto silk_LPC_residual_energies_FLP(float residual[], const float prediction[], const float x[], const int subfr_length, const int order) -> std::array<double, 2> {
+  const int shift = order + subfr_length;
+  silk_LPC_analysis_filter_FLP(residual, prediction, x, 2 * shift, order);
+  return {silk_energy_FLP(residual + order, subfr_length), silk_energy_FLP(residual + order + shift, subfr_length)};
+}
+
+static auto silk_interpolated_residual_energies_FLP(float prediction[16], float residual[], const opus_int16 prev_NLSF_Q15[], const opus_int16 NLSF_Q15[], const int ifact_Q2, const float x[], const int subfr_length, const int order) -> std::array<double, 2> {
+  opus_int16 interpolated[16];
+  const auto count = static_cast<std::size_t>(order);
+  silk_interpolate(std::span<opus_int16>{interpolated, count}, std::span<const opus_int16>{prev_NLSF_Q15, count},
+                   std::span<const opus_int16>{NLSF_Q15, count}, ifact_Q2);
+  silk_NLSF2A_FLP(prediction, interpolated, order);
+  return silk_LPC_residual_energies_FLP(residual, prediction, x, subfr_length, order);
 }
 
 template <class State>
@@ -17999,33 +17953,22 @@ static void silk_find_LPC_FLP(State* psEncC, opus_int16 NLSF_Q15[], const float 
   int k, subfr_length;
   float a[16];
   float res_nrg, res_nrg_2nd, res_nrg_interp;
-  opus_int16 NLSF0_Q15[16];
   float a_tmp[16], LPC_res[((5 * 4) * 16) + 4 * 16];
   subfr_length = psEncC->subfr_length + psEncC->predictLPCOrder;
   psEncC->indices.NLSFInterpCoef_Q2 = 4;
   const bool calculate_half_fit = psEncC->Complexity >= 4 && !psEncC->first_frame_after_reset && psEncC->nb_subfr == 4;
+  double cached_C_first_row[16]{};
+  res_nrg = silk_burg_modified_FLP(a, x, minInvGain, subfr_length, psEncC->nb_subfr, psEncC->predictLPCOrder,
+                                   nullptr, calculate_half_fit ? cached_C_first_row : nullptr);
   if (calculate_half_fit) {
-    double cached_C_first_row[16]{};
-    res_nrg = silk_burg_modified_FLP(a, x, minInvGain, subfr_length, psEncC->nb_subfr, psEncC->predictLPCOrder,
-                                     nullptr, cached_C_first_row);
     res_nrg -= silk_burg_modified_FLP(a_tmp, x + (4 / 2) * subfr_length, minInvGain, subfr_length, 4 / 2,
                                       psEncC->predictLPCOrder, cached_C_first_row, nullptr);
-  } else {
-    res_nrg = silk_burg_modified_FLP(a, x, minInvGain, subfr_length, psEncC->nb_subfr, psEncC->predictLPCOrder,
-                                     nullptr, nullptr);
-  }
-  if (calculate_half_fit) {
     silk_A2NLSF_FLP(NLSF_Q15, a_tmp, psEncC->predictLPCOrder);
     res_nrg_2nd = 3.40282346638528859811704183484516925e+38F;
     for (k = 3; k >= 0; k--) {
-      silk_interpolate(std::span<opus_int16>{NLSF0_Q15, static_cast<std::size_t>(psEncC->predictLPCOrder)},
-                       std::span<const opus_int16>{psEncC->prev_NLSFq_Q15.data(), static_cast<std::size_t>(psEncC->predictLPCOrder)},
-                       std::span<const opus_int16>{NLSF_Q15, static_cast<std::size_t>(psEncC->predictLPCOrder)}, k);
-      silk_NLSF2A_FLP(a_tmp, NLSF0_Q15, psEncC->predictLPCOrder);
-      silk_LPC_analysis_filter_FLP(LPC_res, a_tmp, x, 2 * subfr_length, psEncC->predictLPCOrder);
-      res_nrg_interp =
-          static_cast<float>(silk_energy_FLP(LPC_res + psEncC->predictLPCOrder, subfr_length - psEncC->predictLPCOrder) +
-                             silk_energy_FLP(LPC_res + psEncC->predictLPCOrder + subfr_length, subfr_length - psEncC->predictLPCOrder));
+      const auto energies = silk_interpolated_residual_energies_FLP(a_tmp, LPC_res, psEncC->prev_NLSFq_Q15.data(), NLSF_Q15, k, x,
+                                                                    psEncC->subfr_length, psEncC->predictLPCOrder);
+      res_nrg_interp = static_cast<float>(energies[0] + energies[1]);
       if (res_nrg_interp < res_nrg) {
         res_nrg = res_nrg_interp;
         psEncC->indices.NLSFInterpCoef_Q2 = static_cast<opus_uint8>(k);
@@ -18050,13 +17993,7 @@ static void silk_find_LTP_FLP(float XX[4 * silk_ltp_matrix_values], float xX[4 *
   for (int subframe = 0; subframe < subframes; ++subframe) {
     const auto* center = residual - pitch[subframe] + silk_ltp_order / 2;
     const auto calculate = [&](const auto* basis) {
-      double diagonal = silk_ordered_inner_product(0.0, basis, basis, length);
-      XX[0] = static_cast<float>(diagonal);
-      for (int row = 1; row < silk_ltp_order; ++row) {
-        diagonal += center[-row] * center[-row] - center[length - row] * center[length - row];
-        XX[silk_ltp_row_offset(row)] = static_cast<float>(diagonal);
-      }
-      for (int lag = 1; lag < silk_ltp_order; ++lag) {
+      for (int lag = 0; lag < silk_ltp_order; ++lag) {
         double product = silk_ordered_inner_product(0.0, basis, basis - lag, length);
         XX[lag] = static_cast<float>(product);
         for (int row = 1; row + lag < silk_ltp_order; ++row) {
@@ -18123,17 +18060,6 @@ static void silk_LTP_scale_ctrl_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_
   }
 }
 
-static inline void silk_residual_energy_FLP(float nrgs[4], const float x[], float a[2][16], const float gains[], const int subfr_length, const int nb_subfr, const int LPC_order) {
-  float LPC_res[(((5 * 4) * 16) + 4 * 16) / 2];
-  auto* LPC_res_ptr = LPC_res + LPC_order;
-  const int shift = LPC_order + subfr_length;
-  for (int offset = 0; offset < (nb_subfr == 4 ? 4 : 2); offset += 2) {
-    silk_LPC_analysis_filter_FLP(LPC_res, a[offset / 2], x + offset * shift, 2 * shift, LPC_order);
-    nrgs[offset] = static_cast<float>(gains[offset] * gains[offset] * silk_energy_FLP(LPC_res_ptr + 0 * shift, subfr_length));
-    nrgs[offset + 1] = static_cast<float>(gains[offset + 1] * gains[offset + 1] * silk_energy_FLP(LPC_res_ptr + 1 * shift, subfr_length));
-  }
-}
-
 template <class State>
 static inline void silk_process_NLSFs_FLP(State* psEncC, float PredCoef[2][16], opus_int16 NLSF_Q15[16], const opus_int16 prev_NLSF_Q15[16]) {
   opus_int16 PredCoef_Q12[2][16];
@@ -18145,16 +18071,14 @@ static inline void silk_process_NLSFs_FLP(State* psEncC, float PredCoef[2][16], 
   }
 }
 
-static inline void silk_quant_LTP_gains_FLP(float B[4 * 5], opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4], opus_uint8* periodicity_index, opus_int32* sum_log_gain_Q7, float* pred_gain_dB, const float XX[4 * silk_ltp_matrix_values], const float xX[4 * 5], const int subfr_len, const int nb_subfr) {
+static inline void silk_quant_LTP_gains_FLP(float B[4 * 5], opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4], opus_uint8* periodicity_index, opus_int32* sum_log_gain_Q7, float* pred_gain_dB, const float correlation[4 * (silk_ltp_matrix_values + 5)], const int subfr_len, const int nb_subfr) {
   int pred_gain_dB_Q7;
-  opus_int32 XX_Q17[4 * silk_ltp_matrix_values], xX_Q17[4 * 5];
-  for (int index = 0; index < nb_subfr * silk_ltp_matrix_values; ++index) {
-    XX_Q17[index] = float2int(XX[index] * 131072.0f);
+  opus_int32 correlation_Q17[4 * (silk_ltp_matrix_values + 5)];
+  for (int index = 0; index < nb_subfr * (silk_ltp_matrix_values + 5); ++index) {
+    correlation_Q17[index] = float2int(correlation[index] * 131072.0f);
   }
-  for (int index = 0; index < nb_subfr * 5; ++index) {
-    xX_Q17[index] = float2int(xX[index] * 131072.0f);
-  }
-  silk_quant_LTP_gains(B_Q14, cbk_index, periodicity_index, sum_log_gain_Q7, &pred_gain_dB_Q7, XX_Q17, xX_Q17, subfr_len, nb_subfr);
+  silk_quant_LTP_gains(B_Q14, cbk_index, periodicity_index, sum_log_gain_Q7, &pred_gain_dB_Q7, correlation_Q17,
+                       correlation_Q17 + nb_subfr * silk_ltp_matrix_values, subfr_len, nb_subfr);
   for (int index = 0; index < nb_subfr * 5; ++index) {
     B[index] = static_cast<float>(B_Q14[index]) * (1.0f / 16384.0f);
   }
@@ -18174,7 +18098,7 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
     } ltp;
   } scratch;
   static_assert(sizeof(scratch) == sizeof(scratch.lpc));
-  float* LPC_in_pre;
+  float* const LPC_in_pre = scratch.lpc;
   float minInvGain;
   for (int i = 0; i < psEnc->sCmn.nb_subfr; i++) {
     invGains[i] = 1.0f / psEncCtrl->Gains[i];
@@ -18187,15 +18111,13 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
     silk_find_LTP_FLP(XXLTP, xXLTP, res_pitch, psEncCtrl->pitchL, psEnc->sCmn.subfr_length, psEnc->sCmn.nb_subfr,
                       scratch.ltp.basis);
     silk_quant_LTP_gains_FLP(psEncCtrl->LTPCoef, LTPCoef_Q14, psEnc->sCmn.indices.LTPIndex, &psEnc->sCmn.indices.PERIndex, &psEnc->sCmn.sum_log_gain_Q7,
-                             &psEncCtrl->LTPredCodGain, XXLTP, xXLTP, psEnc->sCmn.subfr_length, psEnc->sCmn.nb_subfr);
+                             &psEncCtrl->LTPredCodGain, XXLTP, psEnc->sCmn.subfr_length, psEnc->sCmn.nb_subfr);
     silk_LTP_scale_ctrl_FLP(psEnc, psEncCtrl, condCoding);
     scratch.lpc[0] = 0.f;
-    LPC_in_pre = scratch.lpc;
     silk_LTP_analysis_filter_FLP(LPC_in_pre, x - psEnc->sCmn.predictLPCOrder, psEncCtrl->LTPCoef, psEncCtrl->pitchL, invGains,
                                  psEnc->sCmn.subfr_length, psEnc->sCmn.nb_subfr, psEnc->sCmn.predictLPCOrder);
   } else {
     scratch.lpc[0] = 0.f;
-    LPC_in_pre = scratch.lpc;
     auto* x_ptr = x - psEnc->sCmn.predictLPCOrder;
     auto* x_pre_ptr = LPC_in_pre;
     for (int i = 0; i < psEnc->sCmn.nb_subfr; i++) {
@@ -18222,47 +18144,29 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
     psEnc->sCmn.indices.NLSFInterpCoef_Q2 = 4;
   }
   silk_process_NLSFs_FLP(&psEnc->sCmn, psEncCtrl->PredCoef, NLSF_Q15, psEnc->sCmn.prev_NLSFq_Q15.data());
+  const int order = psEnc->sCmn.predictLPCOrder;
+  auto* const residual = pitch_scratch.first<2 * (silk_max_subfr_length + silk_nlsf_max_order)>().data();
+  auto selected_energy = silk_LPC_residual_energies_FLP(residual, psEncCtrl->PredCoef[0], LPC_in_pre, psEnc->sCmn.subfr_length, order);
   if (select_coded_interpolation) {
-    std::array<double, 2> selected_energy;
-    opus_int16 interpolated[16]{};
-    float prediction[2][16]{};
-    constexpr auto residual_stride = 2 * (silk_max_subfr_length + silk_nlsf_max_order);
-    static_assert(2 * residual_stride <= silk_pitch_scratch_size);
-    const std::array residual{pitch_scratch.data(), pitch_scratch.data() + residual_stride};
-    const int order = psEnc->sCmn.predictLPCOrder;
-    const int shift = order + psEnc->sCmn.subfr_length;
-    silk_LPC_analysis_filter_FLP(residual[0], psEncCtrl->PredCoef[0], LPC_in_pre, 2 * shift, order);
-    selected_energy = {silk_energy_FLP(residual[0] + order, psEnc->sCmn.subfr_length),
-                       silk_energy_FLP(residual[0] + order + shift, psEnc->sCmn.subfr_length)};
+    float prediction[16]{};
     double best_energy = selected_energy[0] + selected_energy[1];
-    for (int k = std::equal(NLSF_Q15, NLSF_Q15 + order, psEnc->sCmn.prev_NLSFq_Q15.begin()) ? -1 : 3; k >= 0; k -= 2) {
-      for (int lane = 0; lane < 2; ++lane) {
-        silk_interpolate(std::span<opus_int16>{interpolated, static_cast<std::size_t>(order)},
-                         std::span<const opus_int16>{psEnc->sCmn.prev_NLSFq_Q15.data(), static_cast<std::size_t>(order)},
-                         std::span<const opus_int16>{NLSF_Q15, static_cast<std::size_t>(order)}, k - lane);
-        silk_NLSF2A_FLP(prediction[lane], interpolated, order);
-      }
-      for (int lane = 0; lane < 2; ++lane)
-        silk_LPC_analysis_filter_FLP(residual[lane], prediction[lane], LPC_in_pre, 2 * shift, order);
-      for (int lane = 0; lane < 2; ++lane) {
-        const std::array<double, 2> subframe_energy{silk_energy_FLP(residual[lane] + order, psEnc->sCmn.subfr_length),
-                                                    silk_energy_FLP(residual[lane] + order + shift, psEnc->sCmn.subfr_length)};
-        const double energy = subframe_energy[0] + subframe_energy[1];
-        if (energy < best_energy) {
-          best_energy = energy;
-          selected_energy = subframe_energy;
-          psEnc->sCmn.indices.NLSFInterpCoef_Q2 = static_cast<opus_uint8>(k - lane);
-          std::copy_n(prediction[lane], order, psEncCtrl->PredCoef[0]);
-        }
+    for (int k = std::equal(NLSF_Q15, NLSF_Q15 + order, psEnc->sCmn.prev_NLSFq_Q15.begin()) ? -1 : 3; k >= 0; --k) {
+      const auto subframe_energy = silk_interpolated_residual_energies_FLP(prediction, residual, psEnc->sCmn.prev_NLSFq_Q15.data(), NLSF_Q15,
+                                                                           k, LPC_in_pre, psEnc->sCmn.subfr_length, order);
+      const double energy = subframe_energy[0] + subframe_energy[1];
+      if (energy < best_energy) {
+        best_energy = energy;
+        selected_energy = subframe_energy;
+        psEnc->sCmn.indices.NLSFInterpCoef_Q2 = static_cast<opus_uint8>(k);
+        std::copy_n(prediction, order, psEncCtrl->PredCoef[0]);
       }
     }
-    for (int index = 0; index < 2; ++index)
-      psEncCtrl->ResNrg[index] = static_cast<float>(psEncCtrl->Gains[index] * psEncCtrl->Gains[index] * selected_energy[index]);
-    silk_residual_energy_FLP(psEncCtrl->ResNrg + 2, LPC_in_pre + 2 * shift, psEncCtrl->PredCoef + 1, psEncCtrl->Gains + 2,
-                             psEnc->sCmn.subfr_length, 2, order);
-  } else {
-    silk_residual_energy_FLP(psEncCtrl->ResNrg, LPC_in_pre, psEncCtrl->PredCoef, psEncCtrl->Gains, psEnc->sCmn.subfr_length,
-                             psEnc->sCmn.nb_subfr, psEnc->sCmn.predictLPCOrder);
+  }
+  for (int index = 0; index < psEnc->sCmn.nb_subfr; ++index) {
+    if (index == 2)
+      selected_energy = silk_LPC_residual_energies_FLP(residual, psEncCtrl->PredCoef[1], LPC_in_pre + 2 * (order + psEnc->sCmn.subfr_length),
+                                                       psEnc->sCmn.subfr_length, order);
+    psEncCtrl->ResNrg[index] = static_cast<float>(psEncCtrl->Gains[index] * psEncCtrl->Gains[index] * selected_energy[index % 2]);
   }
   std::memcpy(psEnc->sCmn.prev_NLSFq_Q15.data(), NLSF_Q15, static_cast<std::size_t>(sizeof(psEnc->sCmn.prev_NLSFq_Q15)));
 }
