@@ -126,13 +126,15 @@ static bool check_celt_iir_helpers() {
   std::cout << "celt_iir_incoming_env exceptions=" << incoming_exceptions << " rounding=" << incoming_rounding
             << " errno=" << incoming_errno << '\n';
   for (int samples : {240, 360, 600, 1080}) {
-    std::array<float, celt_max_frame_samples + celt_default_overlap> pcm{}, expected_pcm{};
-    std::array<float, celt_lpc_order> denominator{}, memory{};
+    std::array<float, celt_max_frame_samples + celt_default_overlap + celt_lpc_order> storage{};
+    std::array<float, celt_max_frame_samples + celt_default_overlap> original{}, expected_pcm{};
+    std::array<float, celt_lpc_order> denominator{};
+    auto* pcm = storage.data() + celt_lpc_order;
     denominator[0] = -.5f;
-    memory[0] = .25f;
+    pcm[-1] = .25f;
     for (int i = 0; i < samples; ++i)
-      pcm[i] = static_cast<float>(i % 17 - 8) * .125f;
-    const auto original = pcm;
+      pcm[i] = original[i] = static_cast<float>(i % 17 - 8) * .125f;
+    const auto excitation = [pcm](int index) noexcept { return pcm[index]; };
     if (std::feclearexcept(FE_ALL_EXCEPT) != 0 || std::feraiseexcept(FE_DIVBYZERO) != 0)
       return finish(false);
     std::fenv_t case_env;
@@ -140,7 +142,7 @@ static bool check_celt_iir_helpers() {
       return finish(false);
     const int expected_rounding = std::fegetround();
     errno = E2BIG;
-    const float energy = celt_iir(pcm.data(), denominator.data(), pcm.data(), samples, memory.data());
+    const float energy = celt_iir(excitation, denominator.data(), pcm, samples);
     const int actual_errno = errno;
     const int actual_exceptions = std::fetestexcept(FE_ALL_EXCEPT);
     const int actual_rounding = std::fegetround();
