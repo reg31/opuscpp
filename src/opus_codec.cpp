@@ -249,6 +249,8 @@ template <typename T> [[nodiscard]] static auto offset_ptr(const void* base, int
   return reinterpret_cast<const T*>(reinterpret_cast<const std::byte*>(base) + offset);
 }
 
+[[nodiscard]] static auto silk_lpc_prediction_loop(const opus_int32* history_end, const opus_int16* coefficients, const int order) noexcept -> opus_int32;
+
 template <int Order>
   requires(Order == 10 || Order == 16)
 [[nodiscard]] static auto silk_lpc_prediction_q10_fixed(const opus_int32* history_end, const opus_int16* coefficients) noexcept -> opus_int32 {
@@ -262,11 +264,7 @@ template <int Order>
     const opus_int32 sum3 = tap(12) + tap(13) + tap(14) + tap(15);
     return static_cast<opus_int32>(8 + (sum0 + sum1) + (sum2 + sum3));
   }
-  auto prediction_q10 = static_cast<opus_int32>(Order >> 1);
-  for (int tap_index = 0; tap_index < Order; ++tap_index) {
-    prediction_q10 = silk_mla_wb(prediction_q10, history_end[-tap_index - 1], coefficients[tap_index]);
-  }
-  return prediction_q10;
+  return silk_lpc_prediction_loop(history_end, coefficients, Order);
 }
 
 template <typename Source>
@@ -2275,17 +2273,6 @@ static void silk_NLSF_unpack_prediction(std::span<opus_uint8, 16> pred_Q8, const
     const opus_uint8 entry = *selector++;
     pred_Q8[i] = codebook->pred_Q8[i + (entry & 1) * (codebook->order - 1)];
     pred_Q8[i + 1] = codebook->pred_Q8[i + (((entry) >> (4)) & 1) * (codebook->order - 1) + 1];
-  }
-}
-
-static void silk_NLSF_unpack(std::span<opus_int16, 16> ec_ix, std::span<opus_uint8, 16> pred_Q8, const silk_NLSF_CB_struct* psNLSF_CB, const int CB1_index) {
-  auto* ec_sel_ptr = psNLSF_CB->ec_sel + CB1_index * psNLSF_CB->order / 2;
-  for (int i = 0; i < psNLSF_CB->order; i += 2) {
-    const opus_uint8 entry = *ec_sel_ptr++;
-    ec_ix[i] = ((entry >> 1) & 7) * (2 * 4 + 1);
-    pred_Q8[i] = psNLSF_CB->pred_Q8[i + (entry & 1) * (psNLSF_CB->order - 1)];
-    ec_ix[i + 1] = ((entry >> 5) & 7) * (2 * 4 + 1);
-    pred_Q8[i + 1] = psNLSF_CB->pred_Q8[i + (((entry) >> (4)) & 1) * (psNLSF_CB->order - 1) + 1];
   }
 }
 
@@ -10815,43 +10802,37 @@ template <int Count>
   return _mm256_testz_si256(invalid, invalid) != 0;
 }
 
-struct pitch_fft_complex8 {
-  __m256 r, i;
-};
-
 struct pitch_fft_complex_pair {
   __m256 real, imag;
 };
 
-static inline pitch_fft_complex_pair operator+(pitch_fft_complex_pair a, pitch_fft_complex_pair b) {
-  return {_mm256_add_ps(a.real, b.real), _mm256_add_ps(a.imag, b.imag)};
+static inline auto add_pair(__m256 a, __m256 b) -> __m256 {
+  return _mm256_add_ps(a, b);
 }
 
-static inline pitch_fft_complex_pair operator-(pitch_fft_complex_pair a, pitch_fft_complex_pair b) {
-  return {_mm256_sub_ps(a.real, b.real), _mm256_sub_ps(a.imag, b.imag)};
+static inline auto sub_pair(__m256 a, __m256 b) -> __m256 {
+  return _mm256_sub_ps(a, b);
 }
 
-static inline pitch_fft_complex_pair operator*(pitch_fft_complex_pair a, float b) {
-  const auto scale = _mm256_set1_ps(b);
-  return {_mm256_mul_ps(a.real, scale), _mm256_mul_ps(a.imag, scale)};
+static inline auto mul_pair(__m256 a, __m256 b) -> __m256 {
+  return _mm256_mul_ps(a, b);
 }
 
-static inline pitch_fft_complex_pair pitch_fft_rotate(pitch_fft_complex_pair a, __m256 real, __m256 imag) {
-  return {_mm256_sub_ps(_mm256_mul_ps(a.real, real), _mm256_mul_ps(a.imag, imag)),
-          _mm256_add_ps(_mm256_mul_ps(a.real, imag), _mm256_mul_ps(a.imag, real))};
+static inline auto load_pair(const float* data) -> __m256 {
+  return _mm256_loadu_ps(data);
 }
 
-static inline pitch_fft_complex_pair pitch_fft_rotate(pitch_fft_complex_pair a, kiss_twiddle_cpx phase) {
-  return pitch_fft_rotate(a, _mm256_set1_ps(phase.r), _mm256_set1_ps(phase.i));
+static inline void store_pair(float* dst, __m256 values) {
+  _mm256_storeu_ps(dst, values);
 }
 
-static inline std::array<pitch_fft_complex_pair, 4> pitch_fft_radix4(
-    pitch_fft_complex_pair a, pitch_fft_complex_pair b, pitch_fft_complex_pair c, pitch_fft_complex_pair d) {
-  const auto t0 = a + c, t1 = a - c, t2 = b + d, t3 = b - d;
-  return {t0 + t2,
-          pitch_fft_complex_pair{_mm256_add_ps(t1.real, t3.imag), _mm256_sub_ps(t1.imag, t3.real)},
-          t0 - t2,
-          pitch_fft_complex_pair{_mm256_sub_ps(t1.real, t3.imag), _mm256_add_ps(t1.imag, t3.real)}};
+static inline auto pitch_fft_broadcast(float value) -> __m256 {
+  return _mm256_set1_ps(value);
+}
+
+static inline auto pitch_fft_lane4(float a, float b, float c, float d) -> __m256 {
+  const auto quad = _mm_setr_ps(a, b, c, d);
+  return _mm256_insertf128_ps(_mm256_castps128_ps256(quad), quad, 1);
 }
 
 static inline void pitch_fft_transpose4(float* dst, __m256 a, __m256 b, __m256 c, __m256 d) {
@@ -10863,140 +10844,39 @@ static inline void pitch_fft_transpose4(float* dst, __m256 a, __m256 b, __m256 c
   _mm256_storeu_ps(dst + 24, _mm256_shuffle_ps(ab_high, cd_high, 0xee));
 }
 
-static void pitch_fft_forward_pair(const float* x, const float* y, float factor_x, float factor_y,
-                                   std::span<float, 960> frequency, std::span<float, 960> workspace) {
-  constexpr int half = 240, plane = 2 * half;
-  const auto* twiddles = celt_tables.fft_twiddles.data();
+// Each YMM has four consecutive positions of X below the same four of Y.
+static inline auto pitch_fft_read_input(const float* x, const float* y, float factor_x, float factor_y, int p, bool zero_x) -> pitch_fft_complex_pair {
   const auto join = [](__m128 a, __m128 b) {
     return _mm256_insertf128_ps(_mm256_castps128_ps256(a), b, 1);
   };
-
-  // Each YMM has four consecutive positions of X below the same four of Y.
-  const auto read_input = [&](int p, bool zero_x) -> pitch_fft_complex_pair {
-    const auto xl = zero_x ? _mm_setzero_ps() : _mm_loadu_ps(x + 2 * p);
-    const auto xh = zero_x ? _mm_setzero_ps() : _mm_loadu_ps(x + 2 * p + 4);
-    const auto yl = _mm_loadu_ps(y + 2 * p), yh = _mm_loadu_ps(y + 2 * p + 4);
-    const auto scale = join(_mm_set1_ps(factor_x), _mm_set1_ps(factor_y));
-    return {_mm256_mul_ps(join(_mm_shuffle_ps(xl, xh, 0x88), _mm_shuffle_ps(yl, yh, 0x88)), scale),
-            _mm256_mul_ps(join(_mm_shuffle_ps(xl, xh, 0xdd), _mm_shuffle_ps(yl, yh, 0xdd)), scale)};
-  };
-  float* const first = frequency.data();
-  for (int p = 0; p < 60; p += 4) {
-    auto z = pitch_fft_radix4(read_input(p, false), read_input(p + 60, false),
-                              read_input(p + 120, true), read_input(p + 180, true));
-    for (int digit = 1; digit < 4; ++digit) {
-      const auto a = twiddles[2 * digit * p], b = twiddles[2 * digit * (p + 1)];
-      const auto c = twiddles[2 * digit * (p + 2)], d = twiddles[2 * digit * (p + 3)];
-      const auto real = _mm_setr_ps(a.r, b.r, c.r, d.r), imag = _mm_setr_ps(a.i, b.i, c.i, d.i);
-      z[digit] = pitch_fft_rotate(z[digit], join(real, real), join(imag, imag));
-    }
-    pitch_fft_transpose4(first + 8 * p, z[0].real, z[1].real, z[2].real, z[3].real);
-    pitch_fft_transpose4(first + plane + 8 * p, z[0].imag, z[1].imag, z[2].imag, z[3].imag);
-  }
-
-  const auto load = [](const float* data, int stride, int pos) -> pitch_fft_complex_pair {
-    return {_mm256_loadu_ps(data + pos), _mm256_loadu_ps(data + stride + pos)};
-  };
-  const auto store = [](float* data, int stride, int pos, pitch_fft_complex_pair value) {
-    _mm256_storeu_ps(data + pos, value.real);
-    _mm256_storeu_ps(data + stride + pos, value.imag);
-  };
-  float* const second = workspace.data();
-  for (int p = 0; p < 15; ++p) {
-    const int in = 8 * p, out = 32 * p;
-    const auto z = pitch_fft_radix4(load(first, plane, in), load(first, plane, in + 120),
-                                    load(first, plane, in + 240), load(first, plane, in + 360));
-    store(second, plane, out, z[0]);
-    for (int digit = 1; digit < 4; ++digit)
-      store(second, plane, out + 8 * digit, pitch_fft_rotate(z[digit], twiddles[8 * p * digit]));
-  }
-
-  alignas(32) std::array<float, 240> tail;
-  for (int column = 0; column < 32; column += 8) {
-    for (int p = 0; p < 5; ++p) {
-      const int in = column + 32 * p, out = 8 * p;
-      const auto a = load(second, plane, in), b = load(second, plane, in + 160), c = load(second, plane, in + 320);
-      const auto sum = b + c, dif = (b - c) * 0.8660254037844386f;
-      const auto mid = a - sum * .5f;
-      store(tail.data(), 120, out, a + sum);
-      store(tail.data(), 120, out + 40,
-            pitch_fft_rotate({_mm256_add_ps(mid.real, dif.imag), _mm256_sub_ps(mid.imag, dif.real)}, twiddles[32 * p]));
-      store(tail.data(), 120, out + 80,
-            pitch_fft_rotate({_mm256_sub_ps(mid.real, dif.imag), _mm256_add_ps(mid.imag, dif.real)}, twiddles[64 * p]));
-    }
-    const auto store_frequency = [&](int pos, pitch_fft_complex_pair value) {
-      _mm_storeu_ps(frequency.data() + pos, _mm256_castps256_ps128(value.real));
-      _mm_storeu_ps(frequency.data() + half + pos, _mm256_castps256_ps128(value.imag));
-      _mm_storeu_ps(frequency.data() + plane + pos, _mm256_extractf128_ps(value.real, 1));
-      _mm_storeu_ps(frequency.data() + plane + half + pos, _mm256_extractf128_ps(value.imag, 1));
-    };
-    for (int group = 0; group < 3; ++group) {
-      const int in = 40 * group, out = column / 2 + 16 * group;
-      const auto a = load(tail.data(), 120, in);
-      const auto b = load(tail.data(), 120, in + 8), c = load(tail.data(), 120, in + 16);
-      const auto d = load(tail.data(), 120, in + 24), e = load(tail.data(), 120, in + 32);
-      const auto s14 = b + e, s23 = c + d, d14 = b - e, d23 = c - d;
-      constexpr float c1 = 0.30901699437494745f, s1 = 0.9510565162951535f;
-      constexpr float c2 = -0.8090169943749475f, s2 = 0.5877852522924731f;
-      const auto e1 = a + s14 * c1 + s23 * c2, f1 = d14 * s1 + d23 * s2;
-      const auto e2 = a + s14 * c2 + s23 * c1, f2 = d14 * s2 - d23 * s1;
-      store_frequency(out, a + s14 + s23);
-      store_frequency(out + 48, {_mm256_add_ps(e1.real, f1.imag), _mm256_sub_ps(e1.imag, f1.real)});
-      store_frequency(out + 96, {_mm256_add_ps(e2.real, f2.imag), _mm256_sub_ps(e2.imag, f2.real)});
-      store_frequency(out + 144, {_mm256_sub_ps(e2.real, f2.imag), _mm256_add_ps(e2.imag, f2.real)});
-      store_frequency(out + 192, {_mm256_sub_ps(e1.real, f1.imag), _mm256_add_ps(e1.imag, f1.real)});
-    }
-  }
+  const auto xl = zero_x ? _mm_setzero_ps() : _mm_loadu_ps(x + 2 * p);
+  const auto xh = zero_x ? _mm_setzero_ps() : _mm_loadu_ps(x + 2 * p + 4);
+  const auto yl = _mm_loadu_ps(y + 2 * p), yh = _mm_loadu_ps(y + 2 * p + 4);
+  const auto scale = join(_mm_set1_ps(factor_x), _mm_set1_ps(factor_y));
+  return {_mm256_mul_ps(join(_mm_shuffle_ps(xl, xh, 0x88), _mm_shuffle_ps(yl, yh, 0x88)), scale),
+          _mm256_mul_ps(join(_mm_shuffle_ps(xl, xh, 0xdd), _mm_shuffle_ps(yl, yh, 0xdd)), scale)};
 }
 
-[[nodiscard]] static int pitch_fft_pack_spectrum(float* spectrum, const float* x, const float* y) noexcept {
-  constexpr int half = 240;
-  const auto reverse = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
-  const auto unpack_scale = _mm256_set1_ps(.5f);
-  const auto spectrum_scale = _mm256_set1_ps(1.f / half);
-  const auto sign = _mm256_castsi256_ps(_mm256_set1_epi32(std::numeric_limits<int>::min()));
-  const auto reversed = [&](const float* p) {
-    return _mm256_permutevar8x32_ps(_mm256_loadu_ps(p), reverse);
-  };
-  const auto unpack = [&](const float* frequency, int k) {
-    const auto ar = _mm256_loadu_ps(frequency + k);
-    const auto ai = _mm256_loadu_ps(frequency + half + k);
-    const auto br = reversed(frequency + half - k - 7);
-    const auto bi = reversed(frequency + 2 * half - k - 7);
-    return std::array{
-        pitch_fft_complex8{_mm256_mul_ps(unpack_scale, _mm256_add_ps(ar, br)),
-                           _mm256_mul_ps(unpack_scale, _mm256_sub_ps(ai, bi))},
-        pitch_fft_complex8{_mm256_mul_ps(unpack_scale, _mm256_add_ps(ai, bi)),
-                           _mm256_mul_ps(unpack_scale, _mm256_sub_ps(br, ar))}};
-  };
-  const auto correlate = [](pitch_fft_complex8 a, pitch_fft_complex8 b) {
-    return pitch_fft_complex8{_mm256_add_ps(_mm256_mul_ps(a.r, b.r), _mm256_mul_ps(a.i, b.i)),
-                              _mm256_sub_ps(_mm256_mul_ps(a.r, b.i), _mm256_mul_ps(a.i, b.r))};
-  };
-  int k = 1;
-  for (; k + 8 <= half / 2; k += 8) {
-    const auto [xe, xo] = unpack(x, k);
-    const auto [ye, yo] = unpack(y, k);
-    const auto a = correlate(xe, ye);
-    const auto b = correlate(xo, yo);
-    const auto even_r = _mm256_add_ps(a.r, b.r);
-    const auto even_i = _mm256_add_ps(a.i, b.i);
-    const auto c = correlate(xe, yo);
-    const auto d = correlate(xo, ye);
-    const auto wr = _mm256_loadu_ps(celt_tables.pitch_twiddles[0].data() + k);
-    const auto wi = _mm256_loadu_ps(celt_tables.pitch_twiddles[1].data() + k);
-    const auto odd_r = _mm256_add_ps(c.r, _mm256_add_ps(_mm256_mul_ps(d.r, wr), _mm256_mul_ps(d.i, wi)));
-    const auto odd_i = _mm256_add_ps(c.i, _mm256_sub_ps(_mm256_mul_ps(d.i, wr), _mm256_mul_ps(d.r, wi)));
-    const auto v0 = _mm256_mul_ps(_mm256_sub_ps(even_r, odd_i), spectrum_scale);
-    const auto v1 = _mm256_mul_ps(_mm256_xor_ps(_mm256_add_ps(even_i, odd_r), sign), spectrum_scale);
-    const auto v2 = _mm256_mul_ps(_mm256_add_ps(even_r, odd_i), spectrum_scale);
-    const auto v3 = _mm256_mul_ps(_mm256_sub_ps(even_i, odd_r), spectrum_scale);
-    _mm256_storeu_ps(spectrum + k, v0);
-    _mm256_storeu_ps(spectrum + half + k, v1);
-    _mm256_storeu_ps(spectrum + half - k - 7, _mm256_permutevar8x32_ps(v2, reverse));
-    _mm256_storeu_ps(spectrum + 2 * half - k - 7, _mm256_permutevar8x32_ps(v3, reverse));
-  }
-  return k;
+static inline void pitch_fft_store_frequency(float* frequency, int pos, pitch_fft_complex_pair value) {
+  constexpr int half = 240, plane = 2 * half;
+  _mm_storeu_ps(frequency + pos, _mm256_castps256_ps128(value.real));
+  _mm_storeu_ps(frequency + half + pos, _mm256_castps256_ps128(value.imag));
+  _mm_storeu_ps(frequency + plane + pos, _mm256_extractf128_ps(value.real, 1));
+  _mm_storeu_ps(frequency + plane + half + pos, _mm256_extractf128_ps(value.imag, 1));
+}
+
+using pitch_fft_vec = __m256;
+
+static inline auto pitch_fft_load(const float* data) -> pitch_fft_vec {
+  return _mm256_loadu_ps(data);
+}
+
+static inline auto pitch_fft_reverse(pitch_fft_vec values) -> pitch_fft_vec {
+  return _mm256_permutevar8x32_ps(values, _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0));
+}
+
+static inline auto pitch_fft_negate(pitch_fft_vec values) -> pitch_fft_vec {
+  return _mm256_xor_ps(values, _mm256_castsi256_ps(_mm256_set1_epi32(std::numeric_limits<int>::min())));
 }
 #endif
 
@@ -11071,26 +10951,13 @@ static inline void store_pair(float* dst, pitch_fft_neon_pair values) {
   vst1q_f32(dst + 4, values.y);
 }
 
-static inline auto operator+(pitch_fft_complex_pair a, pitch_fft_complex_pair b) -> pitch_fft_complex_pair {
-  return {add_pair(a.real, b.real), add_pair(a.imag, b.imag)};
+static inline auto pitch_fft_broadcast(float value) -> float32x4_t {
+  return vdupq_n_f32(value);
 }
 
-static inline auto operator-(pitch_fft_complex_pair a, pitch_fft_complex_pair b) -> pitch_fft_complex_pair {
-  return {sub_pair(a.real, b.real), sub_pair(a.imag, b.imag)};
-}
-
-static inline auto operator*(pitch_fft_complex_pair a, float b) -> pitch_fft_complex_pair {
-  const auto weight = vdupq_n_f32(b);
-  return {mul_pair(a.real, weight), mul_pair(a.imag, weight)};
-}
-
-static inline auto pitch_fft_rotate(pitch_fft_complex_pair a, float32x4_t real, float32x4_t imag) -> pitch_fft_complex_pair {
-  return {sub_pair(mul_pair(a.real, real), mul_pair(a.imag, imag)),
-          add_pair(mul_pair(a.real, imag), mul_pair(a.imag, real))};
-}
-
-static inline auto pitch_fft_rotate(pitch_fft_complex_pair a, kiss_twiddle_cpx phase) -> pitch_fft_complex_pair {
-  return pitch_fft_rotate(a, vdupq_n_f32(phase.r), vdupq_n_f32(phase.i));
+static inline auto pitch_fft_lane4(float a, float b, float c, float d) -> float32x4_t {
+  const float values[]{a, b, c, d};
+  return vld1q_f32(values);
 }
 
 static inline void pitch_fft_transpose4(float* dst, pitch_fft_neon_pair a, pitch_fft_neon_pair b,
@@ -11107,6 +10974,78 @@ static inline void pitch_fft_transpose4(float* dst, pitch_fft_neon_pair a, pitch
   transpose(dst + 4, a.y, b.y, c.y, d.y);
 }
 
+static inline auto pitch_fft_read_input(const float* x, const float* y, float factor_x, float factor_y, int p, bool zero_x) -> pitch_fft_complex_pair {
+  const auto yy = vld2q_f32(y + 2 * p);
+  const auto zero = vdupq_n_f32(0.f);
+  const auto xx = zero_x ? float32x4x2_t{{zero, zero}} : vld2q_f32(x + 2 * p);
+  return {{vmulq_n_f32(xx.val[0], factor_x), vmulq_n_f32(yy.val[0], factor_y)},
+          {vmulq_n_f32(xx.val[1], factor_x), vmulq_n_f32(yy.val[1], factor_y)}};
+}
+
+static inline void pitch_fft_store_frequency(float* frequency, int pos, pitch_fft_complex_pair value) {
+  constexpr int half = 240, plane = 2 * half;
+  vst1q_f32(frequency + pos, value.real.x);
+  vst1q_f32(frequency + half + pos, value.imag.x);
+  vst1q_f32(frequency + plane + pos, value.real.y);
+  vst1q_f32(frequency + plane + half + pos, value.imag.y);
+}
+
+using pitch_fft_vec = float32x4_t;
+
+static inline auto pitch_fft_load(const float* data) -> pitch_fft_vec {
+  return vld1q_f32(data);
+}
+
+static inline void store_pair(float* dst, float32x4_t values) {
+  vst1q_f32(dst, values);
+}
+
+static inline auto pitch_fft_reverse(pitch_fft_vec values) -> pitch_fft_vec {
+  const auto swapped = vrev64q_f32(values);
+  return vextq_f32(swapped, swapped, 2);
+}
+
+static inline auto pitch_fft_negate(pitch_fft_vec values) -> pitch_fft_vec {
+  return vnegq_f32(values);
+}
+
+static inline auto add_pair(float32x4_t a, float32x4_t b) -> float32x4_t {
+  return vaddq_f32(a, b);
+}
+
+static inline auto sub_pair(float32x4_t a, float32x4_t b) -> float32x4_t {
+  return vsubq_f32(a, b);
+}
+
+static inline auto mul_pair(float32x4_t a, float32x4_t b) -> float32x4_t {
+  return vmulq_f32(a, b);
+}
+#endif
+
+#if (defined(OPUSCPP_SIMD_AVX2) || defined(OPUSCPP_SIMD_NEON)) && FLT_EVAL_METHOD == 0
+static inline auto operator+(pitch_fft_complex_pair a, pitch_fft_complex_pair b) -> pitch_fft_complex_pair {
+  return {add_pair(a.real, b.real), add_pair(a.imag, b.imag)};
+}
+
+static inline auto operator-(pitch_fft_complex_pair a, pitch_fft_complex_pair b) -> pitch_fft_complex_pair {
+  return {sub_pair(a.real, b.real), sub_pair(a.imag, b.imag)};
+}
+
+static inline auto operator*(pitch_fft_complex_pair a, float b) -> pitch_fft_complex_pair {
+  const auto weight = pitch_fft_broadcast(b);
+  return {mul_pair(a.real, weight), mul_pair(a.imag, weight)};
+}
+
+template <typename Lane>
+static inline auto pitch_fft_rotate(pitch_fft_complex_pair a, Lane real, Lane imag) -> pitch_fft_complex_pair {
+  return {sub_pair(mul_pair(a.real, real), mul_pair(a.imag, imag)),
+          add_pair(mul_pair(a.real, imag), mul_pair(a.imag, real))};
+}
+
+static inline auto pitch_fft_rotate(pitch_fft_complex_pair a, kiss_twiddle_cpx phase) -> pitch_fft_complex_pair {
+  return pitch_fft_rotate(a, pitch_fft_broadcast(phase.r), pitch_fft_broadcast(phase.i));
+}
+
 static inline std::array<pitch_fft_complex_pair, 4> pitch_fft_radix4(
     pitch_fft_complex_pair a, pitch_fft_complex_pair b, pitch_fft_complex_pair c, pitch_fft_complex_pair d) {
   const auto t0 = a + c, t1 = a - c, t2 = b + d, t3 = b - d;
@@ -11121,11 +11060,7 @@ static void pitch_fft_forward_pair(const float* x, const float* y, float factor_
   constexpr int half = 240, plane = 2 * half;
   const auto* twiddles = celt_tables.fft_twiddles.data();
   const auto read_input = [&](int p, bool zero_x) -> pitch_fft_complex_pair {
-    const auto yy = vld2q_f32(y + 2 * p);
-    const auto zero = vdupq_n_f32(0.f);
-    const auto xx = zero_x ? float32x4x2_t{{zero, zero}} : vld2q_f32(x + 2 * p);
-    return {{vmulq_n_f32(xx.val[0], factor_x), vmulq_n_f32(yy.val[0], factor_y)},
-            {vmulq_n_f32(xx.val[1], factor_x), vmulq_n_f32(yy.val[1], factor_y)}};
+    return pitch_fft_read_input(x, y, factor_x, factor_y, p, zero_x);
   };
   float* const first = frequency.data();
   for (int p = 0; p < 60; p += 4) {
@@ -11134,8 +11069,7 @@ static void pitch_fft_forward_pair(const float* x, const float* y, float factor_
     for (int digit = 1; digit < 4; ++digit) {
       const auto a = twiddles[2 * digit * p], b = twiddles[2 * digit * (p + 1)];
       const auto c = twiddles[2 * digit * (p + 2)], d = twiddles[2 * digit * (p + 3)];
-      const float real[]{a.r, b.r, c.r, d.r}, imag[]{a.i, b.i, c.i, d.i};
-      z[digit] = pitch_fft_rotate(z[digit], vld1q_f32(real), vld1q_f32(imag));
+      z[digit] = pitch_fft_rotate(z[digit], pitch_fft_lane4(a.r, b.r, c.r, d.r), pitch_fft_lane4(a.i, b.i, c.i, d.i));
     }
     pitch_fft_transpose4(first + 8 * p, z[0].real, z[1].real, z[2].real, z[3].real);
     pitch_fft_transpose4(first + plane + 8 * p, z[0].imag, z[1].imag, z[2].imag, z[3].imag);
@@ -11172,10 +11106,7 @@ static void pitch_fft_forward_pair(const float* x, const float* y, float factor_
             pitch_fft_rotate({sub_pair(mid.real, dif.imag), add_pair(mid.imag, dif.real)}, twiddles[64 * p]));
     }
     const auto store_frequency = [&](int pos, pitch_fft_complex_pair value) {
-      vst1q_f32(frequency.data() + pos, value.real.x);
-      vst1q_f32(frequency.data() + half + pos, value.imag.x);
-      vst1q_f32(frequency.data() + plane + pos, value.real.y);
-      vst1q_f32(frequency.data() + plane + half + pos, value.imag.y);
+      pitch_fft_store_frequency(frequency.data(), pos, value);
     };
     for (int group = 0; group < 3; ++group) {
       const int in = 40 * group, out = column / 2 + 16 * group;
@@ -11196,55 +11127,51 @@ static void pitch_fft_forward_pair(const float* x, const float* y, float factor_
   }
 }
 
-struct pitch_fft_complex4 {
-  float32x4_t r, i;
+struct pitch_fft_pack_complex {
+  pitch_fft_vec r, i;
 };
 
 [[nodiscard]] static int pitch_fft_pack_spectrum(float* spectrum, const float* x, const float* y) noexcept {
-  constexpr int half = 240;
-  const auto unpack_scale = vdupq_n_f32(.5f);
-  const auto spectrum_scale = vdupq_n_f32(1.f / half);
-  const auto reverse = [](float32x4_t v) {
-    const auto swapped = vrev64q_f32(v);
-    return vextq_f32(swapped, swapped, 2);
-  };
+  constexpr int half = 240, lanes = sizeof(pitch_fft_vec) / sizeof(float);
+  const auto unpack_scale = pitch_fft_broadcast(.5f);
+  const auto spectrum_scale = pitch_fft_broadcast(1.f / half);
   const auto unpack = [&](const float* frequency, int k) {
-    const auto ar = vld1q_f32(frequency + k);
-    const auto ai = vld1q_f32(frequency + half + k);
-    const auto br = reverse(vld1q_f32(frequency + half - k - 3));
-    const auto bi = reverse(vld1q_f32(frequency + 2 * half - k - 3));
+    const auto ar = pitch_fft_load(frequency + k);
+    const auto ai = pitch_fft_load(frequency + half + k);
+    const auto br = pitch_fft_reverse(pitch_fft_load(frequency + half - k - (lanes - 1)));
+    const auto bi = pitch_fft_reverse(pitch_fft_load(frequency + 2 * half - k - (lanes - 1)));
     return std::array{
-        pitch_fft_complex4{vmulq_f32(unpack_scale, vaddq_f32(ar, br)),
-                           vmulq_f32(unpack_scale, vsubq_f32(ai, bi))},
-        pitch_fft_complex4{vmulq_f32(unpack_scale, vaddq_f32(ai, bi)),
-                           vmulq_f32(unpack_scale, vsubq_f32(br, ar))}};
+        pitch_fft_pack_complex{mul_pair(unpack_scale, add_pair(ar, br)),
+                               mul_pair(unpack_scale, sub_pair(ai, bi))},
+        pitch_fft_pack_complex{mul_pair(unpack_scale, add_pair(ai, bi)),
+                               mul_pair(unpack_scale, sub_pair(br, ar))}};
   };
-  const auto correlate = [](pitch_fft_complex4 a, pitch_fft_complex4 b) {
-    return pitch_fft_complex4{vaddq_f32(vmulq_f32(a.r, b.r), vmulq_f32(a.i, b.i)),
-                              vsubq_f32(vmulq_f32(a.r, b.i), vmulq_f32(a.i, b.r))};
+  const auto correlate = [](pitch_fft_pack_complex a, pitch_fft_pack_complex b) {
+    return pitch_fft_pack_complex{add_pair(mul_pair(a.r, b.r), mul_pair(a.i, b.i)),
+                                  sub_pair(mul_pair(a.r, b.i), mul_pair(a.i, b.r))};
   };
   int k = 1;
-  for (; k + 4 <= half / 2; k += 4) {
+  for (; k + lanes <= half / 2; k += lanes) {
     const auto [xe, xo] = unpack(x, k);
     const auto [ye, yo] = unpack(y, k);
     const auto a = correlate(xe, ye);
     const auto b = correlate(xo, yo);
-    const auto even_r = vaddq_f32(a.r, b.r);
-    const auto even_i = vaddq_f32(a.i, b.i);
+    const auto even_r = add_pair(a.r, b.r);
+    const auto even_i = add_pair(a.i, b.i);
     const auto c = correlate(xe, yo);
     const auto d = correlate(xo, ye);
-    const auto wr = vld1q_f32(celt_tables.pitch_twiddles[0].data() + k);
-    const auto wi = vld1q_f32(celt_tables.pitch_twiddles[1].data() + k);
-    const auto odd_r = vaddq_f32(c.r, vaddq_f32(vmulq_f32(d.r, wr), vmulq_f32(d.i, wi)));
-    const auto odd_i = vaddq_f32(c.i, vsubq_f32(vmulq_f32(d.i, wr), vmulq_f32(d.r, wi)));
-    const auto v0 = vmulq_f32(vsubq_f32(even_r, odd_i), spectrum_scale);
-    const auto v1 = vmulq_f32(vnegq_f32(vaddq_f32(even_i, odd_r)), spectrum_scale);
-    const auto v2 = vmulq_f32(vaddq_f32(even_r, odd_i), spectrum_scale);
-    const auto v3 = vmulq_f32(vsubq_f32(even_i, odd_r), spectrum_scale);
-    vst1q_f32(spectrum + k, v0);
-    vst1q_f32(spectrum + half + k, v1);
-    vst1q_f32(spectrum + half - k - 3, reverse(v2));
-    vst1q_f32(spectrum + 2 * half - k - 3, reverse(v3));
+    const auto wr = pitch_fft_load(celt_tables.pitch_twiddles[0].data() + k);
+    const auto wi = pitch_fft_load(celt_tables.pitch_twiddles[1].data() + k);
+    const auto odd_r = add_pair(c.r, add_pair(mul_pair(d.r, wr), mul_pair(d.i, wi)));
+    const auto odd_i = add_pair(c.i, sub_pair(mul_pair(d.i, wr), mul_pair(d.r, wi)));
+    const auto v0 = mul_pair(sub_pair(even_r, odd_i), spectrum_scale);
+    const auto v1 = mul_pair(pitch_fft_negate(add_pair(even_i, odd_r)), spectrum_scale);
+    const auto v2 = mul_pair(add_pair(even_r, odd_i), spectrum_scale);
+    const auto v3 = mul_pair(sub_pair(even_i, odd_r), spectrum_scale);
+    store_pair(spectrum + k, v0);
+    store_pair(spectrum + half + k, v1);
+    store_pair(spectrum + half - k - (lanes - 1), pitch_fft_reverse(v2));
+    store_pair(spectrum + 2 * half - k - (lanes - 1), pitch_fft_reverse(v3));
   }
   return k;
 }
@@ -16044,7 +15971,8 @@ static void silk_NLSF_encode(std::span<opus_int8, 17> NLSFIndices, std::span<opu
                                              : silk_nlsf_minimum_rate_nb[ind1].data();
     if (best_RD_Q25 - penalty <= static_cast<opus_int16>(NLSF_mu_Q20) * silk_nlsf_minimum_rate_unit * minimum_remaining_rate[psNLSF_CB->order])
       continue;
-    silk_NLSF_unpack(ec_ix, pred_Q8, psNLSF_CB, ind1);
+    silk_NLSF_unpack_entropy(ec_ix, psNLSF_CB, ind1);
+    silk_NLSF_unpack_prediction(pred_Q8, psNLSF_CB, ind1);
     const opus_int32 rd = silk_NLSF_del_dec_quant(tempIndices2[s], pNLSF_Q15, psNLSF_CB->CB1_NLSF_Q8 + ind1 * psNLSF_CB->order,
                                                   psNLSF_CB->CB1_Wght_Q9 + ind1 * psNLSF_CB->order, pW_Q2, best_RD_Q25 - penalty, minimum_remaining_rate, pred_Q8,
                                                   ec_ix, psNLSF_CB->ec_Rates_Q5, psNLSF_CB->quantStepSize_Q16,
