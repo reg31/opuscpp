@@ -249,10 +249,6 @@ template <typename T> [[nodiscard]] static auto offset_ptr(void* base, int offse
   return reinterpret_cast<T*>(reinterpret_cast<std::byte*>(base) + offset);
 }
 
-template <typename T> [[nodiscard]] static auto offset_ptr(const void* base, int offset) noexcept -> const T* {
-  return reinterpret_cast<const T*>(reinterpret_cast<const std::byte*>(base) + offset);
-}
-
 [[nodiscard]] static auto silk_lpc_prediction_loop(const opus_int32* history_end, const opus_int16* coefficients, const int order) noexcept -> opus_int32;
 
 template <int Order>
