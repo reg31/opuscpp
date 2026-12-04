@@ -150,6 +150,11 @@ constexpr int silk_vad_max_work_samples = 400;
   return static_cast<opus_int32>((static_cast<opus_int64>(lhs) * rhs) >> 16);
 }
 
+static void scale_q16_buffer(opus_int32* data, const int count, const opus_int32 gain_Q16) noexcept {
+  for (int i = 0; i < count; ++i)
+    data[i] = multiply_q16(gain_Q16, data[i]);
+}
+
 template <int Shift>
   requires(Shift >= 0)
 [[nodiscard]] constexpr auto silk_mul_i16_shift(opus_int32 lhs, opus_int32 rhs) noexcept -> opus_int32 {
@@ -987,7 +992,7 @@ static void silk_resampler(silk_resampler_state_struct* S, opus_int16 out[], con
 static void silk_ana_filt_bank_1(const opus_int16* in, opus_int32 S[2], opus_int16* outL, opus_int16* outH, const opus_int32 N);
 static int silk_sigm_Q15(int in_Q5);
 static void silk_decode_pitch(opus_int16 lagIndex, opus_uint8 contourIndex, int pitch_lags[], const int Fs_kHz, const int nb_subfr);
-static void silk_LPC_fit(opus_int16* a_QOUT, opus_int32* a_QIN, int d);
+static void silk_LPC_fit(opus_int32* a_QIN, int d);
 template <std::totally_ordered T, bool Increasing> static inline void silk_insertion_sort_top_k(T* a, int* idx, const int L, const int K);
 static void silk_NLSF_VQ_weights_laroia(opus_int16* pNLSFW_Q_OUT, const opus_int16* pNLSF_Q15, const int D);
 static auto silk_CLZ_FRAC(opus_int32 value, opus_int32* lz, opus_int32* frac_Q7) noexcept -> void {
@@ -1010,10 +1015,7 @@ static auto silk_CLZ_FRAC(opus_int32 value, opus_int32* lz, opus_int32* frac_Q7)
   silk_CLZ_FRAC(x, &lz, &frac_Q7);
   opus_int32 y = (lz & 1) ? 32768 : 46214;
   y >>= (lz >> 1);
-  y = static_cast<opus_int32>(y + ((y * static_cast<opus_int64>(static_cast<opus_int16>(static_cast<opus_int32>(
-                                            static_cast<opus_int16>(213) * static_cast<opus_int32>(static_cast<opus_int16>(frac_Q7)))))) >>
-                                   16));
-  return y;
+  return silk_mla_wb(y, y, silk_mul_i16_shift<0>(213, frac_Q7));
 }
 
 [[nodiscard]] static auto silk_DIV32_varQ(const opus_int32 a32, const opus_int32 b32, const int Qres) noexcept -> opus_int32 {
@@ -1925,7 +1927,7 @@ template <int Shift>
 
 template <typename T> static void silk_bwexpander(T* ar, std::size_t count, opus_int32 chirp_Q16) {
   const opus_int32 chirp_minus_one_Q16 = chirp_Q16 - 65536;
-  for (auto index = std::size_t{}; index + 1 < count; ++index) {
+  for (auto index = std::size_t{}; index < count; ++index) {
     const auto scaled = static_cast<opus_int64>(chirp_Q16) * ar[index];
     if constexpr (std::same_as<T, opus_int16>) {
       ar[index] = static_cast<opus_int16>(rounded_rshift(scaled, 16));
@@ -1934,30 +1936,21 @@ template <typename T> static void silk_bwexpander(T* ar, std::size_t count, opus
     }
     chirp_Q16 += static_cast<opus_int32>(rounded_rshift(static_cast<opus_int64>(chirp_Q16) * chirp_minus_one_Q16, 16));
   }
-  const auto scaled = static_cast<opus_int64>(chirp_Q16) * ar[count - 1];
-  if constexpr (std::same_as<T, opus_int16>) {
-    ar[count - 1] = static_cast<opus_int16>(rounded_rshift(scaled, 16));
-  } else {
-    ar[count - 1] = static_cast<opus_int32>(scaled >> 16);
-  }
 }
 
-template <int Order>
-static opus_int32 silk_LPC_analysis_filter_blocks(opus_int16* out, const opus_int16* in, const opus_int16* B, opus_int32 ix) {
-  for (; ix - Order >= 4; ix -= 4) {
-    opus_uint32 p0 = 0, p1 = 0, p2 = 0, p3 = 0;
-    for (int tap = 0; tap < Order; ++tap) {
-      const auto coefficient = static_cast<opus_int32>(B[tap]);
-      p0 += static_cast<opus_uint32>(static_cast<opus_int32>(in[ix - tap - 2]) * coefficient);
-      p1 += static_cast<opus_uint32>(static_cast<opus_int32>(in[ix - tap - 3]) * coefficient);
-      p2 += static_cast<opus_uint32>(static_cast<opus_int32>(in[ix - tap - 4]) * coefficient);
-      p3 += static_cast<opus_uint32>(static_cast<opus_int32>(in[ix - tap - 5]) * coefficient);
+template <int Lanes, int Order>
+static opus_int32 silk_LPC_analysis_filter_blocks(opus_int16* out, const opus_int16* in, const opus_int16* B, opus_int32 ix, const opus_int32 d) {
+  const opus_int32 order = Order != 0 ? Order : d;
+  [&]<int... Lane>(std::integer_sequence<int, Lane...>) {
+    for (; ix - order >= Lanes; ix -= Lanes) {
+      opus_uint32 sum[Lanes]{};
+      for (int tap = 0; tap < order; ++tap) {
+        const auto coefficient = static_cast<opus_int32>(B[tap]);
+        ((sum[Lane] += static_cast<opus_uint32>(static_cast<opus_int32>(in[ix - tap - Lane - 2]) * coefficient)), ...);
+      }
+      ((out[ix - Lane - 1] = saturate_int16_from_int32(rounded_rshift(wrap_subtract(wrap_shift_left(in[ix - Lane - 1], 12), std::bit_cast<opus_int32>(sum[Lane])), 12))), ...);
     }
-    const opus_uint32 sum[4] = {p0, p1, p2, p3};
-    for (int lane = 0; lane < 4; ++lane) {
-      out[ix - lane - 1] = saturate_int16_from_int32(rounded_rshift(wrap_subtract(wrap_shift_left(in[ix - lane - 1], 12), std::bit_cast<opus_int32>(sum[lane])), 12));
-    }
-  }
+  }(std::make_integer_sequence<int, Lanes>{});
   return ix;
 }
 
@@ -1965,16 +1958,9 @@ static void silk_LPC_analysis_filter(opus_int16* out, const opus_int16* in, cons
   opus_int32 ix = len;
   const auto before = std::less<const opus_int16*>{};
   if (len > d && (out == in || !(before(out, in + len) && before(in, out + len))) && !(before(out, B + d) && before(B, out + len))) {
-    ix = d == 10 ? silk_LPC_analysis_filter_blocks<10>(out, in, B, ix) : silk_LPC_analysis_filter_blocks<16>(out, in, B, ix);
+    ix = d == 10 ? silk_LPC_analysis_filter_blocks<4, 10>(out, in, B, ix, d) : silk_LPC_analysis_filter_blocks<4, 16>(out, in, B, ix, d);
   }
-  for (; ix > d;) {
-    --ix;
-    opus_uint32 sum = 0;
-    for (opus_int32 j = 0; j < d; ++j) {
-      sum += static_cast<opus_uint32>(static_cast<opus_int32>(in[ix - 1 - j]) * static_cast<opus_int32>(B[j]));
-    }
-    out[ix] = saturate_int16_from_int32(rounded_rshift(wrap_subtract(wrap_shift_left(in[ix], 12), std::bit_cast<opus_int32>(sum)), 12));
-  }
+  silk_LPC_analysis_filter_blocks<1, 0>(out, in, B, ix, d);
   zero_n_items(out, static_cast<std::size_t>(d));
 }
 
@@ -2073,12 +2059,15 @@ static void silk_NLSF2A(opus_int16* a_Q12, const opus_int16* NLSF, const int d) 
     a32_QA1[k] = -Qtmp - Ptmp;
     a32_QA1[d - k - 1] = Qtmp - Ptmp;
   }
-  silk_LPC_fit(a_Q12, a32_QA1, d);
-  for (int i = 0; silk_LPC_inverse_pred_gain_c(a_Q12, d) == 0 && i < 16; ++i) {
-    silk_bwexpander(a32_QA1, static_cast<std::size_t>(d), 65536 - wrap_shift_left(2, i));
+  silk_LPC_fit(a32_QA1, d);
+  for (int i = 0;; ++i) {
     for (int k = 0; k < d; ++k) {
       a_Q12[k] = static_cast<opus_int16>(rounded_rshift(a32_QA1[k], 5));
     }
+    if (i == 16 || silk_LPC_inverse_pred_gain_c(a_Q12, d) != 0) {
+      break;
+    }
+    silk_bwexpander(a32_QA1, static_cast<std::size_t>(d), 65536 - wrap_shift_left(2, i));
   }
 }
 
@@ -2098,7 +2087,7 @@ static void silk_NLSF2A_pair(opus_int16 PredCoef_Q12[2][16], const opus_int16* N
   };
   convert(PredCoef_Q12[1], NLSF_Q15);
   if (interpolate) {
-    opus_int16 NLSF0_Q15[16];
+    opus_int16 NLSF0_Q15[16]{};
     silk_interpolate(NLSF0_Q15, prev_NLSF_Q15, NLSF_Q15, ifact_Q2, d);
     convert(PredCoef_Q12[0], NLSF0_Q15);
   } else {
@@ -2290,6 +2279,13 @@ static void silk_sum_sqr_shift(opus_int32* energy, int* shift, const opus_int16*
   const auto step = silk_mul_wb(silk_stereo_pred_quant_Q13[coarse_index + 1] - silk_stereo_pred_quant_Q13[coarse_index], 6554);
   return silk_stereo_pred_quant_Q13[coarse_index] +
          static_cast<opus_int32>(static_cast<opus_int16>(step)) * static_cast<opus_int32>(static_cast<opus_int16>(2 * fine_index + 1));
+}
+
+static void silk_stereo_dequant_pred(const silk_stereo_pred_indices& ix, opus_int32 pred_Q13[]) noexcept {
+  for (int n = 0; n < 2; ++n) {
+    pred_Q13[n] = silk_stereo_pred_level_q13(ix[n][0] + 3 * ix[n][2], ix[n][1]);
+  }
+  pred_Q13[0] -= pred_Q13[1];
 }
 
 static void silk_stereo_swap_history(std::array<opus_int16, 2>& history, opus_int16 x[], int frame_length) noexcept {
@@ -3159,21 +3155,15 @@ constexpr opus_val32 dtx_noise_energy_stability = .08f;
 [[nodiscard]] static int choose_audio_preprocess_mode(OpusEncoder* st) noexcept {
   if (st->audio_preprocess_hold > 0) {
     --st->audio_preprocess_hold;
-    return st->audio_preprocess_mode;
-  }
-  int next_mode = st->audio_preprocess_mode;
-  if (st->lightweight_analysis_frames >= audio_preprocess_warmup_frames) {
+  } else if (st->lightweight_analysis_frames >= audio_preprocess_warmup_frames) {
     const bool speech_like = st->channels == 1 && st->lightweight_voice_score_Q7 > 88 && st->lightweight_harmonic_music_Q7 < 32 &&
                              st->lightweight_music_score_Q7 < 32;
     const bool music_like = st->lightweight_harmonic_music_Q7 > 48;
-    if (speech_like) {
-      next_mode = audio_preprocess_speech;
-    } else if (music_like)
-      next_mode = audio_preprocess_music;
-  }
-  if (next_mode != st->audio_preprocess_mode) {
-    st->audio_preprocess_mode = next_mode;
-    st->audio_preprocess_hold = audio_preprocess_hold_frames;
+    const int next_mode = speech_like ? audio_preprocess_speech : music_like ? audio_preprocess_music : st->audio_preprocess_mode;
+    if (next_mode != st->audio_preprocess_mode) {
+      st->audio_preprocess_mode = next_mode;
+      st->audio_preprocess_hold = audio_preprocess_hold_frames;
+    }
   }
   return st->audio_preprocess_mode;
 }
@@ -3622,18 +3612,11 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   if (st->mode != opus_mode_celt_only && frame_size < st->Fs / 100) {
     st->mode = opus_mode_celt_only;
   }
-  if (st->prev_mode > 0 && (st->mode == opus_mode_celt_only) != (st->prev_mode == opus_mode_celt_only)) {
+  if (st->mode == opus_mode_celt_only && st->prev_mode > 0 && st->prev_mode != opus_mode_celt_only && frame_size >= st->Fs / 100 &&
+      compute_redundancy_bytes(max_data_bytes, st->bitrate_bps, frame_rate, st->stream_channels) != 0) {
+    st->mode = st->prev_mode;
     redundancy = 1;
-    celt_to_silk = (st->mode != opus_mode_celt_only);
-    if (!celt_to_silk) {
-      if (frame_size >= st->Fs / 100 &&
-          compute_redundancy_bytes(max_data_bytes, st->bitrate_bps, frame_rate, st->stream_channels) != 0) {
-        st->mode = st->prev_mode;
-        to_celt = 1;
-      } else {
-        redundancy = 0;
-      }
-    }
+    to_celt = 1;
   }
   if (st->stream_channels == 1 && st->prev_channels == 2 && st->silk_mode.toMono == 0 && st->mode != opus_mode_celt_only &&
       st->prev_mode != opus_mode_celt_only) {
@@ -3643,14 +3626,10 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
     st->silk_mode.toMono = 0;
   }
   equiv_rate = stream_equiv_rate(st->mode);
-  if (st->mode != opus_mode_celt_only && st->prev_mode == opus_mode_celt_only) {
-    prefill = previous_stereo_policy && stereo_policy_allowed ? 3 : 1;
-  }
   const int incoming_bandwidth = st->bandwidth;
   const bool silent_input = frame_metrics.energy == 0 && std::all_of(pcm, pcm + frame_size * st->channels, [](opus_res sample) {
                               return sample == 0;
                             });
-  const bool inherited_bandwidth = st->mode != opus_mode_celt_only && !first && !st->silk_mode.allowBandwidthSwitch;
   const auto select_auto_bandwidth = [&](opus_int32 rate) {
     int bandwidth = 1105;
     for (; bandwidth > 1101; --bandwidth) {
@@ -3671,34 +3650,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
     }
     return bandwidth;
   };
-  const auto hold_quiet_celt_bandwidth = [&](int bandwidth) {
-    return st->prev_mode == opus_mode_celt_only && st->prev_framesize == frame_size && celt_enc->overlap_max > 0 &&
-                   bandwidth > incoming_bandwidth && silent_input
-               ? incoming_bandwidth
-               : bandwidth;
-  };
-  if (!inherited_bandwidth) {
-    st->auto_bandwidth = select_auto_bandwidth(equiv_rate);
-    st->bandwidth = st->mode == opus_mode_celt_only ? hold_quiet_celt_bandwidth(st->auto_bandwidth) : st->auto_bandwidth;
-    if (!first && st->mode != opus_mode_celt_only && !st->silk_mode.inWBmodeWithoutVariableLP && st->bandwidth > 1103) {
-      st->bandwidth = 1103;
-    }
-  }
-  if (st->mode != opus_mode_celt_only && bits_to_bitrate_for_frame_rate(max_data_bytes * 8, frame_rate) < 15000) {
-    st->bandwidth = std::min(st->bandwidth, 1103);
-  }
   const auto sample_rate_bandwidth = 1101 + (st->Fs >= 12000) + (st->Fs >= 16000) + (st->Fs >= 24000) + (st->Fs >= 48000);
-  st->bandwidth = std::min(st->bandwidth, sample_rate_bandwidth);
-  const bool pre_floor_hybrid_bandwidth = st->bandwidth > 1103;
-  if (st->mode != opus_mode_celt_only && st->Fs >= 24000) {
-    const opus_int32 hybrid_floor_bps = voice_est >= 100 && st->lightweight_harmonic_music_Q7 < 80 ? 14000
-                                        : st->channels == 2                                        ? 12000
-                                                                                                   : 13000;
-    if (st->bitrate_bps < hybrid_floor_bps) {
-      st->bandwidth = std::min(st->bandwidth, 1103);
-    } else if (st->bandwidth <= 1103)
-      st->bandwidth = 1104;
-  }
   celt_enc->lsb_depth = lsb_depth;
   const int det_band = st->classical_leak.out_info.bandwidth;
   const int detected_bandwidth_limit = !st->classical_leak.out_info.valid ? 0
@@ -3710,48 +3662,69 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   const auto clamp_detected_bandwidth = [&](int bandwidth, opus_int32 rate, bool celt) {
     return detected_bandwidth_limit != 0 ? std::min(bandwidth, std::max(detected_bandwidth_limit, bandwidth_floor(rate, st->stream_channels, celt))) : bandwidth;
   };
-  st->bandwidth = clamp_detected_bandwidth(st->bandwidth, equiv_rate, st->mode == opus_mode_celt_only);
-  if (silent_input && st->prev_mode == opus_mode_silk_only && st->mode == opus_mode_silk_only &&
-      st->prev_framesize == frame_size) {
-    st->bandwidth = std::min(st->bandwidth, incoming_bandwidth);
-  }
-  if (st->silk_mode.useInBandFEC && st->silk_mode.packetLossPercentage != 0 && st->mode != opus_mode_celt_only) {
-    st->silk_mode.LBRR_coded = decide_fec(st->silk_mode, st->mode, st->bandwidth, equiv_rate);
-  } else {
+  const auto celt_bandwidth = [&](int auto_bandwidth, opus_int32 rate) {
+    const int held_bandwidth = st->prev_mode == opus_mode_celt_only && st->prev_framesize == frame_size && celt_enc->overlap_max > 0 &&
+                                       auto_bandwidth > incoming_bandwidth && silent_input
+                                   ? incoming_bandwidth
+                                   : auto_bandwidth;
+    const int bandwidth = clamp_detected_bandwidth(std::min(held_bandwidth, sample_rate_bandwidth), rate, true);
+    return bandwidth == 1102 ? 1103 : bandwidth;
+  };
+  if (st->mode == opus_mode_celt_only) {
+    st->auto_bandwidth = select_auto_bandwidth(equiv_rate);
+    st->bandwidth = celt_bandwidth(st->auto_bandwidth, equiv_rate);
     st->silk_mode.LBRR_coded = 0;
-  }
-  if (st->bandwidth == 1102 && st->mode == opus_mode_celt_only) {
-    st->bandwidth = 1103;
-  } else if (st->bandwidth > 1103 && st->mode == opus_mode_silk_only) {
-    st->mode = opus_mode_hybrid;
-  } else if (st->bandwidth <= 1103 && st->mode == opus_mode_hybrid) {
-    st->mode = opus_mode_silk_only;
-  }
-  if (threshold_requested_silk && st->mode == opus_mode_hybrid && st->prev_mode == opus_mode_celt_only &&
-      inherited_bandwidth && pre_floor_hybrid_bandwidth && st->bandwidth == incoming_bandwidth &&
-      !(st->silk_mode.useInBandFEC && st->silk_mode.packetLossPercentage != 0) &&
-      st->bitrate_bps - compute_silk_rate_for_hybrid(st->bitrate_bps, st->bandwidth, st->use_vbr,
-                                                     st->stream_channels, false) >
-          500 &&
-      frame_metrics.stereo_coherence >= 0) {
-    const auto live_stereo_width = 1.f - frame_metrics.stereo_coherence;
-    if (live_stereo_width > analysis.stereo_width) {
-      if (stream_equiv_rate(0) >= quality_mode_threshold(mode_voice_weight, live_stereo_width, voip_style, st->prev_mode)) {
-        const auto destination_equiv_rate = stream_equiv_rate(opus_mode_celt_only);
-        const int destination_auto_bandwidth = select_auto_bandwidth(destination_equiv_rate);
-        int destination_bandwidth = std::min(hold_quiet_celt_bandwidth(destination_auto_bandwidth), sample_rate_bandwidth);
-        destination_bandwidth = clamp_detected_bandwidth(destination_bandwidth, destination_equiv_rate, true);
-        if (destination_bandwidth == 1102) {
-          destination_bandwidth = 1103;
-        }
-        if (destination_bandwidth == st->bandwidth) {
-          st->mode = opus_mode_celt_only;
-          st->auto_bandwidth = destination_auto_bandwidth;
-          equiv_rate = destination_equiv_rate;
-          redundancy = 0;
-          celt_to_silk = 0;
-          to_celt = 0;
-          prefill = 0;
+  } else {
+    const bool inherited_bandwidth = !first && !st->silk_mode.allowBandwidthSwitch;
+    if (!inherited_bandwidth) {
+      st->auto_bandwidth = select_auto_bandwidth(equiv_rate);
+      st->bandwidth = st->auto_bandwidth;
+      if (!first && !st->silk_mode.inWBmodeWithoutVariableLP && st->bandwidth > 1103) {
+        st->bandwidth = 1103;
+      }
+    }
+    if (bits_to_bitrate_for_frame_rate(max_data_bytes * 8, frame_rate) < 15000) {
+      st->bandwidth = std::min(st->bandwidth, 1103);
+    }
+    st->bandwidth = std::min(st->bandwidth, sample_rate_bandwidth);
+    const bool pre_floor_hybrid_bandwidth = st->bandwidth > 1103;
+    if (st->Fs >= 24000) {
+      const opus_int32 hybrid_floor_bps = voice_est >= 100 && st->lightweight_harmonic_music_Q7 < 80 ? 14000
+                                          : st->channels == 2                                        ? 12000
+                                                                                                     : 13000;
+      if (st->bitrate_bps < hybrid_floor_bps) {
+        st->bandwidth = std::min(st->bandwidth, 1103);
+      } else if (st->bandwidth <= 1103)
+        st->bandwidth = 1104;
+    }
+    st->bandwidth = clamp_detected_bandwidth(st->bandwidth, equiv_rate, false);
+    if (silent_input && st->prev_mode == opus_mode_silk_only && st->mode == opus_mode_silk_only &&
+        st->prev_framesize == frame_size) {
+      st->bandwidth = std::min(st->bandwidth, incoming_bandwidth);
+    }
+    st->silk_mode.LBRR_coded = decide_fec(st->silk_mode, st->mode, st->bandwidth, equiv_rate);
+    if (st->bandwidth > 1103 && st->mode == opus_mode_silk_only) {
+      st->mode = opus_mode_hybrid;
+    } else if (st->bandwidth <= 1103 && st->mode == opus_mode_hybrid) {
+      st->mode = opus_mode_silk_only;
+    }
+    if (threshold_requested_silk && st->mode == opus_mode_hybrid && st->prev_mode == opus_mode_celt_only &&
+        inherited_bandwidth && pre_floor_hybrid_bandwidth && st->bandwidth == incoming_bandwidth &&
+        !(st->silk_mode.useInBandFEC && st->silk_mode.packetLossPercentage != 0) &&
+        st->bitrate_bps - compute_silk_rate_for_hybrid(st->bitrate_bps, st->bandwidth, st->use_vbr,
+                                                       st->stream_channels, false) >
+            500 &&
+        frame_metrics.stereo_coherence >= 0) {
+      const auto live_stereo_width = 1.f - frame_metrics.stereo_coherence;
+      if (live_stereo_width > analysis.stereo_width) {
+        if (stream_equiv_rate(0) >= quality_mode_threshold(mode_voice_weight, live_stereo_width, voip_style, st->prev_mode)) {
+          const auto destination_equiv_rate = stream_equiv_rate(opus_mode_celt_only);
+          const int destination_auto_bandwidth = select_auto_bandwidth(destination_equiv_rate);
+          if (celt_bandwidth(destination_auto_bandwidth, destination_equiv_rate) == st->bandwidth) {
+            st->mode = opus_mode_celt_only;
+            st->auto_bandwidth = destination_auto_bandwidth;
+            equiv_rate = destination_equiv_rate;
+          }
         }
       }
     }
@@ -3762,6 +3735,9 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
                                             ? audio_midrate_celt_quality_boost_bps
                                             : opus_int32{0};
   if (st->mode != opus_mode_celt_only && st->prev_mode == opus_mode_celt_only) {
+    redundancy = 1;
+    celt_to_silk = 1;
+    prefill = previous_stereo_policy && stereo_policy_allowed ? 3 : 1;
     reset_encoder_silk_state(st);
   }
   const bool outer_vbr_eligible = st->use_vbr && st->vbr_constraint && st->user_bitrate_bps > 0;
@@ -13045,9 +13021,7 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
     opus_int32 gain_adj_Q16 = opus_int32{1} << 16;
     if (control.Gains_Q16[k] != previous_gain_Q16) {
       gain_adj_Q16 = silk_DIV32_varQ(previous_gain_Q16, control.Gains_Q16[k], 16);
-      for (int state_index = 0; state_index < 16; ++state_index) {
-        sLPC_Q14[state_index] = multiply_q16(gain_adj_Q16, sLPC_Q14[state_index]);
-      }
+      scale_q16_buffer(sLPC_Q14, 16, gain_adj_Q16);
     }
     previous_gain_Q16 = control.Gains_Q16[k];
     if (state.lossCnt && state.prevSignalType == 2 && state.indices.signalType != 2 && k < 4 / 2) {
@@ -13080,12 +13054,8 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
         for (int i = 0; i < lag + 5 / 2; ++i) {
           sLTP_Q15[sLTP_buf_idx - i - 1] = silk_mul_wb(inv_gain_Q31, sLTP[state.ltp_mem_length - i - 1]);
         }
-      } else {
-        if (gain_adj_Q16 != opus_int32{1} << 16) {
-          for (int i = 0; i < lag + 5 / 2; ++i) {
-            sLTP_Q15[sLTP_buf_idx - i - 1] = multiply_q16(gain_adj_Q16, sLTP_Q15[sLTP_buf_idx - i - 1]);
-          }
-        }
+      } else if (gain_adj_Q16 != opus_int32{1} << 16) {
+        scale_q16_buffer(sLTP_Q15 + sLTP_buf_idx - lag - 5 / 2, lag + 5 / 2, gain_adj_Q16);
       }
       auto* pred_lag_ptr = &sLTP_Q15[sLTP_buf_idx - lag + 5 / 2];
       const auto store_ltp_residual = [&](int i, opus_int32 LTP_pred_Q13) noexcept {
@@ -13658,10 +13628,7 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
       const auto* side_flags = lostFlag == 0 ? channel_state[1]->VAD_flags : channel_state[1]->LBRR_flags;
       silk_stereo_pred_indices ix;
       silk_stereo_process_side_info<false>(psRangeDec, ix, side_flags[mid.nFramesDecoded] != 0, decode_only_middle);
-      for (int channel = 0; channel < 2; ++channel) {
-        MS_pred_Q13[channel] = silk_stereo_pred_level_q13(ix[channel][0] + 3 * ix[channel][2], ix[channel][1]);
-      }
-      MS_pred_Q13[0] -= MS_pred_Q13[1];
+      silk_stereo_dequant_pred(ix, MS_pred_Q13.data());
     } else {
       std::ranges::copy(psDec->sStereo.pred_prev_Q13, MS_pred_Q13.begin());
     }
@@ -13984,11 +13951,6 @@ static_assert(sizeof(silk_nsq_quant_levels) == 248);
   const auto lambda_i16 = static_cast<opus_int32>(static_cast<opus_int16>(Lambda_Q10));
   return {first, second, silk_square_i16(residual_q10 - first), silk_square_i16(residual_q10 - second),
           std::abs(first) * lambda_i16, std::abs(second) * lambda_i16};
-}
-
-static void scale_q16_buffer(opus_int32* data, const int count, const opus_int32 gain_Q16) noexcept {
-  for (int i = 0; i < count; ++i)
-    data[i] = multiply_q16(gain_Q16, data[i]);
 }
 
 [[nodiscard]] static auto silk_nsq_shaping_integer(float value) noexcept -> opus_int32 {
@@ -15848,11 +15810,14 @@ static void silk_stereo_split_lp_hp(const opus_int16* source, opus_int16* lowpas
   }
 }
 
-struct silk_stereo_prediction {
-  opus_int32 predictor_Q13, ratio_Q14, current_mid_Q0, current_residual_Q0;
-};
+[[nodiscard]] static auto silk_stereo_frac_q16(const std::array<opus_int32, 4>& amp_Q0) noexcept -> opus_int32 {
+  const auto ratio_Q14 = [&](int band) {
+    return std::clamp<opus_int32>(silk_DIV32_varQ(amp_Q0[2 * band + 1], std::max(amp_Q0[2 * band], opus_int32{1}), 14), 0, 32767);
+  };
+  return std::min<opus_int32>(ratio_Q14(1) + 3 * ratio_Q14(0), 1 << 16);
+}
 
-static silk_stereo_prediction silk_stereo_find_predictor(const opus_int16 x[], const opus_int16 y[], std::span<opus_int32, 2> mid_res_amp_Q0, int length, int smooth_coef_Q16) {
+static opus_int32 silk_stereo_find_predictor(const opus_int16 x[], const opus_int16 y[], std::span<opus_int32, 2> mid_res_amp_Q0, std::span<opus_int32, 2> current_amp_Q0, int length, int smooth_coef_Q16) {
   int scale, scale1, scale2;
   opus_int32 nrgx, nrgy, corr, pred_Q13, pred2_Q10;
   silk_sum_sqr_shift(&nrgx, &scale1, x, length);
@@ -15870,46 +15835,32 @@ static silk_stereo_prediction silk_stereo_find_predictor(const opus_int16 x[], c
   pred2_Q10 = silk_mul_wb(pred_Q13, pred_Q13);
   smooth_coef_Q16 = std::max(smooth_coef_Q16, std::abs(pred2_Q10));
   scale >>= 1;
-  const auto mid_amplitude = zero_mid_energy ? 0 : wrap_shift_left(silk_SQRT_APPROX(nrgx), scale);
+  current_amp_Q0[0] = zero_mid_energy ? 0 : wrap_shift_left(silk_SQRT_APPROX(nrgx), scale);
   nrgy = wrap_subtract(nrgy, wrap_shift_left(silk_mul_wb(corr, pred_Q13), 4));
   nrgy = wrap_add(nrgy, wrap_shift_left(silk_mul_wb(nrgx, pred2_Q10), 6));
-  const auto residual_amplitude = wrap_shift_left(silk_SQRT_APPROX(nrgy), scale);
-  if (mid_res_amp_Q0[0] == 0 && mid_res_amp_Q0[1] == 0) {
-    mid_res_amp_Q0[0] = mid_amplitude;
-    mid_res_amp_Q0[1] = residual_amplitude;
-  } else {
-    mid_res_amp_Q0[0] = silk_mla_wb(mid_res_amp_Q0[0], mid_amplitude - mid_res_amp_Q0[0], smooth_coef_Q16);
-    mid_res_amp_Q0[1] = silk_mla_wb(mid_res_amp_Q0[1], residual_amplitude - mid_res_amp_Q0[1], smooth_coef_Q16);
+  current_amp_Q0[1] = wrap_shift_left(silk_SQRT_APPROX(nrgy), scale);
+  const bool first_frame = mid_res_amp_Q0[0] == 0 && mid_res_amp_Q0[1] == 0;
+  for (int i = 0; i < 2; ++i) {
+    mid_res_amp_Q0[i] = first_frame ? current_amp_Q0[i] : silk_mla_wb(mid_res_amp_Q0[i], current_amp_Q0[i] - mid_res_amp_Q0[i], smooth_coef_Q16);
   }
-  const auto ratio_Q14 = std::clamp<opus_int32>(silk_DIV32_varQ(mid_res_amp_Q0[1], std::max(mid_res_amp_Q0[0], opus_int32{1}), 14), 0, 32767);
-  return {pred_Q13, ratio_Q14, mid_amplitude, residual_amplitude};
+  return pred_Q13;
 }
 
 static void silk_stereo_quant_pred(std::span<opus_int32, 2> pred_Q13, silk_stereo_pred_indices& ix) {
-  opus_int32 quant_pred_Q13 = 0;
   for (int n = 0; n < 2; ++n) {
-    auto searching = true;
+    int best = 0;
     auto err_min_Q13 = 0x7FFFFFFF;
-    for (int i = 0; i < 16 - 1 && searching; ++i) {
-      for (int j = 0; j < 5; ++j) {
-        const auto lvl_Q13 = silk_stereo_pred_level_q13(i, j);
-        const auto err_Q13 = (((pred_Q13[n] - lvl_Q13) > 0) ? (pred_Q13[n] - lvl_Q13) : -(pred_Q13[n] - lvl_Q13));
-        if (err_Q13 < err_min_Q13) {
-          err_min_Q13 = err_Q13;
-          quant_pred_Q13 = lvl_Q13;
-          ix[n][0] = i;
-          ix[n][1] = j;
-        } else {
-          searching = false;
-          break;
-        }
+    for (int k = 0; k < 5 * (16 - 1); ++k) {
+      const auto err_Q13 = std::abs(pred_Q13[n] - silk_stereo_pred_level_q13(k / 5, k % 5));
+      if (err_Q13 >= err_min_Q13) {
+        break;
       }
+      err_min_Q13 = err_Q13;
+      best = k;
     }
-    ix[n][2] = (static_cast<opus_int32>((ix[n][0]) / (3)));
-    ix[n][0] -= ix[n][2] * 3;
-    pred_Q13[n] = quant_pred_Q13;
+    ix[n] = {static_cast<opus_int8>(best / 5 % 3), static_cast<opus_int8>(best % 5), static_cast<opus_int8>(best / 15)};
   }
-  pred_Q13[0] -= pred_Q13[1];
+  silk_stereo_dequant_pred(ix, pred_Q13.data());
 }
 
 void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected) {
@@ -15928,87 +15879,59 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
   }
   silk_stereo_swap_history(state->sMid, mid, frame_length);
   silk_stereo_swap_history(state->sSide, side, frame_length);
-  std::array<opus_int16, silk_max_frame_length> LP_mid;
-  std::array<opus_int16, silk_max_frame_length> HP_mid;
-  std::array<opus_int16, silk_max_frame_length> LP_side;
-  std::array<opus_int16, silk_max_frame_length> HP_side;
-  silk_stereo_split_lp_hp(mid, LP_mid.data(), HP_mid.data(), frame_length);
-  silk_stereo_split_lp_hp(side, LP_side.data(), HP_side.data(), frame_length);
+  std::array<std::array<opus_int16, silk_max_frame_length>, 2> mid_bands, side_bands;
+  silk_stereo_split_lp_hp(mid, mid_bands[0].data(), mid_bands[1].data(), frame_length);
+  silk_stereo_split_lp_hp(side, side_bands[0].data(), side_bands[1].data(), frame_length);
   is10msFrame = frame_length == 10 * fs_kHz;
   smooth_coef_Q16 = is10msFrame ? 328 : 655;
   smooth_coef_Q16 = silk_mul_wb(prev_speech_act_Q8 * prev_speech_act_Q8, smooth_coef_Q16);
-  const auto lp_prediction = silk_stereo_find_predictor(LP_mid.data(), LP_side.data(),
-                                                        std::span<opus_int32, 2>{state->mid_side_amp_Q0.data(), 2}, frame_length, smooth_coef_Q16);
-  const auto hp_prediction = silk_stereo_find_predictor(HP_mid.data(), HP_side.data(),
-                                                        std::span<opus_int32, 2>{state->mid_side_amp_Q0.data() + 2, 2}, frame_length, smooth_coef_Q16);
-  pred_Q13[0] = lp_prediction.predictor_Q13;
-  pred_Q13[1] = hp_prediction.predictor_Q13;
-  frac_Q16 = std::min<opus_int32>(hp_prediction.ratio_Q14 + 3 * lp_prediction.ratio_Q14, 1 << 16);
+  std::array<opus_int32, 4> current_amp_Q0;
+  for (int band = 0; band < 2; ++band) {
+    pred_Q13[band] = silk_stereo_find_predictor(mid_bands[band].data(), side_bands[band].data(), std::span<opus_int32, 2>{state->mid_side_amp_Q0.data() + 2 * band, 2},
+                                                std::span<opus_int32, 2>{current_amp_Q0.data() + 2 * band, 2}, frame_length, smooth_coef_Q16);
+  }
+  frac_Q16 = silk_stereo_frac_q16(state->mid_side_amp_Q0);
   total_rate_bps -= is10msFrame ? 1200 : 600;
   if (total_rate_bps < 1) {
     total_rate_bps = 1;
   }
   min_mid_rate_bps = 2000 + fs_kHz * 600;
   frac_3_Q16 = ((3) * (frac_Q16));
-  mid_side_rates_bps[0] = silk_DIV32_varQ(total_rate_bps, (13 << 16) + frac_3_Q16, 16 + 3);
-  if (mid_side_rates_bps[0] < min_mid_rate_bps) {
-    mid_side_rates_bps[0] = min_mid_rate_bps;
-    mid_side_rates_bps[1] = total_rate_bps - mid_side_rates_bps[0];
-    width_Q14 = silk_DIV32_varQ(wrap_shift_left(mid_side_rates_bps[1], 1) - min_mid_rate_bps,
-                                silk_mul_wb((1 << 16) + frac_3_Q16, min_mid_rate_bps), 14 + 2);
-    width_Q14 = std::clamp<opus_int32>(width_Q14, 0, 1 << 14);
-  } else {
-    mid_side_rates_bps[1] = total_rate_bps - mid_side_rates_bps[0];
-    width_Q14 = 1 << 14;
-  }
+  const opus_int32 mid_rate_bps = silk_DIV32_varQ(total_rate_bps, (13 << 16) + frac_3_Q16, 16 + 3);
+  mid_side_rates_bps[0] = std::max(mid_rate_bps, min_mid_rate_bps);
+  mid_side_rates_bps[1] = total_rate_bps - mid_side_rates_bps[0];
+  width_Q14 = mid_rate_bps < min_mid_rate_bps ? silk_DIV32_varQ(wrap_shift_left(mid_side_rates_bps[1], 1) - min_mid_rate_bps,
+                                                                silk_mul_wb((1 << 16) + frac_3_Q16, min_mid_rate_bps), 14 + 2)
+                                              : 1 << 14;
+  width_Q14 = std::clamp<opus_int32>(width_Q14, 0, 1 << 14);
   state->smth_width_Q14 = static_cast<opus_int16>(silk_mla_wb(state->smth_width_Q14, width_Q14 - state->smth_width_Q14, smooth_coef_Q16));
-  *mid_only_flag = 0;
-  const auto quantize_smoothed_pred = [&]() {
-    pred_Q13[0] = silk_mul_i16_shift<14>(state->smth_width_Q14, pred_Q13[0]);
-    pred_Q13[1] = silk_mul_i16_shift<14>(state->smth_width_Q14, pred_Q13[1]);
-    silk_stereo_quant_pred(std::span<opus_int32, 2>{pred_Q13}, ix);
-  };
-  const auto reset_side_prediction = [&]() {
-    width_Q14 = 0;
-    pred_Q13[0] = 0;
-    pred_Q13[1] = 0;
-  };
   const bool was_mid_only = state->width_prev_Q14 == 0;
   const auto residual_is_small = [&]() {
     const auto threshold = was_mid_only ? fixed_q<14>(0.05) : fixed_q<14>(0.02);
     if (silk_mul_wb(frac_Q16, state->smth_width_Q14) >= threshold)
       return false;
-    const auto lp_current_ratio_Q14 = std::clamp<opus_int32>(silk_DIV32_varQ(lp_prediction.current_residual_Q0, std::max(lp_prediction.current_mid_Q0, opus_int32{1}), 14), 0, 32767);
-    const auto hp_current_ratio_Q14 = std::clamp<opus_int32>(silk_DIV32_varQ(hp_prediction.current_residual_Q0, std::max(hp_prediction.current_mid_Q0, opus_int32{1}), 14), 0, 32767);
-    const auto current_frac_Q16 = std::min<opus_int32>(hp_current_ratio_Q14 + 3 * lp_current_ratio_Q14, 1 << 16);
-    return silk_mul_wb(current_frac_Q16, state->smth_width_Q14) < threshold;
+    return silk_mul_wb(silk_stereo_frac_q16(current_amp_Q0), state->smth_width_Q14) < threshold;
   };
-  if (toMono) {
-    reset_side_prediction();
-    silk_stereo_quant_pred(std::span<opus_int32, 2>{pred_Q13}, ix);
-  } else if (preserve_stereo != silk_preserve_stereo_force &&
-             ((prev_speech_act_Q8 < 32 && total_rate_bps > 20000 && total_rate_bps < 28000) ||
-              8 * total_rate_bps < (was_mid_only ? 13 : 12) * min_mid_rate_bps ||
-              residual_is_small())) {
-    quantize_smoothed_pred();
-    reset_side_prediction();
-    if (state->width_prev_Q14 == 0) {
-      mid_side_rates_bps[0] = total_rate_bps;
-      mid_side_rates_bps[1] = 0;
-      *mid_only_flag = 1;
-    }
-  } else if (state->smth_width_Q14 > fixed_q<14>(0.95)) {
-    silk_stereo_quant_pred(std::span<opus_int32, 2>{pred_Q13}, ix);
-    width_Q14 = 1 << 14;
-  } else {
-    quantize_smoothed_pred();
-    width_Q14 = state->smth_width_Q14;
+  const bool collapse_width = !toMono && preserve_stereo != silk_preserve_stereo_force &&
+                              ((prev_speech_act_Q8 < 32 && total_rate_bps > 20000 && total_rate_bps < 28000) ||
+                               8 * total_rate_bps < (was_mid_only ? 13 : 12) * min_mid_rate_bps ||
+                               residual_is_small());
+  width_Q14 = toMono ? 0 : !collapse_width && state->smth_width_Q14 > fixed_q<14>(0.95) ? 1 << 14 : state->smth_width_Q14;
+  pred_Q13[0] = silk_mul_i16_shift<14>(width_Q14, pred_Q13[0]);
+  pred_Q13[1] = silk_mul_i16_shift<14>(width_Q14, pred_Q13[1]);
+  silk_stereo_quant_pred(std::span<opus_int32, 2>{pred_Q13}, ix);
+  if (collapse_width) {
+    width_Q14 = 0;
+    pred_Q13[0] = 0;
+    pred_Q13[1] = 0;
   }
-  if (*mid_only_flag == 1) {
+  *mid_only_flag = 0;
+  if (collapse_width && was_mid_only) {
+    mid_side_rates_bps[0] = total_rate_bps;
+    mid_side_rates_bps[1] = 0;
     state->silent_side_len += frame_length - 8 * fs_kHz;
-    if (state->silent_side_len < 5 * fs_kHz) {
-      *mid_only_flag = 0;
-    } else {
+    *mid_only_flag = state->silent_side_len >= 5 * fs_kHz;
+    if (*mid_only_flag == 1) {
       state->silent_side_len = 10000;
     }
   } else {
@@ -16032,7 +15955,7 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
   state->width_prev_Q14 = static_cast<opus_int16>(width_Q14);
 }
 
-void silk_LPC_fit(opus_int16* a_QOUT, opus_int32* a_QIN, const int d) {
+void silk_LPC_fit(opus_int32* a_QIN, const int d) {
   constexpr int QOUT = 12, QIN = 17;
   int i = 0;
   for (; i < 10; ++i) {
@@ -16056,12 +15979,7 @@ void silk_LPC_fit(opus_int16* a_QOUT, opus_int32* a_QIN, const int d) {
   }
   if (i == 10) {
     for (int k = 0; k < d; ++k) {
-      a_QOUT[k] = rounded_rshift_to_int16<QIN - QOUT>(a_QIN[k]);
-      a_QIN[k] = wrap_shift_left(a_QOUT[k], QIN - QOUT);
-    }
-  } else {
-    for (int k = 0; k < d; ++k) {
-      a_QOUT[k] = static_cast<opus_int16>(rounded_rshift(a_QIN[k], QIN - QOUT));
+      a_QIN[k] = wrap_shift_left(rounded_rshift_to_int16<QIN - QOUT>(a_QIN[k]), QIN - QOUT);
     }
   }
 }
