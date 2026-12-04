@@ -18905,7 +18905,8 @@ static void silk_Encode(void* encState, silk_EncControlStruct* encControl, const
   }
   const auto lbrr_gain_reduction = [&](int n, int stereo_reduction) {
     const auto& state = state_Fxx[n].sCmn;
-    return state.nb_subfr == 2 ? 1 : encControl->nChannelsInternal == 1 ? (state.nFramesPerPacket == 3 ? -2 : 2) : stereo_reduction;
+    return state.nb_subfr == 2 ? 1 : encControl->nChannelsInternal == 1 ? (state.nFramesPerPacket == 3 ? -2 : 2)
+                                                                        : stereo_reduction;
   };
   const int nSamplesToBufferMax = 10 * nBlocksOf10ms * state_Fxx[0].sCmn.fs_kHz;
   std::array<opus_int16, 4 * silk_max_resampler_batch_size> resampler_input_storage;
