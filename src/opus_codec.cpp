@@ -16602,7 +16602,7 @@ static bool silk_lbrr_frame_cost_less(const silk_encoder_state& common, const Si
       ((static_cast<opus_int64>(silk_lin2log(gain_Q16)) - 2090) * 65536 + 1907825 / 2) / 1907825, 0, 63));
 }
 
-static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_state* lbrr, silk_encoder_control_FLP* control, const opus_int16* samples, int condCoding, int gain_reduction, bool protect_quiet, const silk_nsq_preparation& prepared, const SideInfoIndices& original_indices, opus_int8 original_last_gain_index,
+static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_state* lbrr, const silk_encoder_control_FLP* control, const opus_int16* samples, int condCoding, int gain_reduction, bool protect_quiet, const silk_nsq_preparation& prepared, const SideInfoIndices& original_indices, opus_int8 original_last_gain_index,
                                const silk_nsq_history& pre_frame_nsq, const opus_int16* pre_frame_nlsf, bool reconstructed_target) {
   const auto frame = static_cast<std::size_t>(psEnc->sCmn.nFramesEncoded);
   if (lbrr->enabled & 8) {
@@ -16618,9 +16618,6 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
   }
   lbrr->flags[frame] = 1;
   lbrr->indices[frame] = original_indices;
-  std::array<float, silk_binary32_gains ? 0 : 4> original_gains;
-  if constexpr (!silk_binary32_gains)
-    std::copy_n(control->Gains, static_cast<std::size_t>(psEnc->sCmn.nb_subfr), original_gains.begin());
   auto& indices = lbrr->indices[frame];
   if (indices.signalType == 0) {
     indices.signalType = 1;
@@ -16647,10 +16644,6 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
     }
     lbrr->previous_gain_index = wire_gain_index;
   }
-  if constexpr (!silk_binary32_gains) {
-    for (int index = 0; index < psEnc->sCmn.nb_subfr; ++index)
-      control->Gains[index] = gains_Q16[static_cast<std::size_t>(index)] * (1.0f / 65536.0f);
-  }
   silk_nsq_preparation fitted_prepared{};
   const silk_nsq_preparation* lbrr_prepared = &prepared;
   if (reconstructed_target && indices.signalType != 2) {
@@ -16663,14 +16656,7 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
     const int subframe = model_state.subfr_length;
     std::array<float, 4 * (silk_max_subfr_length + 16)> model_input;
     for (int block = 0; block < model_state.nb_subfr; ++block) {
-      const float inverse_gain = [&] {
-        if constexpr (silk_binary32_gains) {
-          const float gain = static_cast<float>(gains_Q16[block]) * (1.0f / 65536.0f);
-          return 1.f / gain;
-        } else {
-          return 1.f / control->Gains[block];
-        }
-      }();
+      const float inverse_gain = 1.f / (static_cast<float>(gains_Q16[block]) * (1.0f / 65536.0f));
       for (int j = 0; j < subframe + order; ++j) {
         const int input_index = block * subframe - order + j;
         const opus_int16 sample = input_index < 0 ? starting_history->xq[model_state.ltp_mem_length + input_index] : samples[input_index];
@@ -16708,8 +16694,6 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
   silk_NSQ_wrapper_FLP(psEnc, control, &indices, &lbrr_nsq, lbrr->pulses[frame].data(), samples, *lbrr_prepared, gains_Q16.data(),
                        omit_terminal_ar ? silk_nsq_role::terminal_redundancy : silk_nsq_role::ordinary);
   silk_nsq_store(lbrr->nsq, lbrr_nsq, !omit_terminal_ar);
-  if constexpr (!silk_binary32_gains)
-    std::copy_n(original_gains.begin(), static_cast<std::size_t>(psEnc->sCmn.nb_subfr), control->Gains);
 }
 
 static void silk_LPC_analysis_filter_FLP(float r_LPC[], const float PredCoef[], const float s[], const int length, const int Order) {
@@ -17998,9 +17982,6 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
     psEnc->sShape.LastGainIndex = sEncCtrl.lastGainIndexPrev;
     silk_gains_quant(psEnc->sCmn.indices.GainsIndices, pGains_Q16, &psEnc->sShape.LastGainIndex, condCoding == 2, psEnc->sCmn.nb_subfr, empty_subframes, psEnc->sCmn.indices.signalType);
     gainsID = silk_gains_ID(psEnc->sCmn.indices.GainsIndices, psEnc->sCmn.nb_subfr);
-    if constexpr (!silk_binary32_gains)
-      for (int index = 0; index < psEnc->sCmn.nb_subfr; ++index)
-        sEncCtrl.Gains[index] = pGains_Q16[index] / 65536.0f;
   }
   if (sealed != nullptr)
     capture_sealed_silk_frame(*sealed, psEnc->sCmn.nFramesEncoded, psEnc->sCmn.indices, frame_pulses.data(), *psRangeEnc);
