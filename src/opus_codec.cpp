@@ -2277,15 +2277,35 @@ static void silk_NLSF_unpack_prediction(std::span<opus_uint8, 16> pred_Q8, const
   }
 }
 
+constexpr auto silk_nlsf_quant_step_nb_mb_q16 = fixed_q<16>(0.18);
+
+[[nodiscard]] constexpr auto silk_nlsf_level(int index, opus_int32 quant_step_Q16) noexcept -> opus_int32 {
+  const opus_int32 offset_Q10 = index > 0 ? -fixed_q<10>(0.1) : (index < 0 ? fixed_q<10>(0.1) : 0);
+  return silk_mul_wb(wrap_shift_left(index, 10) + offset_Q10, quant_step_Q16);
+}
+
+consteval auto make_silk_nlsf_levels(opus_int32 quant_step_Q16) -> std::array<opus_int16, 21> {
+  std::array<opus_int16, 21> levels{};
+  for (int i = -10; i <= 10; ++i)
+    levels[static_cast<std::size_t>(i + 10)] = static_cast<opus_int16>(silk_nlsf_level(i, quant_step_Q16));
+  return levels;
+}
+
+constexpr auto silk_nlsf_levels_nb_mb = make_silk_nlsf_levels(silk_nlsf_quant_step_nb_mb_q16);
+constexpr auto silk_nlsf_levels_wb = make_silk_nlsf_levels(fixed_q<16>(0.15));
+
+[[nodiscard]] constexpr auto silk_nlsf_levels(int quant_step_Q16) noexcept -> const opus_int16* {
+  return (quant_step_Q16 == silk_nlsf_quant_step_nb_mb_q16 ? silk_nlsf_levels_nb_mb : silk_nlsf_levels_wb).data() + 10;
+}
+
 static void silk_NLSF_decode(std::span<opus_int16, 16> pNLSF_Q15, std::span<opus_int8, 17> NLSFIndices, const silk_NLSF_CB_struct* psNLSF_CB) {
   opus_uint8 pred_Q8[16];
   silk_NLSF_unpack_prediction(pred_Q8, psNLSF_CB, NLSFIndices[0]);
   const auto* pCB_element = &psNLSF_CB->CB1_NLSF_Q8[NLSFIndices[0] * psNLSF_CB->order];
   const auto* pCB_Wght_Q9 = &psNLSF_CB->CB1_Wght_Q9[NLSFIndices[0] * psNLSF_CB->order];
   const std::span<const opus_int8, 16> indices = NLSFIndices.last<16>();
-  const int quant_step_size_Q16 = psNLSF_CB->quantStepSize_Q16;
+  const int quant_step_Q16 = psNLSF_CB->quantStepSize_Q16;
   const opus_int16 order = psNLSF_CB->order;
-  constexpr auto adjustment = static_cast<opus_int32>((0.1) * (static_cast<opus_int64>(1) << 10) + 0.5);
   int index = order - 1;
   for (; index >= 0 && indices[index] == 0; --index) {
     pNLSF_Q15[index] = static_cast<opus_int16>(pCB_element[index] << 7);
@@ -2293,13 +2313,7 @@ static void silk_NLSF_decode(std::span<opus_int16, 16> pNLSF_Q15, std::span<opus
   auto residual = opus_int32{0};
   for (; index >= 0; --index) {
     const auto prediction = silk_mul_i16_shift<8>(residual, pred_Q8[index]);
-    residual = wrap_shift_left(indices[index], 10);
-    if (residual > 0) {
-      residual -= adjustment;
-    } else if (residual < 0) {
-      residual += adjustment;
-    }
-    residual = prediction + silk_mul_wb(residual, quant_step_size_Q16);
+    residual = prediction + silk_nlsf_level(indices[index], quant_step_Q16);
     const opus_int16 residual_Q10 = static_cast<opus_int16>(residual);
     const opus_int32 NLSF_Q15_tmp = wrap_shift_left(residual_Q10, 14) / pCB_Wght_Q9[index] + wrap_shift_left(pCB_element[index], 7);
     pNLSF_Q15[index] = static_cast<opus_int16>(std::clamp<opus_int32>(NLSF_Q15_tmp, 0, 32767));
@@ -4983,7 +4997,8 @@ struct celt_band_distortion {
   std::array<celt_glog, 2> residual;
   float left_fraction;
 };
-static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, opus_int32 total, opus_int32* balance, int* pulses, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int encode, int prev, int signalBandwidth, const celt_band_distortion* distortion = nullptr);
+template <bool Encode>
+static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, opus_int32 total, opus_int32* balance, int* pulses, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, const celt_band_distortion* distortion = nullptr);
 
 struct celt_rotation_cache {
   std::uint64_t key{};
@@ -8502,7 +8517,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         if (C == 2)
           distortion[i].residual[1] = error[nbEBands + i];
       }
-    return clt_compute_allocation(start, end, offsets.data(), cap.data(), trim, intensity, dual, bits_budget, balance_out, pulses_out, fine_out, priority_out, C, LM, coder, 1, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr);
+    return clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), trim, intensity, dual, bits_budget, balance_out, pulses_out, fine_out, priority_out, C, LM, coder, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr);
   };
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
     quant_coarse_energy(start, end, bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
@@ -9369,8 +9384,8 @@ static int celt_decode_with_ec_body(CeltDecoderInternal* st, const unsigned char
   const int anti_collapse_rsv = celt_anti_collapse_reserve(isTransient, LM, bits);
   bits -= anti_collapse_rsv;
   opus_int32 balance;
-  const int codedBands = clt_compute_allocation(start, end, offsets.data(), cap.data(), alloc_trim, &intensity, &dual_stereo, bits,
-                                                &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, dec, 0, 0, 0);
+  const int codedBands = clt_compute_allocation<false>(start, end, offsets.data(), cap.data(), alloc_trim, &intensity, &dual_stereo, bits,
+                                                       &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, dec, 0, 0);
   process_fine_energy<false>(start, end, oldBandE, nullptr, fine_quant.data(), dec, C);
   celt_slide_decode_history(decoder, CC, N);
   std::array<unsigned char, celt_max_channels * celt_default_nb_ebands> collapse_masks;
@@ -12989,7 +13004,8 @@ static inline int celt_base_fine_bits(int band, int bits, int C, int LM, int int
   return fine;
 }
 
-static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, opus_int32 total, opus_int32* balance, int* bits, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int encode, int prev, int signalBandwidth, const celt_band_distortion* distortion) {
+template <bool Encode>
+static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, opus_int32 total, opus_int32* balance, int* bits, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, const celt_band_distortion* distortion) {
   total = std::max(total, 0);
   constexpr int len = celt_default_nb_ebands;
   const int alloc_floor = C << 3;
@@ -13050,7 +13066,7 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
   int hi = celt_allocation_vector_count - 1;
   for (; lo <= hi;) {
     const int mid = (lo + hi) >> 1;
-    if (sweep.operator()<false>([&](int band) {
+    if (sweep.template operator()<false>([&](int band) {
           return vector_bits(mid, band, true);
         }) > total) {
       hi = mid - 1;
@@ -13078,13 +13094,13 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
   hi = 1 << 6;
   for (int iteration = 0; iteration < 6; ++iteration) {
     const int mid = (lo + hi) >> 1;
-    if (interpolate.operator()<false>(mid) > total) {
+    if (interpolate.template operator()<false>(mid) > total) {
       hi = mid;
     } else {
       lo = mid;
     }
   }
-  opus_int32 psum = interpolate.operator()<true>(lo);
+  opus_int32 psum = interpolate.template operator()<true>(lo);
   const auto distribute = [&](int cut, opus_int32 left, int edge, int dual, auto&& visit) {
     const int coefficients = celt_mode()->eBands[cut] - celt_mode()->eBands[start];
     const opus_int32 percoeff = celt_udiv(left, coefficients);
@@ -13127,7 +13143,7 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     const int band_width = celt_mode()->eBands[codedBands] - celt_mode()->eBands[band];
     int band_bits = bits[band] + percoeff * band_width + rem;
     if (band_bits >= std::max(thresh[band], alloc_floor + (1 << 3))) {
-      if (encode) {
+      if constexpr (Encode) {
         const bool depth_eligible = (band_width << LM) > 1;
         const int depth_threshold = depth_eligible ? (band > signalBandwidth ? 9 : (band < prev ? 7 : 9)) : 0;
         const int retained_bits = std::min(band_bits, cap[band]);
@@ -13206,7 +13222,7 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     }
   }
   if (intensity_rsv > 0) {
-    if (encode) {
+    if constexpr (Encode) {
       *intensity = std::min(*intensity, codedBands);
       ec_enc_uint(ec, *intensity - start, codedBands + 1 - start);
     } else
@@ -13218,7 +13234,7 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     dual_stereo_rsv = 0;
   }
   if (dual_stereo_rsv > 0) {
-    if (encode) {
+    if constexpr (Encode) {
       ec_enc_bit_logp(ec, *dual_stereo, 1);
     } else
       *dual_stereo = ec_dec_bit_logp(ec, 1);
@@ -15486,44 +15502,6 @@ void silk_NLSF_VQ(opus_int32 err_Q24[], const opus_int16 in_Q15[], const opus_ui
   }
 }
 
-struct silk_nlsf_del_dec_out_tables {
-  std::array<opus_int16, 20> out0;
-  std::array<opus_int16, 20> out1;
-};
-
-constexpr auto silk_nlsf_quant_offset_q10 = static_cast<opus_int32>((0.1) * (opus_int64{1} << 10) + 0.5);
-constexpr auto silk_nlsf_quant_step_nb_mb_q16 = static_cast<int>((0.18) * (opus_int64{1} << 16) + 0.5);
-constexpr auto silk_nlsf_quant_step_wb_q16 = static_cast<int>((0.15) * (opus_int64{1} << 16) + 0.5);
-
-template <int QuantStepQ16>
-  requires(QuantStepQ16 > 0)
-consteval auto make_silk_nlsf_del_dec_out_tables() noexcept -> silk_nlsf_del_dec_out_tables {
-  silk_nlsf_del_dec_out_tables tables{};
-  for (int i = -10; i <= 10 - 1; ++i) {
-    auto out0_Q10 = static_cast<opus_int16>(i * 1024);
-    auto out1_Q10 = static_cast<opus_int16>(out0_Q10 + 1024);
-    if (i > 0) {
-      out0_Q10 = static_cast<opus_int16>(out0_Q10 - silk_nlsf_quant_offset_q10);
-      out1_Q10 = static_cast<opus_int16>(out1_Q10 - silk_nlsf_quant_offset_q10);
-    } else if (i == 0) {
-      out1_Q10 = static_cast<opus_int16>(out1_Q10 - silk_nlsf_quant_offset_q10);
-    } else if (i == -1) {
-      out0_Q10 = static_cast<opus_int16>(out0_Q10 + silk_nlsf_quant_offset_q10);
-    } else {
-      out0_Q10 = static_cast<opus_int16>(out0_Q10 + silk_nlsf_quant_offset_q10);
-      out1_Q10 = static_cast<opus_int16>(out1_Q10 + silk_nlsf_quant_offset_q10);
-    }
-    tables.out0[static_cast<std::size_t>(i + 10)] =
-        static_cast<opus_int16>((static_cast<opus_int32>(out0_Q10) * static_cast<opus_int32>(QuantStepQ16)) >> 16);
-    tables.out1[static_cast<std::size_t>(i + 10)] =
-        static_cast<opus_int16>((static_cast<opus_int32>(out1_Q10) * static_cast<opus_int32>(QuantStepQ16)) >> 16);
-  }
-  return tables;
-}
-
-constexpr auto silk_nlsf_del_dec_out_tables_nb_mb = make_silk_nlsf_del_dec_out_tables<silk_nlsf_quant_step_nb_mb_q16>();
-constexpr auto silk_nlsf_del_dec_out_tables_wb = make_silk_nlsf_del_dec_out_tables<silk_nlsf_quant_step_wb_q16>();
-
 [[nodiscard]] constexpr auto silk_nlsf_rate_q5(const opus_uint8* rates_Q5, int index) noexcept -> int {
   return index >= 4 ? 280 + 43 * (index - 4) : (index <= -4 ? 280 - 43 * (index + 4) : rates_Q5[index + 4]);
 }
@@ -15542,10 +15520,7 @@ opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<c
   std::array<opus_int32, 2 * state_count> RD_Q25;
   std::array<opus_int32, state_count> RD_min_Q25;
   std::array<opus_int32, state_count> RD_max_Q25;
-  const auto& out_tables =
-      quant_step_size_Q16 == silk_nlsf_quant_step_nb_mb_q16 ? silk_nlsf_del_dec_out_tables_nb_mb : silk_nlsf_del_dec_out_tables_wb;
-  const auto* out0_Q10_table = out_tables.out0.data();
-  const auto* out1_Q10_table = out_tables.out1.data();
+  const auto* levels_Q10 = silk_nlsf_levels(quant_step_size_Q16);
   int nStates = 1;
   RD_Q25[0] = 0;
   prev_out_Q10[0] = 0;
@@ -15563,8 +15538,8 @@ opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<c
       auto ind_tmp = silk_mul_i16_shift<16>(inv_quant_step_size_Q6, res_Q10);
       ind_tmp = std::clamp(ind_tmp, -10, 9);
       ind[j][i] = static_cast<opus_int8>(ind_tmp);
-      const auto out0_Q10 = static_cast<opus_int16>(out0_Q10_table[ind_tmp + 10] + pred_Q10);
-      const auto out1_Q10 = static_cast<opus_int16>(out1_Q10_table[ind_tmp + 10] + pred_Q10);
+      const auto out0_Q10 = static_cast<opus_int16>(levels_Q10[ind_tmp] + pred_Q10);
+      const auto out1_Q10 = static_cast<opus_int16>(levels_Q10[ind_tmp + 1] + pred_Q10);
       prev_out_Q10[j] = out0_Q10;
       prev_out_Q10[j + nStates] = out1_Q10;
       const auto rate0_Q5 = silk_nlsf_rate_q5(rates_Q5, ind_tmp);
@@ -17877,37 +17852,38 @@ static auto silk_finite_lag_quad(const float* samples, int length, int lag) -> s
 }
 #endif
 
-static void silk_autocorrelation_FLP(float* results, const float* inputData, int inputDataSize, int correlationCount) {
-  correlationCount = std::min(correlationCount, inputDataSize);
+template <typename Emit>
+static void silk_lag_dots(const float* x, int length, int lag, int end, Emit&& emit) {
 #if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-  if (correlationCount >= 4 && inputDataSize - correlationCount >= 15 &&
-      opuscpp_simd::finite_samples(inputData, inputDataSize)) {
-    int lag = 0;
-    for (; lag + 3 < correlationCount; lag += 4) {
-      const auto dots = silk_finite_lag_quad(inputData, inputDataSize, lag);
+  if (end - lag >= 4 && length - end >= 15 && opuscpp_simd::finite_samples(x, length)) {
+    for (; lag + 3 < end; lag += 4) {
+      const auto dots = silk_finite_lag_quad(x, length, lag);
       for (int lane = 0; lane < 4; ++lane)
-        results[lag + lane] = static_cast<float>(dots[lane]);
+        emit(lag + lane, dots[lane]);
     }
-    for (; lag < correlationCount; ++lag)
-      results[lag] = static_cast<float>(silk_inner_product_FLP_c(inputData, inputData + lag, inputDataSize - lag));
+    for (; lag < end; ++lag)
+      emit(lag, silk_inner_product_FLP_c(x, x + lag, length - lag));
     return;
   }
 #elif defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
-  if (correlationCount > 1 && inputDataSize - correlationCount >= 15 &&
-      opuscpp_simd::finite_samples(inputData, inputDataSize)) {
-    int lag = 0;
-    for (; lag + 1 < correlationCount; lag += 2) {
-      const auto pair = silk_finite_lag_pair(inputData, inputDataSize, lag);
-      results[lag] = static_cast<float>(pair[0]);
-      results[lag + 1] = static_cast<float>(pair[1]);
+  if (end - lag > 1 && length - end >= 15 && opuscpp_simd::finite_samples(x, length)) {
+    for (; lag + 1 < end; lag += 2) {
+      const auto pair = silk_finite_lag_pair(x, length, lag);
+      emit(lag, pair[0]);
+      emit(lag + 1, pair[1]);
     }
-    if (lag < correlationCount)
-      results[lag] = static_cast<float>(silk_inner_product_finite(inputData, inputData + lag, inputDataSize - lag));
+    if (lag < end)
+      emit(lag, silk_inner_product_finite(x, x + lag, length - lag));
     return;
   }
 #endif
-  for (int lag = 0; lag < correlationCount; ++lag)
-    results[lag] = static_cast<float>(silk_inner_product_FLP_c(inputData, inputData + lag, inputDataSize - lag));
+  for (; lag < end; ++lag)
+    emit(lag, silk_inner_product_FLP_c(x, x + lag, length - lag));
+}
+
+static void silk_autocorrelation_FLP(float* results, const float* inputData, int inputDataSize, int correlationCount) {
+  silk_lag_dots(inputData, inputDataSize, 0, std::min(correlationCount, inputDataSize),
+                [&](int lag, double dot) { results[lag] = static_cast<float>(dot); });
 }
 
 static void silk_k2a_FLP(float* A, const float* rc, opus_int32 order) {
@@ -18240,50 +18216,11 @@ static float silk_burg_modified_FLP(float A[], const float x[], const float minI
     for (int s = 0; s < nb_subfr; ++s) {
       const auto* x_ptr = x + s * subfr_length;
       const bool capture_row = captured_last_two_C_first_row != nullptr && s >= nb_subfr - 2;
-#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-      if (D >= 4 && subfr_length - D >= 16 && opuscpp_simd::finite_samples(x_ptr, subfr_length)) {
-        int lag = 1;
-        const auto add = [&](int index, double dot) {
-          C_first_row[index] += dot;
-          if (capture_row)
-            captured_last_two_C_first_row[index] += dot;
-        };
-        for (; lag + 3 <= D; lag += 4) {
-          const auto dots = silk_finite_lag_quad(x_ptr, subfr_length, lag);
-          for (int lane = 0; lane < 4; ++lane)
-            add(lag + lane - 1, dots[lane]);
-        }
-        for (; lag <= D; ++lag)
-          add(lag - 1, silk_inner_product_FLP_c(x_ptr, x_ptr + lag, subfr_length - lag));
-        continue;
-      }
-#elif defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
-      const bool finite_row = subfr_length - D >= 16 && opuscpp_simd::finite_samples(x_ptr, subfr_length);
-      if (finite_row) {
-        int lag = 1;
-        for (; lag + 1 <= D; lag += 2) {
-          const auto pair = silk_finite_lag_pair(x_ptr, subfr_length, lag);
-          for (int i = 0; i < 2; ++i) {
-            C_first_row[lag + i - 1] += pair[i];
-            if (capture_row)
-              captured_last_two_C_first_row[lag + i - 1] += pair[i];
-          }
-        }
-        if (lag <= D) {
-          const auto row_dot = silk_inner_product_finite(x_ptr, x_ptr + lag, subfr_length - lag);
-          C_first_row[lag - 1] += row_dot;
-          if (capture_row)
-            captured_last_two_C_first_row[lag - 1] += row_dot;
-        }
-        continue;
-      }
-#endif
-      for (int lag = 1; lag <= D; ++lag) {
-        const double row_dot = silk_inner_product_FLP_c(x_ptr, x_ptr + lag, subfr_length - lag);
-        C_first_row[lag - 1] += row_dot;
+      silk_lag_dots(x_ptr, subfr_length, 1, D + 1, [&](int lag, double dot) {
+        C_first_row[lag - 1] += dot;
         if (capture_row)
-          captured_last_two_C_first_row[lag - 1] += row_dot;
-      }
+          captured_last_two_C_first_row[lag - 1] += dot;
+      });
     }
   }
   std::copy_n(C_first_row.begin(), D, C_last_row.begin());
