@@ -3159,7 +3159,8 @@ constexpr opus_val32 dtx_noise_energy_stability = .08f;
     const bool speech_like = st->channels == 1 && st->lightweight_voice_score_Q7 > 88 && st->lightweight_harmonic_music_Q7 < 32 &&
                              st->lightweight_music_score_Q7 < 32;
     const bool music_like = st->lightweight_harmonic_music_Q7 > 48;
-    const int next_mode = speech_like ? audio_preprocess_speech : music_like ? audio_preprocess_music : st->audio_preprocess_mode;
+    const int next_mode = speech_like ? audio_preprocess_speech : music_like ? audio_preprocess_music
+                                                                             : st->audio_preprocess_mode;
     if (next_mode != st->audio_preprocess_mode) {
       st->audio_preprocess_mode = next_mode;
       st->audio_preprocess_hold = audio_preprocess_hold_frames;
@@ -15916,7 +15917,8 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
                               ((prev_speech_act_Q8 < 32 && total_rate_bps > 20000 && total_rate_bps < 28000) ||
                                8 * total_rate_bps < (was_mid_only ? 13 : 12) * min_mid_rate_bps ||
                                residual_is_small());
-  width_Q14 = toMono ? 0 : !collapse_width && state->smth_width_Q14 > fixed_q<14>(0.95) ? 1 << 14 : state->smth_width_Q14;
+  width_Q14 = toMono ? 0 : !collapse_width && state->smth_width_Q14 > fixed_q<14>(0.95) ? 1 << 14
+                                                                                        : state->smth_width_Q14;
   pred_Q13[0] = silk_mul_i16_shift<14>(width_Q14, pred_Q13[0]);
   pred_Q13[1] = silk_mul_i16_shift<14>(width_Q14, pred_Q13[1]);
   silk_stereo_quant_pred(std::span<opus_int32, 2>{pred_Q13}, ix);
