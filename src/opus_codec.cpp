@@ -1027,10 +1027,6 @@ normalized_pcm16(float x) noexcept -> opus_int16 {
   return static_cast<opus_int16>(pcm_float2int(std::clamp(x * 32768.f, -32768.f, 32767.f)));
 }
 
-[[nodiscard]] static inline auto FLOAT2INT16(float x) noexcept -> opus_int16 {
-  return normalized_pcm16(x);
-}
-
 static void celt_float2int16_c(const float* in, opus_int16* out, std::size_t count) {
   for (std::size_t i = 0; i < count; ++i) {
     out[i] = normalized_pcm16(in[i]);
@@ -2158,6 +2154,30 @@ static void silk_NLSF2A(opus_int16* a_Q12, const opus_int16* NLSF, const int d) 
     for (int k = 0; k < d; ++k) {
       a_Q12[k] = static_cast<opus_int16>(rounded_rshift(a32_QA1[k], 5));
     }
+  }
+}
+
+static void silk_interpolate(opus_int16* xi, const opus_int16* x0, const opus_int16* x1, const int ifact_Q2, const int d) {
+  for (int index = 0; index < d; ++index) {
+    xi[index] = static_cast<opus_int16>(x0[index] + silk_mul_i16_shift<2>(x1[index] - x0[index], ifact_Q2));
+  }
+}
+
+static void silk_NLSF2A_pair(opus_int16 PredCoef_Q12[2][16], const opus_int16* NLSF_Q15, const opus_int16* prev_NLSF_Q15, const int ifact_Q2,
+                             const bool interpolate, const int d, const bool expand) {
+  const auto convert = [&](opus_int16* a_Q12, const opus_int16* nlsf) {
+    silk_NLSF2A(a_Q12, nlsf, d);
+    if (expand) {
+      silk_bwexpander(a_Q12, static_cast<std::size_t>(d), 63570);
+    }
+  };
+  convert(PredCoef_Q12[1], NLSF_Q15);
+  if (interpolate) {
+    opus_int16 NLSF0_Q15[16];
+    silk_interpolate(NLSF0_Q15, prev_NLSF_Q15, NLSF_Q15, ifact_Q2, d);
+    convert(PredCoef_Q12[0], NLSF0_Q15);
+  } else {
+    std::memcpy(PredCoef_Q12[0], PredCoef_Q12[1], static_cast<std::size_t>(d * sizeof(opus_int16)));
   }
 }
 
@@ -4882,13 +4902,14 @@ constexpr auto eMeans = numeric_blob_array<opus_val16>(
 extern constinit const std::array<opus_val16, celt_default_nb_ebands> celt_noise_floor_base;
 }
 
-static inline void quant_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const celt_glog* rounding_bias, std::span<std::byte, 1275> intra_bytes);
+static inline void quant_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes);
+template <bool Encode>
+static int process_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_int32 budget, opus_int32 tell, celt_glog* error, ec_ctx* coder, int C, int LM, int intra, celt_glog max_decay, const bool* empty_channel, const int* fine_quant, bool full_budget);
 template <bool Encode>
 static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* extra_quant, ec_ctx* coder, int C);
 
 template <bool Encode>
 static void process_energy_finalise(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C);
-static void unquant_coarse_energy(int start, int end, celt_glog* oldEBands, int intra, ec_dec* dec, int C, int LM);
 struct celt_band_distortion {
   float weight, spike_square;
   int first_pulse_q3;
@@ -8257,7 +8278,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   constexpr auto rollback_floats = (1275 + sizeof(celt_sig) - 1) / sizeof(celt_sig);
   const auto coarse_trial_bytes = std::as_writable_bytes(std::span{input_storage}.subspan<live_band_floats + rollback_floats>()).first<1275>();
   std::memcpy(energy_stage_buffer.data(), enc->buf, enc->storage);
-  std::array<celt_glog, celt_max_channels * celt_default_nb_ebands> energy_stage_old, energy_rounding;
+  std::array<celt_glog, celt_max_channels * celt_default_nb_ebands> energy_stage_old;
   std::copy_n(oldBandE, C * nbEBands, energy_stage_old.data());
   std::array<int, celt_default_nb_ebands> energy_stage_tf, energy_stage_offsets;
   std::copy_n(tf_res.data(), end, energy_stage_tf.data());
@@ -8314,7 +8335,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   }
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
     quant_coarse_energy(start, end, bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
-                        &st->delayedIntra, st->complexity >= 4, st->loss_rate, empty_channel, energy_round == 0 ? nullptr : energy_rounding.data(), coarse_trial_bytes);
+                        &st->delayedIntra, st->complexity >= 4, st->loss_rate, empty_channel, energy_round == 0 ? nullptr : fine_quant.data(), coarse_trial_bytes);
     process_tf_changes<true>(start, end, isTransient, tf_res.data(), LM, tf_select, enc);
 
     const bool signal_spread = ec_tell(enc) + 4 <= total_bits;
@@ -8449,9 +8470,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       for (int band = start; band < end; ++band) {
         const int index = channel * nbEBands + band;
         const int width = fine_quant[band];
-        const auto rounding = celt_coarse_fine_power_rounding[width];
-        energy_rounding[index] = rounding;
-        energy_needs_refinement |= width > 0 && error[index] + rounding >= 1.f;
+        energy_needs_refinement |= width > 0 && error[index] + celt_coarse_fine_power_rounding[width] >= 1.f;
       }
     }
     if (!energy_needs_refinement)
@@ -9143,7 +9162,7 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
       }
     }
   }
-  unquant_coarse_energy(start, end, oldBandE, intra_ener, dec, C, LM);
+  process_coarse_energy<false>(start, end, nullptr, oldBandE, dec->storage * 8, 0, nullptr, dec, C, LM, intra_ener, 0, nullptr, nullptr, false);
   std::array<std::array<int, celt_default_nb_ebands>, 5> band_workspace;
   auto& [tf_res, offsets, fine_quant, pulses, fine_priority] = band_workspace;
   const auto& cap = celt_caps_for(LM, C);
@@ -11677,17 +11696,16 @@ static float classical_leak_downmix_resample(classical_leak_state* s, const opus
       subframe = subframe * 2 / 3;
       offset = offset * 2 / 3;
     }
-    float tmp[1440];
+    float tmp3x[1440];
     for (int j = 0; j < subframe; ++j) {
-      tmp[j] = classifier_mix_sample(pcm + static_cast<std::size_t>(j + offset) * channels, channels, s->pcm_bounded, 32768.f);
-    }
-    if (Fs == 24000) {
-      std::copy_n(tmp, subframe, out);
-    } else if (Fs == 16000) {
-      float tmp3x[1440];
-      for (int j = 0; j < subframe; ++j) {
-        tmp3x[3 * j] = tmp3x[3 * j + 1] = tmp3x[3 * j + 2] = tmp[j];
+      const float sample = classifier_mix_sample(pcm + static_cast<std::size_t>(j + offset) * channels, channels, s->pcm_bounded, 32768.f);
+      if (Fs == 24000) {
+        out[j] = sample;
+      } else if (Fs == 16000) {
+        tmp3x[3 * j] = tmp3x[3 * j + 1] = tmp3x[3 * j + 2] = sample;
       }
+    }
+    if (Fs == 16000) {
       ret = classical_leak_down2_hp_pcm(s->downmix_state, out, tmp3x, 3 * subframe / 2, 1, true, 1.f);
     }
   }
@@ -12065,8 +12083,6 @@ static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* 
   float hp_ener;
   auto* mem = tonal->inmem;
 
-  tonal->hp_ener_accum += classical_leak_downmix_resample(tonal, pcm, mem + tonal->mem_fill,
-                                                          720 - tonal->mem_fill, offset, channels, Fs);
   hp_ener = tonal->hp_ener_accum;
   info = &tonal->info[tonal->write_pos++];
   if (tonal->write_pos >= 100)
@@ -12221,9 +12237,9 @@ static void classical_leak_ingest_pcm(classical_leak_state* s, const opus_res* p
     const int analysis_offset = Fs == 48000 ? offset / 2 : Fs == 16000 ? 3 * offset / 2
                                                                        : offset;
     const int fill = s->mem_fill;
+    s->hp_ener_accum += classical_leak_downmix_resample(s, pcm, s->inmem + fill,
+                                                        std::min(analysis_len, 720 - fill), analysis_offset, channels, Fs);
     if (analysis_len < 720 - fill) {
-      s->hp_ener_accum += classical_leak_downmix_resample(s, pcm, s->inmem + fill,
-                                                          analysis_len, analysis_offset, channels, Fs);
       s->mem_fill += analysis_len;
     } else {
       classical_leak_analyze(s, pcm, analysis_len, analysis_offset, channels, lsb_depth, Fs);
@@ -12536,7 +12552,8 @@ static inline opus_val32 loss_distortion(const celt_glog* eBands, celt_glog* old
 }
 
 template <bool Encode>
-static int process_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_int32 budget, opus_int32 tell, const unsigned char* prob_model, celt_glog* error, ec_ctx* coder, int C, int LM, int intra, celt_glog max_decay, const bool* empty_channel, const celt_glog* rounding_bias, bool full_budget = false) {
+static int process_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_int32 budget, opus_int32 tell, celt_glog* error, ec_ctx* coder, int C, int LM, int intra, celt_glog max_decay, const bool* empty_channel, const int* fine_quant, bool full_budget) {
+  const auto& prob_model = e_prob_model[static_cast<std::size_t>(LM * 2 + intra)];
   std::array<opus_val32, 2> prev{};
   int badness = 0;
   if constexpr (Encode) {
@@ -12552,16 +12569,16 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
       const celt_glog old_energy = std::max(-9.f, oldEBands[index]);
       int qi;
       int qi0;
+      const auto available = full_budget ? std::numeric_limits<opus_int32>::max() : budget - static_cast<opus_int32>(ec_tell(coder));
       if constexpr (Encode) {
         const celt_glog input_energy = eBands[index];
         const opus_val32 residual = input_energy - coef * old_energy - prev[c];
-        qi = floor_to_int_reference((rounding_bias == nullptr ? .3390359525563189f : rounding_bias[index]) + residual);
+        qi = floor_to_int_reference((fine_quant == nullptr ? .3390359525563189f : celt_coarse_fine_power_rounding[fine_quant[i]]) + residual);
         const auto decay_bound = std::max(-28.f, oldEBands[index]) - max_decay;
         if (qi < 0 && input_energy < decay_bound && !empty_channel[c]) {
           qi = std::min(0, qi + static_cast<int>(decay_bound - input_energy));
         }
         qi0 = qi;
-        const auto available = full_budget ? std::numeric_limits<opus_int32>::max() : budget - static_cast<opus_int32>(ec_tell(coder));
         const int bits_left = available - 3 * C * (end - i);
         if (i != start && bits_left < 30) {
           if (bits_left < 24) {
@@ -12586,15 +12603,14 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
         error[index] = residual - qi;
         badness += std::abs(qi0 - qi);
       } else {
-        tell = ec_tell(coder);
-        if (budget - tell >= 15) {
+        if (available >= 15) {
           const int probability_index = 2 * std::min(i, 20);
           qi = ec_laplace_decode(coder, prob_model[probability_index] << 7, prob_model[probability_index + 1] << 6);
-        } else if (budget - tell >= 2) {
+        } else if (available >= 2) {
           qi = ec_dec_icdf(coder, shared_three_step_icdf.data(), 2);
           qi = (qi >> 1) ^ -(qi & 1);
         } else {
-          qi = budget - tell >= 1 ? -ec_dec_bit_logp(coder, 1) : -1;
+          qi = available >= 1 ? -ec_dec_bit_logp(coder, 1) : -1;
         }
       }
       const auto quantized = static_cast<opus_val32>(qi);
@@ -12605,7 +12621,7 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
   return badness;
 }
 
-static void quant_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const celt_glog* rounding_bias, std::span<std::byte, 1275> intra_bytes) {
+static void quant_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes) {
   int intra = force_intra || (!two_pass && *delayedIntra > 2 * C * (end - start) && nbAvailableBytes > (end - start) * C);
   const opus_int32 intra_bias = two_pass ? static_cast<opus_int32>((budget * *delayedIntra * loss_rate) / (C * 512)) : 0;
   const opus_val32 new_distortion = loss_distortion(eBands, oldEBands, start, end, C);
@@ -12626,9 +12642,8 @@ static void quant_coarse_energy(int start, int end, const celt_glog* eBands, cel
   int badness1;
   if (two_pass || intra) {
     std::copy_n(oldEBands, C * celt_default_nb_ebands, old_intra.data());
-    badness1 = process_coarse_energy<true>(start, end, eBands, old_intra.data(), budget, tell,
-                                           e_prob_model[static_cast<std::size_t>(LM * 2 + 1)].data(), err_intra.data(), enc, C, LM, 1,
-                                           max_decay, empty_channel, rounding_bias, full_budget);
+    badness1 = process_coarse_energy<true>(start, end, eBands, old_intra.data(), budget, tell, err_intra.data(), enc, C, LM, 1,
+                                           max_decay, empty_channel, fine_quant, full_budget);
     if (const auto count = enc->offs - nstart_bytes; !intra && count != 0)
       std::memcpy(intra_bytes.data(), enc->buf + nstart_bytes, count);
   }
@@ -12636,23 +12651,18 @@ static void quant_coarse_energy(int start, int end, const celt_glog* eBands, cel
     const ec_enc enc_intra = *enc;
     const int tell_intra = static_cast<int>(ec_tell_frac(enc));
     *enc = enc_start;
-    const int badness2 = process_coarse_energy<true>(start, end, eBands, oldEBands, budget, tell,
-                                                     e_prob_model[static_cast<std::size_t>(LM * 2 + 0)].data(), error, enc, C, LM, 0,
-                                                     max_decay, empty_channel, rounding_bias, full_budget);
+    const int badness2 = process_coarse_energy<true>(start, end, eBands, oldEBands, budget, tell, error, enc, C, LM, 0,
+                                                     max_decay, empty_channel, fine_quant, full_budget);
     if (two_pass && (badness1 < badness2 || (badness1 == badness2 && static_cast<int>(ec_tell_frac(enc)) + intra_bias > tell_intra))) {
-      const opus_uint32 nintra_bytes = enc_intra.offs;
       *enc = enc_intra;
-      if (const auto count = nintra_bytes - nstart_bytes; count != 0)
+      if (const auto count = enc_intra.offs - nstart_bytes; count != 0)
         std::memcpy(enc->buf + nstart_bytes, intra_bytes.data(), count);
-      std::copy_n(old_intra.data(), C * celt_default_nb_ebands, oldEBands);
-      std::copy_n(err_intra.data(), C * celt_default_nb_ebands, error);
       intra = 1;
     }
-  } else {
-    std::copy_n(old_intra.data(), C * celt_default_nb_ebands, oldEBands);
-    std::copy_n(err_intra.data(), C * celt_default_nb_ebands, error);
   }
   if (intra) {
+    std::copy_n(old_intra.data(), C * celt_default_nb_ebands, oldEBands);
+    std::copy_n(err_intra.data(), C * celt_default_nb_ebands, error);
     *delayedIntra = new_distortion;
   } else {
     *delayedIntra = pred_coef[LM] * pred_coef[LM] * *delayedIntra + new_distortion;
@@ -12706,9 +12716,7 @@ static void process_energy_finalise(int start, int end, celt_glog* oldEBands, ce
           return static_cast<int>(ec_dec_bits(coder, 1));
         }();
         const auto offset = (q2 - .5f) * (1 << (14 - fine_quant[i] - 1)) * (1.f / 16384);
-        if (oldEBands != nullptr) {
-          oldEBands[i + c * celt_default_nb_ebands] += offset;
-        }
+        oldEBands[i + c * celt_default_nb_ebands] += offset;
         if constexpr (Encode) {
           error[i + c * celt_default_nb_ebands] -= offset;
         }
@@ -12716,11 +12724,6 @@ static void process_energy_finalise(int start, int end, celt_glog* oldEBands, ce
       }
     }
   }
-}
-
-static void unquant_coarse_energy(int start, int end, celt_glog* oldEBands, int intra, ec_dec* dec, int C, int LM) {
-  process_coarse_energy<false>(start, end, nullptr, oldEBands, dec->storage * 8, 0,
-                               e_prob_model[static_cast<std::size_t>(LM * 2 + intra)].data(), nullptr, dec, C, LM, intra, 0, nullptr, nullptr);
 }
 
 constexpr std::array<unsigned char, 24> LOG2_FRAC_TABLE =
@@ -13432,39 +13435,28 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
     state.prev_gain_Q16 = previous_gain_Q16;
 }
 
+static void silk_LTP_dequant(opus_int16 B_Q14[4 * 5], const opus_uint8 cbk_index[4], const int periodicity_index, const int nb_subfr) {
+  const opus_int8* const cbk_ptr_Q7 = silk_LTP_codebook(periodicity_index).vq_q7.data();
+  for (int j = 0; j < nb_subfr; j++) {
+    for (int k = 0; k < 5; k++) {
+      B_Q14[j * 5 + k] = wrap_shift_left(cbk_ptr_Q7[cbk_index[j] * 5 + k], 7);
+    }
+  }
+}
+
 static void silk_decode_parameters(silk_decoder_state& state, silk_decoder_control& control, int condCoding) {
   opus_int16 pNLSF_Q15[16];
   silk_gains_dequant(control.Gains_Q16, state.indices.GainsIndices, &state.LastGainIndex, condCoding == 2, state.nb_subfr);
   silk_NLSF_decode(pNLSF_Q15, state.indices.NLSFIndices, state.psNLSF_CB);
-  silk_NLSF2A(control.PredCoef_Q12[1], pNLSF_Q15, state.LPC_order);
   if (state.first_frame_after_reset == 1) {
     state.indices.NLSFInterpCoef_Q2 = 4;
   }
-  if (state.lossCnt) {
-    silk_bwexpander(control.PredCoef_Q12[1], static_cast<std::size_t>(state.LPC_order), 63570);
-  }
-  if (state.indices.NLSFInterpCoef_Q2 < 4) {
-    opus_int16 pNLSF0_Q15[16];
-    for (int i = 0; i < state.LPC_order; i++) {
-      pNLSF0_Q15[i] = state.prevNLSF_Q15[i] + (state.indices.NLSFInterpCoef_Q2 * (pNLSF_Q15[i] - state.prevNLSF_Q15[i]) >> 2);
-    }
-    silk_NLSF2A(control.PredCoef_Q12[0], pNLSF0_Q15, state.LPC_order);
-    if (state.lossCnt) {
-      silk_bwexpander(control.PredCoef_Q12[0], static_cast<std::size_t>(state.LPC_order), 63570);
-    }
-  } else {
-    std::memcpy(control.PredCoef_Q12[0], control.PredCoef_Q12[1], static_cast<std::size_t>(state.LPC_order * sizeof(opus_int16)));
-  }
+  silk_NLSF2A_pair(control.PredCoef_Q12, pNLSF_Q15, state.prevNLSF_Q15, state.indices.NLSFInterpCoef_Q2,
+                   state.indices.NLSFInterpCoef_Q2 < 4, state.LPC_order, state.lossCnt != 0);
   std::memcpy(state.prevNLSF_Q15, pNLSF_Q15, static_cast<std::size_t>(state.LPC_order * sizeof(opus_int16)));
   if (state.indices.signalType == 2) {
     silk_decode_pitch(state.indices.lagIndex, state.indices.contourIndex, control.pitchL, state.fs_kHz, state.nb_subfr);
-    const auto* cbk_ptr_Q7 = silk_LTP_codebook(state.indices.PERIndex).vq_q7.data();
-    for (int k = 0; k < state.nb_subfr; k++) {
-      const int index = state.indices.LTPIndex[k];
-      for (int i = 0; i < 5; i++) {
-        control.LTPCoef_Q14[static_cast<std::size_t>(k * 5 + i)] = wrap_shift_left(cbk_ptr_Q7[index * 5 + i], 7);
-      }
-    }
+    silk_LTP_dequant(control.LTPCoef_Q14, state.indices.LTPIndex, state.indices.PERIndex, state.nb_subfr);
     control.LTP_scale_Q14 = silk_LTPScales_table_Q14[state.indices.LTP_scaleIndex];
   } else {
     zero_n_items(control.pitchL, static_cast<std::size_t>(state.nb_subfr));
@@ -14190,12 +14182,6 @@ static opus_int32 silk_gains_ID(const opus_int8 ind[4], const int nb_subfr) {
     gainsID = wrap_add(ind[k], wrap_shift_left(gainsID, 8));
   }
   return gainsID;
-}
-
-static void silk_interpolate(std::span<opus_int16> xi, std::span<const opus_int16> x0, std::span<const opus_int16> x1, const int ifact_Q2) {
-  for (std::size_t index = 0; index < xi.size(); ++index) {
-    xi[index] = static_cast<opus_int16>(x0[index] + silk_mul_i16_shift<2>(x1[index] - x0[index], ifact_Q2));
-  }
 }
 
 static void silk_LP_interpolate_filter_taps(opus_int32 B_Q28[3], opus_int32 A_Q28[2], const int ind, const opus_int32 fac_Q16) {
@@ -15048,12 +15034,7 @@ static void silk_quant_LTP_gains(opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4
       best_sum_log_gain_Q7 = sum_log_gain_tmp_Q7;
     }
   }
-  const opus_int8* const cbk_ptr_Q7 = silk_LTP_codebook(*periodicity_index).vq_q7.data();
-  for (int j = 0; j < nb_subfr; j++) {
-    for (int k = 0; k < 5; k++) {
-      B_Q14[j * 5 + k] = wrap_shift_left(cbk_ptr_Q7[cbk_index[j] * 5 + k], 7);
-    }
-  }
+  silk_LTP_dequant(B_Q14, cbk_index, *periodicity_index, nb_subfr);
   res_nrg_Q15 = nb_subfr == 2 ? ((res_nrg_Q15) >> (1)) : ((res_nrg_Q15) >> (2));
   *sum_log_gain_Q7 = best_sum_log_gain_Q7;
   *pred_gain_dB_Q7 = static_cast<int>(static_cast<opus_int32>(static_cast<opus_int16>(-3)) *
@@ -15299,14 +15280,8 @@ silk_process_NLSFs_common(SideInfoIndices& indices, opus_int16 PredCoef_Q12[2][1
   opus_int16 pNLSFW_QW[16], pNLSFW0_temp_QW[16];
   silk_NLSF_VQ_weights_laroia(pNLSFW_QW, pNLSF_Q15, predictLPCOrder);
   const auto doInterpolate = Complexity >= 4 && indices.NLSFInterpCoef_Q2 < 4;
-  const auto interpolate = [&] {
-    silk_interpolate(std::span<opus_int16>{pNLSF0_temp_Q15, static_cast<std::size_t>(predictLPCOrder)},
-                     std::span<const opus_int16>{prev_NLSFq_Q15, static_cast<std::size_t>(predictLPCOrder)},
-                     std::span<const opus_int16>{pNLSF_Q15, static_cast<std::size_t>(predictLPCOrder)},
-                     indices.NLSFInterpCoef_Q2);
-  };
   if (doInterpolate) {
-    interpolate();
+    silk_interpolate(pNLSF0_temp_Q15, prev_NLSFq_Q15, pNLSF_Q15, indices.NLSFInterpCoef_Q2, predictLPCOrder);
     silk_NLSF_VQ_weights_laroia(pNLSFW0_temp_QW, pNLSF0_temp_Q15, predictLPCOrder);
     const auto i_sqr_Q15 = wrap_shift_left(indices.NLSFInterpCoef_Q2 * indices.NLSFInterpCoef_Q2, 11);
     for (int i = 0; i < predictLPCOrder; ++i) {
@@ -15315,13 +15290,7 @@ silk_process_NLSFs_common(SideInfoIndices& indices, opus_int16 PredCoef_Q12[2][1
   }
   silk_NLSF_encode(std::span<opus_int8, 17>{indices.NLSFIndices}, std::span<opus_int16, 16>{pNLSF_Q15, 16}, psNLSF_CB,
                    pNLSFW_QW, NLSF_mu_Q20, NLSF_MSVQ_Survivors, indices.signalType);
-  silk_NLSF2A(PredCoef_Q12[1], pNLSF_Q15, predictLPCOrder);
-  if (doInterpolate) {
-    interpolate();
-    silk_NLSF2A(PredCoef_Q12[0], pNLSF0_temp_Q15, predictLPCOrder);
-  } else {
-    std::memcpy(PredCoef_Q12[0], PredCoef_Q12[1], static_cast<std::size_t>(predictLPCOrder * sizeof(opus_int16)));
-  }
+  silk_NLSF2A_pair(PredCoef_Q12, pNLSF_Q15, prev_NLSFq_Q15, indices.NLSFInterpCoef_Q2, doInterpolate, predictLPCOrder, false);
 }
 
 template <class State>
@@ -15380,30 +15349,15 @@ constinit const std::array<std::array<opus_int8, 4 * 2>, 3> silk_Lag_range_stage
 constinit const std::array<opus_int8, 2 + 1> silk_nb_cbk_searchs_stage3 = numeric_blob_array<opus_int8>(R"blob(101822)blob");
 }
 
-static void silk_A2NLSF_trans_poly(opus_int32* p, const int dd) {
-  for (int k = 2; k <= dd; ++k) {
-    for (int n = dd; n > k; --n) {
-      p[n - 2] -= p[n];
-    }
-    p[k - 2] -= wrap_shift_left(p[k], 1);
-  }
-}
-
 static opus_int32 silk_A2NLSF_eval_poly(opus_int32* p, const opus_int32 x, const int dd) {
   opus_int32 y32 = p[dd];
   const opus_int32 x_Q16 = wrap_shift_left(x, 4);
+  const auto horner = [&](int n) { y32 = static_cast<opus_int32>(p[n] + ((static_cast<opus_int64>(y32) * x_Q16) >> 16)); };
   if (8 == dd) {
-    y32 = (static_cast<opus_int32>((p[7]) + ((static_cast<opus_int64>(y32) * (x_Q16)) >> 16)));
-    y32 = (static_cast<opus_int32>((p[6]) + ((static_cast<opus_int64>(y32) * (x_Q16)) >> 16)));
-    y32 = (static_cast<opus_int32>((p[5]) + ((static_cast<opus_int64>(y32) * (x_Q16)) >> 16)));
-    y32 = (static_cast<opus_int32>((p[4]) + ((static_cast<opus_int64>(y32) * (x_Q16)) >> 16)));
-    y32 = (static_cast<opus_int32>((p[3]) + ((static_cast<opus_int64>(y32) * (x_Q16)) >> 16)));
-    y32 = (static_cast<opus_int32>((p[2]) + ((static_cast<opus_int64>(y32) * (x_Q16)) >> 16)));
-    y32 = (static_cast<opus_int32>((p[1]) + ((static_cast<opus_int64>(y32) * (x_Q16)) >> 16)));
-    y32 = (static_cast<opus_int32>((p[0]) + ((static_cast<opus_int64>(y32) * (x_Q16)) >> 16)));
+    [&]<int... N>(std::integer_sequence<int, N...>) { (horner(7 - N), ...); }(std::make_integer_sequence<int, 8>{});
   } else {
     for (int n = dd - 1; n >= 0; --n) {
-      y32 = (static_cast<opus_int32>((p[n]) + ((static_cast<opus_int64>(y32) * (x_Q16)) >> 16)));
+      horner(n);
     }
   }
   return y32;
@@ -15420,8 +15374,14 @@ static void silk_A2NLSF_init(const opus_int32* a_Q16, opus_int32* P, opus_int32*
     P[k - 1] -= P[k];
     Q[k - 1] += Q[k];
   }
-  silk_A2NLSF_trans_poly(P, dd);
-  silk_A2NLSF_trans_poly(Q, dd);
+  for (opus_int32* p : {P, Q}) {
+    for (int k = 2; k <= dd; ++k) {
+      for (int n = dd; n > k; --n) {
+        p[n - 2] -= p[n];
+      }
+      p[k - 2] -= wrap_shift_left(p[k], 1);
+    }
+  }
 }
 
 static void silk_A2NLSF(opus_int16* NLSF, opus_int32* a_Q16, const int d) {
@@ -17823,11 +17783,9 @@ static void silk_A2NLSF_FLP(opus_int16* NLSF_Q15, const float* pAR, const int LP
   silk_A2NLSF(NLSF_Q15, a_fix_Q16.data(), LPC_order);
 }
 
-static void silk_NLSF2A_FLP(float* pAR, const opus_int16* NLSF_Q15, const int LPC_order) {
-  std::array<opus_int16, 16> a_fix_Q12;
-  silk_NLSF2A(a_fix_Q12.data(), NLSF_Q15, LPC_order);
-  for (int index = 0; index < LPC_order; ++index) {
-    pAR[index] = static_cast<float>(a_fix_Q12[index]) * (1.0f / 4096.0f);
+template <int Q> static void silk_Q_to_FLP(float* out, const opus_int16* in_Q, const int count) {
+  for (int index = 0; index < count; ++index) {
+    out[index] = static_cast<float>(in_Q[index]) * (1.0f / static_cast<float>(1 << Q));
   }
 }
 
@@ -17950,11 +17908,10 @@ static auto silk_LPC_residual_energies_FLP(float residual[], const float predict
 }
 
 static auto silk_interpolated_residual_energies_FLP(float prediction[16], float residual[], const opus_int16 prev_NLSF_Q15[], const opus_int16 NLSF_Q15[], const int ifact_Q2, const float x[], const int subfr_length, const int order) -> std::array<double, 2> {
-  opus_int16 interpolated[16];
-  const auto count = static_cast<std::size_t>(order);
-  silk_interpolate(std::span<opus_int16>{interpolated, count}, std::span<const opus_int16>{prev_NLSF_Q15, count},
-                   std::span<const opus_int16>{NLSF_Q15, count}, ifact_Q2);
-  silk_NLSF2A_FLP(prediction, interpolated, order);
+  opus_int16 interpolated[16], prediction_Q12[16];
+  silk_interpolate(interpolated, prev_NLSF_Q15, NLSF_Q15, ifact_Q2, order);
+  silk_NLSF2A(prediction_Q12, interpolated, order);
+  silk_Q_to_FLP<12>(prediction, prediction_Q12, order);
   return silk_LPC_residual_energies_FLP(residual, prediction, x, subfr_length, order);
 }
 
@@ -18074,11 +18031,8 @@ template <class State>
 static inline void silk_process_NLSFs_FLP(State* psEncC, float PredCoef[2][16], opus_int16 NLSF_Q15[16], const opus_int16 prev_NLSF_Q15[16]) {
   opus_int16 PredCoef_Q12[2][16];
   silk_process_NLSFs(psEncC, PredCoef_Q12, NLSF_Q15, prev_NLSF_Q15);
-  for (int j = 0; j < 2; j++) {
-    for (int index = 0; index < psEncC->predictLPCOrder; ++index) {
-      PredCoef[j][index] = static_cast<float>(PredCoef_Q12[j][index]) * (1.0f / 4096.0f);
-    }
-  }
+  silk_Q_to_FLP<12>(PredCoef[0], PredCoef_Q12[0], psEncC->predictLPCOrder);
+  silk_Q_to_FLP<12>(PredCoef[1], PredCoef_Q12[1], psEncC->predictLPCOrder);
 }
 
 static inline void silk_quant_LTP_gains_FLP(float B[4 * 5], opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4], opus_uint8* periodicity_index, opus_int32* sum_log_gain_Q7, float* pred_gain_dB, const float correlation[4 * (silk_ltp_matrix_values + 5)], const int subfr_len, const int nb_subfr) {
@@ -18089,9 +18043,7 @@ static inline void silk_quant_LTP_gains_FLP(float B[4 * 5], opus_int16 B_Q14[4 *
   }
   silk_quant_LTP_gains(B_Q14, cbk_index, periodicity_index, sum_log_gain_Q7, &pred_gain_dB_Q7, correlation_Q17,
                        correlation_Q17 + nb_subfr * silk_ltp_matrix_values, subfr_len, nb_subfr);
-  for (int index = 0; index < nb_subfr * 5; ++index) {
-    B[index] = static_cast<float>(B_Q14[index]) * (1.0f / 16384.0f);
-  }
+  silk_Q_to_FLP<14>(B, B_Q14, nb_subfr * 5);
   *pred_gain_dB = static_cast<float>(pred_gain_dB_Q7) * (1.0f / 128.0f);
 }
 
@@ -18847,8 +18799,8 @@ static void silk_Encode(void* encState, silk_EncControlStruct* encControl, const
       }
       auto* right = buf + nSamplesFromInput;
       for (int n = 0; n < nSamplesFromInput; ++n) {
-        buf[n] = FLOAT2INT16(samplesIn[2 * n]);
-        right[n] = FLOAT2INT16(samplesIn[2 * n + 1]);
+        buf[n] = normalized_pcm16(samplesIn[2 * n]);
+        right[n] = normalized_pcm16(samplesIn[2 * n + 1]);
       }
     } else if (stereo_input) {
       const auto saturate_input = [](float scaled) noexcept {
