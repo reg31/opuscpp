@@ -37,13 +37,21 @@ static silk_nsq_candidate_pair ref_pair(opus_int32 residual_q10, int Lambda_Q10,
   return {q1_Q10, q2_Q10, silk_square_i16(residual_q10 - q1_Q10), silk_square_i16(residual_q10 - q2_Q10), rd1_bias, rd2_bias};
 }
 
-static_assert(sizeof(silk_nsq_quant_level_pair) == 4 && sizeof(silk_nsq_quant_levels) == 992);
+static_assert(sizeof(silk_nsq_quant_level_pair) == 4 && sizeof(silk_nsq_quant_levels) == 248);
 int main() {
   const int lambdas[] = {0, 1, 512, 1024, 2047, 2048, 2049, 3072, 4096, 8192, 16384, 32767, 32768, 65535, std::numeric_limits<int>::max()};
-  long cases = 0, failures = 0, max_index = 0;
+  long cases = 0, fixed_cases = 0, failures = 0, max_index = 0;
   for (int row = 0; row < 2; ++row)
     for (int col = 0; col < 2; ++col) {
       const int offset = silk_Quantization_Offsets_Q10[row][col];
+      for (int pulse = -128; pulse <= 127; ++pulse) {
+        const auto fixed = silk_quantize_candidate_pair(true, 0, 0, offset, pulse);
+        const int expected = pulse * 1024 + (pulse < 0 ? 80 : pulse > 0 ? -80 : 0) + offset;
+        ++fixed_cases;
+        if (fixed.q1_Q10 != expected || fixed.q2_Q10 != expected || fixed.dist1_Q20 != 0 ||
+            fixed.dist2_Q20 != 0 || fixed.rate1_Q20 != 0 || fixed.rate2_Q20 != 0)
+          ++failures;
+      }
       for (int Lambda : lambdas)
         for (int residual = -31744; residual <= 30720; ++residual)
           for (int kz = 0; kz < 2; ++kz) {
@@ -66,8 +74,7 @@ int main() {
               }
               max_index = std::max(max_index, idx);
             }
-            const silk_nsq_candidate_pair a = kz ? silk_quantize_candidate_pair(true, residual, Lambda, offset, nullptr)
-                                                 : silk_quantize_candidate_pair(false, residual, Lambda, offset, silk_nsq_quant_levels[row][col].data());
+            const auto a = silk_quantize_candidate_pair(kz != 0, residual, Lambda, offset);
             const silk_nsq_candidate_pair b = kz ? ref_pair<true>(residual, Lambda, offset) : ref_pair<false>(residual, Lambda, offset);
             ++cases;
             if (a.q1_Q10 != b.q1_Q10 || a.q2_Q10 != b.q2_Q10 || a.dist1_Q20 != b.dist1_Q20 || a.dist2_Q20 != b.dist2_Q20 ||
@@ -78,6 +85,7 @@ int main() {
             }
           }
     }
-  std::printf("ORACLE cases=%ld failures=%ld max_index_seen=%ld table_bytes=%zu\n", cases, failures, max_index, sizeof(silk_nsq_quant_levels));
+  std::printf("ORACLE cases=%ld fixed_cases=%ld failures=%ld max_index_seen=%ld table_bytes=%zu\n",
+              cases, fixed_cases, failures, max_index, sizeof(silk_nsq_quant_levels));
   return failures == 0 ? 0 : 1;
 }
