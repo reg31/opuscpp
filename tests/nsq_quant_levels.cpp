@@ -46,7 +46,9 @@ int main() {
       const int offset = silk_Quantization_Offsets_Q10[row][col];
       for (int pulse = -128; pulse <= 127; ++pulse) {
         const auto fixed = silk_quantize_candidate_pair(true, 0, 0, offset, pulse);
-        const int expected = pulse * 1024 + (pulse < 0 ? 80 : pulse > 0 ? -80 : 0) + offset;
+        const int expected = pulse * 1024 + (pulse < 0 ? 80 : pulse > 0 ? -80
+                                                                        : 0) +
+                             offset;
         ++fixed_cases;
         if (fixed.q1_Q10 != expected || fixed.q2_Q10 != expected || fixed.dist1_Q20 != 0 ||
             fixed.dist2_Q20 != 0 || fixed.rate1_Q20 != 0 || fixed.rate2_Q20 != 0)
