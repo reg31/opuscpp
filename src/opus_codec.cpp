@@ -390,17 +390,13 @@ static void ec_dec_normalize_if_needed(ec_dec* _this) {
 }
 
 static void ec_dec_init(ec_dec* _this, unsigned char* _buf, opus_uint32 _storage) {
+  *_this = {};
   _this->buf = _buf;
   _this->storage = _storage;
-  _this->end_offs = 0;
-  _this->end_window = 0;
-  _this->nend_bits = 0;
-  _this->nbits_total = (32) + 1 - (((32) - (((32) - 2) % (8) + 1)) / (8)) * (8);
-  _this->offs = 0;
   _this->rng = 1U << (((32) - 2) % (8) + 1);
+  _this->nbits_total = (32) + 1 - (((32) - (((32) - 2) % (8) + 1)) / (8)) * (8);
   _this->rem = ec_read_byte(_this);
   _this->val = _this->rng - 1 - (_this->rem >> ((8) - (((32) - 2) % (8) + 1)));
-  _this->error = 0;
   ec_dec_normalize_if_needed(_this);
 }
 
@@ -475,23 +471,19 @@ static int ec_dec_icdf8(ec_dec* _this, const unsigned char* _icdf) {
 
 static opus_uint32 ec_dec_uint(ec_dec* _this, opus_uint32 _ft) {
   _ft--;
-  int ftb = std::bit_width(_ft);
-  if (ftb > (8)) {
-    ftb -= (8);
-    const unsigned ft = static_cast<unsigned>(_ft >> ftb) + 1;
-    const unsigned s = ec_decode(_this, ft);
-    ec_dec_update(_this, s, s + 1, ft);
-    const opus_uint32 t = static_cast<opus_uint32>(s) << ftb | ec_dec_bits(_this, ftb);
-    if (t <= _ft) {
-      return t;
-    }
-    _this->error = 1;
-    return _ft;
+  const int ftb = std::max(static_cast<int>(std::bit_width(_ft)) - 8, 0);
+  const unsigned ft = static_cast<unsigned>(_ft >> ftb) + 1;
+  const unsigned s = ec_decode(_this, ft);
+  ec_dec_update(_this, s, s + 1, ft);
+  if (ftb == 0) {
+    return s;
   }
-  _ft++;
-  const unsigned s = ec_decode(_this, static_cast<unsigned>(_ft));
-  ec_dec_update(_this, s, s + 1, static_cast<unsigned>(_ft));
-  return s;
+  const opus_uint32 t = static_cast<opus_uint32>(s) << ftb | ec_dec_bits(_this, ftb);
+  if (t <= _ft) {
+    return t;
+  }
+  _this->error = 1;
+  return _ft;
 }
 struct kiss_twiddle_cpx {
   float r;
@@ -873,107 +865,57 @@ static opus_int32 pad_uniform_packet(unsigned char* data, int nb_frames, const u
   std::fill_n(frames.len.data(), nb_frames, length);
   return write_packet_frames(&frames, data, maxlen, true);
 }
-static int encode_size(int size, unsigned char* data) {
-  if (size < 252) {
-    data[0] = static_cast<unsigned char>(size);
-    return 1;
-  }
-  data[0] = static_cast<unsigned char>(252 + (size & 0x3));
-  data[1] = static_cast<unsigned char>((size - static_cast<int>(data[0])) >> 2);
-  return 2;
-}
-
-static bool parse_size(const unsigned char*& data, opus_int32& len, opus_int16& size) {
-  if (len < 1) {
-    return false;
-  }
-  const int bytes = 1 + (data[0] >= 252);
-  if (bytes > len) {
-    return false;
-  }
-  size = static_cast<opus_int16>(data[0] + (bytes == 2 ? 4 * data[1] : 0));
-  data += bytes;
-  len -= bytes;
-  return true;
-}
-
 static int ref_opus_packet_get_samples_per_frame(const unsigned char* data, opus_int32 Fs) {
-  const auto sample_rate = static_cast<opus_int64>(Fs);
-  if (data[0] & 0x80) {
-    const int frame_shift = (data[0] >> 3) & 0x3;
-    return static_cast<int>(sample_rate * (1 << frame_shift) / 400);
-  }
-  if ((data[0] & 0x60) == 0x60) {
-    return (data[0] & 0x08) ? Fs / 50 : Fs / 100;
-  }
   const int frame_shift = (data[0] >> 3) & 0x3;
-  return frame_shift == 3 ? static_cast<int>(sample_rate * 60 / 1000) : static_cast<int>(sample_rate * (1 << frame_shift) / 100);
+  const int quarter_centiseconds = (data[0] & 0x80)          ? 1 << frame_shift
+                                   : (data[0] & 0x60) == 0x60 ? 4 << (frame_shift & 1)
+                                   : frame_shift == 3         ? 24
+                                                              : 4 << frame_shift;
+  return static_cast<int>(static_cast<opus_int64>(Fs) * quarter_centiseconds / 400);
 }
 
 static int ref_opus_packet_parse_impl(const unsigned char* data, opus_int32 len, std::span<opus_int16, 48> sizes, int& payload_offset) {
   const unsigned char* data0 = data;
-  const auto toc = *data++;
-  opus_int32 last_size = --len;
-  int count = 1;
-  bool vbr = false;
-  switch (toc & 3) {
-  case 0:
-    break;
-  case 1:
-    count = 2;
-    if (len & 0x1) {
-      return -4;
-    }
-    last_size = len / 2;
-    sizes[0] = static_cast<opus_int16>(last_size);
-    break;
-  case 2:
-    count = 2;
-    vbr = true;
-    break;
-  default: {
+  const int code = *data++ & 3;
+  --len;
+  int count = code == 0 ? 1 : 2;
+  bool vbr = code == 2;
+  if (code == 3) {
     if (len < 1) {
       return -4;
     }
     const auto ch = *data++;
-    count = ch & 0x3F;
-    const int framesize = ref_opus_packet_get_samples_per_frame(data0, 48000);
-    if (count <= 0 || framesize * static_cast<opus_int32>(count) > 5760) {
-      return -4;
-    }
     --len;
-    if (ch & 0x40) {
-      for (int p = 255; p == 255;) {
-        if (len <= 0) {
-          return -4;
-        }
-        p = *data++;
-        len -= 1 + (p == 255 ? 254 : p);
-      }
-    }
-    if (len < 0) {
+    count = ch & 0x3F;
+    vbr = (ch & 0x80) != 0;
+    if (count <= 0 || ref_opus_packet_get_samples_per_frame(data0, 48000) * static_cast<opus_int32>(count) > 5760) {
       return -4;
     }
-    vbr = (ch & 0x80) != 0;
-    if (!vbr) {
-      last_size = len / count;
-      if (last_size * count != len) {
+    for (int p = (ch & 0x40) ? 255 : 0; p == 255;) {
+      if (len <= 0) {
         return -4;
       }
-      std::fill_n(sizes.data(), static_cast<std::size_t>(count - 1), static_cast<opus_int16>(last_size));
+      p = *data++;
+      len -= 1 + (p == 255 ? 254 : p);
     }
-    break;
   }
-  }
+  opus_int32 last_size = len;
   if (vbr) {
-    opus_int32 payload_bytes = 0;
     for (int i = 0; i < count - 1; ++i) {
-      if (!parse_size(data, len, sizes[i]) || sizes[i] > len) {
+      const int bytes = 1 + (last_size > 0 && data[0] >= 252);
+      if (bytes > last_size) {
         return -4;
       }
-      payload_bytes += sizes[i];
+      sizes[i] = static_cast<opus_int16>(data[0] + (bytes == 2 ? 4 * data[1] : 0));
+      data += bytes;
+      last_size -= bytes + sizes[i];
     }
-    last_size = len - payload_bytes;
+  } else {
+    last_size = len / count;
+    if (last_size * count != len) {
+      return -4;
+    }
+    std::fill_n(sizes.data(), static_cast<std::size_t>(count - 1), static_cast<opus_int16>(last_size));
   }
   if (last_size < 0 || last_size > 1275) {
     return -4;
@@ -2590,7 +2532,6 @@ struct OpusEncoder {
   int use_dtx;
   opus_int32 bitrate_bps;
   opus_int32 vbr_budget_reservoir_bits;
-  opus_int32 rate_servo_frames;
   opus_int16 stream_channels;
   opus_int16 hybrid_stereo_width_Q14;
   opus_uint16 vbr_target_remainder;
@@ -2627,13 +2568,7 @@ static_assert(std::is_standard_layout_v<OpusEncoder>);
 }
 
 [[nodiscard]] static auto rate_servo_enabled(const OpusEncoder* st) noexcept -> bool {
-  return st->application == OPUS_APPLICATION_VOIP && st->use_vbr && st->user_bitrate_bps > 0;
-}
-
-static void update_rate_servo(OpusEncoder* st, opus_int32 packet_bytes, opus_int32 target_bits) noexcept {
-  if (rate_servo_enabled(st) && packet_bytes > 2 && st->mode != opus_mode_silk_only) {
-    st->rate_servo_bits = std::clamp(st->rate_servo_bits + target_bits - packet_bytes * 8, -25 * target_bits, 25 * target_bits);
-  }
+  return st->application == OPUS_APPLICATION_VOIP && st->use_vbr && st->user_bitrate_bps > 0 && st->mode != opus_mode_silk_only;
 }
 
 static void reset_vbr_budget(OpusEncoder* st) noexcept {
@@ -3387,7 +3322,9 @@ struct encoder_stage_storage {
 
 static void commit_packet_budget(OpusEncoder* st, bool governed_vbr, opus_int32 packet_bytes, opus_int32 target_bits) noexcept {
   const bool in_dtx = encoder_is_in_dtx(st);
-  update_rate_servo(st, in_dtx ? 0 : packet_bytes, target_bits);
+  if (!in_dtx && packet_bytes > 2 && rate_servo_enabled(st)) {
+    st->rate_servo_bits = std::clamp(st->rate_servo_bits + target_bits - packet_bytes * 8, -25 * target_bits, 25 * target_bits);
+  }
   if (in_dtx) {
     reset_vbr_budget(st);
   } else if (governed_vbr && packet_bytes > 0) {
@@ -3404,7 +3341,7 @@ struct multiframe_encode_params final {
   opus_int32 equiv_rate, target_bits;
 };
 
-static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames = nullptr, opus_int32 range_storage_bytes = 0);
+static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames = nullptr, opus_int32 range_storage_bytes = 0);
 [[nodiscard]] static auto encode_multiframe_packet(OpusEncoder* st, const opus_res* pcm, const int frame_size, unsigned char* data, const opus_int32 max_data_bytes, const multiframe_encode_params& params, const vbr_frame_budget& packet_budget) -> opus_int32 {
   const int enc_frame_size = st->mode != opus_mode_silk_only ? st->Fs / 50
                              : frame_size == 2 * st->Fs / 25 ? st->Fs / 25
@@ -3420,15 +3357,10 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   auto stage_storage = make_encoder_stage_storage(stage_buffer_storage, st, encoder_delay_compensation(st), enc_frame_size);
   opus_int32 tot_size = 0;
   int dtx_count = 0;
-  opus_int32 repacketize_len = max_data_bytes;
-  const opus_int32 packet_target_bits = params.target_bits;
-  if (params.governed_vbr) {
-    repacketize_len = std::min(repacketize_len, packet_budget.max_bytes);
-  }
+  const opus_int32 repacketize_len = std::min(max_data_bytes, packet_budget.max_bytes);
   const opus_int32 max_len_sum = repacketize_len - (max_header_bytes - nb_frames);
   opus_int32 local_credit_bits = st->vbr_budget_reservoir_bits;
-  st->rate_servo_frames = nb_frames;
-  opus_int32 remaining_target_bits = packet_target_bits;
+  opus_int32 remaining_target_bits = params.target_bits;
   std::array<unsigned char, opus_max_multiframe_packet_bytes> packet_storage;
   auto* curr_data = packet_storage.data();
   packet_frame_set packet_frames;
@@ -3441,13 +3373,11 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     st->silk_mode.toMono = 0;
     const int frame_to_celt = params.to_celt && frame_index == nb_frames - 1;
     const int frame_redundancy = params.redundancy && (frame_to_celt || (!params.to_celt && frame_index == 0));
-    const int remaining_frames = nb_frames - frame_index;
-    const opus_int32 frame_target_bits = remaining_target_bits / remaining_frames;
+    const opus_int32 frame_target_bits = remaining_target_bits / (nb_frames - frame_index);
     const auto frame_budget = params.governed_vbr
                                   ? make_vbr_frame_budget(frame_target_bits, local_credit_bits)
                                   : vbr_frame_budget{.allocator_bits = 0, .max_bytes = frame_target_bits / 8};
-    const opus_int32 frame_max_bytes = frame_budget.max_bytes;
-    opus_int32 curr_max = std::min(max_len_sum - tot_size, std::min(max_len_sum / nb_frames, frame_max_bytes));
+    const opus_int32 curr_max = std::min(max_len_sum - tot_size, std::min(max_len_sum / nb_frames, frame_budget.max_bytes));
     const auto* frame_pcm = pcm + frame_index * (st->channels * enc_frame_size);
     if (st->classical_leak.analysis_read_pos_bak != -1) {
       classical_leak_get_info(&st->classical_leak, &st->classical_leak.out_info, st->Fs, enc_frame_size);
@@ -3457,11 +3387,10 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
                                 params.lsb_depth != 16 || st->use_dtx || st->voice_denoise != nullptr;
     const auto frame_metrics = needs_activity ? measure_frame_activity(frame_pcm, enc_frame_size, st->channels, params.lsb_depth)
                                               : frame_activity_metrics{};
-    const opus_int32 allocator_target_bits = frame_budget.allocator_bits;
     const int tmp_len =
-        opus_encode_frame_native(st, frame_pcm, enc_frame_size, curr_data, curr_max, allocator_target_bits, frame_metrics,
+        opus_encode_frame_native(st, frame_pcm, enc_frame_size, curr_data, curr_max, frame_budget.allocator_bits, frame_metrics,
                                  frame_redundancy, params.celt_to_silk, params.prefill, params.equiv_rate, frame_to_celt,
-                                 frame_index < nb_frames - 1, stage_storage, &packet_frames);
+                                 frame_index < nb_frames - 1, nb_frames, stage_storage, &packet_frames);
     if (tmp_len < 0) {
       result = -3;
       break;
@@ -3496,16 +3425,16 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     return result;
   }
   result = write_packet_frames(&packet_frames, data, repacketize_len, !st->use_vbr && dtx_count != nb_frames);
-  commit_packet_budget(st, params.governed_vbr, result, packet_target_bits);
+  commit_packet_budget(st, params.governed_vbr, result, params.target_bits);
   return result < 0 ? -3 : result;
 }
 
 [[nodiscard]] static auto encode_single_frame_packet(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, const multiframe_encode_params& params, const frame_activity_metrics& frame_metrics, const vbr_frame_budget& frame_budget, std::span<opus_res> stage_buffer_storage) -> opus_int32 {
   auto stage_storage = make_encoder_stage_storage(stage_buffer_storage, st, encoder_delay_compensation(st), frame_size);
-  opus_int32 range_storage_bytes = max_data_bytes;
-  if (params.governed_vbr) {
-    const auto physical_bytes = max_data_bytes;
-    max_data_bytes = std::min(max_data_bytes, frame_budget.max_bytes);
+  const auto physical_bytes = max_data_bytes;
+  max_data_bytes = std::min(max_data_bytes, frame_budget.max_bytes);
+  opus_int32 range_storage_bytes = physical_bytes;
+  if (max_data_bytes < physical_bytes) {
     const opus_int64 debt_headroom_bits = std::max<opus_int32>(params.target_bits, 8) +
                                           std::min<opus_int32>(st->vbr_budget_reservoir_bits, 0);
     const opus_int64 complete_debt_capacity_bits = static_cast<opus_int64>(max_data_bytes) * 8 +
@@ -3513,11 +3442,9 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     range_storage_bytes = static_cast<opus_int32>(
         std::clamp<opus_int64>(complete_debt_capacity_bits / 8, max_data_bytes, physical_bytes));
   }
-  const opus_int32 allocator_target_bits = params.governed_vbr ? frame_budget.allocator_bits : 0;
-  st->rate_servo_frames = 1;
   const auto ret =
-      opus_encode_frame_native(st, pcm, frame_size, data, max_data_bytes, allocator_target_bits, frame_metrics, params.redundancy,
-                               params.celt_to_silk, params.prefill, params.equiv_rate, params.to_celt, false, stage_storage, nullptr, range_storage_bytes);
+      opus_encode_frame_native(st, pcm, frame_size, data, max_data_bytes, frame_budget.allocator_bits, frame_metrics, params.redundancy,
+                               params.celt_to_silk, params.prefill, params.equiv_rate, params.to_celt, false, 1, stage_storage, nullptr, range_storage_bytes);
   commit_packet_budget(st, params.governed_vbr, ret, params.target_bits);
   return ret;
 }
@@ -3861,13 +3788,12 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
     st->vbr_target_remainder = 0;
   }
   const bool governed_vbr = outer_vbr_eligible && st->mode == opus_mode_silk_only && !native_audio_silk;
-  const bool previous_outer_eligible = outer_vbr_eligible && st->prev_mode == opus_mode_silk_only && !native_audio_silk;
-  if (outer_vbr_eligible && (governed_vbr != previous_outer_eligible || st->mode != st->prev_mode)) {
+  if (outer_vbr_eligible && st->mode != st->prev_mode) {
     reset_vbr_budget(st);
   }
   const opus_int32 requested_frame_bits =
       governed_vbr ? next_vbr_target_bits(st, frame_size) : bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate);
-  const auto frame_budget = governed_vbr ? make_vbr_frame_budget(requested_frame_bits, st->vbr_budget_reservoir_bits) : vbr_frame_budget{};
+  const auto frame_budget = governed_vbr ? make_vbr_frame_budget(requested_frame_bits, st->vbr_budget_reservoir_bits) : vbr_frame_budget{.allocator_bits = 0, .max_bytes = max_data_bytes};
   const multiframe_encode_params params{governed_vbr, lsb_depth, redundancy, celt_to_silk, to_celt, prefill, equiv_rate, requested_frame_bits};
   if ((frame_size > st->Fs / 50 && (st->mode != opus_mode_silk_only)) || frame_size > 3 * st->Fs / 50) {
     return encode_multiframe_packet(st, pcm, frame_size, data, max_data_bytes, params, frame_budget);
@@ -4178,7 +4104,7 @@ static bool opus_prepare_frame_highpass(OpusEncoder* st, void* silk_enc, const o
   return denoise_handled;
 }
 
-static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 orig_max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames, opus_int32 range_storage_bytes) {
+static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 orig_max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames, opus_int32 range_storage_bytes) {
   stage_storage.prime_from_encoder(st);
   const bool emit_dtx = st->use_dtx && should_emit_dtx(st, metrics, frame_size);
   const bool skip_celt_for_dtx = emit_dtx && st->mode == opus_mode_hybrid;
@@ -4189,6 +4115,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   auto celt_pcm = stage_storage.active.subspan(static_cast<std::size_t>(stage_storage.celt_offset));
   auto frame_pcm = stage_storage.active.subspan(static_cast<std::size_t>(stage_storage.history_samples));
   const int max_data_bytes = std::min<opus_int32>(orig_max_data_bytes, 1276);
+  const int body_cap = max_data_bytes - 1;
   const bool expanded_range_storage = st->mode == opus_mode_silk_only && st->use_vbr && orig_max_data_bytes < 1276 &&
                                       range_storage_bytes > orig_max_data_bytes;
   const int storage_max_data_bytes = expanded_range_storage ? std::min<opus_int32>(range_storage_bytes, 1276) : orig_max_data_bytes;
@@ -4196,6 +4123,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   st->rangeFinal = 0;
   void* silk_enc = encoder_uses_silk(st->application) ? encoder_silk_state(st) : nullptr;
   auto* celt_enc = encoder_celt_state(st);
+  const int celt_lm = std::countr_zero(static_cast<unsigned>(frame_size * celt_enc->upsample / celt_short_mdct_size));
   const bool celt_history_ready = celt_enc->prefilter_history_valid;
   bool celt_history_current = false;
   if (st->mode == opus_mode_silk_only || skip_celt_for_dtx) {
@@ -4233,8 +4161,8 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     refresh_redundancy();
   }
   opus_int32 nominal_target_bits = bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate);
-  if (rate_servo_enabled(st) && st->mode != opus_mode_silk_only) {
-    nominal_target_bits += std::clamp(st->rate_servo_bits / (256 * std::max(st->rate_servo_frames, 1)), -nominal_target_bits / 4,
+  if (rate_servo_enabled(st)) {
+    nominal_target_bits += std::clamp(st->rate_servo_bits / (256 * rate_servo_frames), -nominal_target_bits / 4,
                                       nominal_target_bits / 2);
   }
   funded_lbrr_packet funding;
@@ -4250,8 +4178,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     funding.available_bits = earned_bits > 0 ? earned_bits : 288;
     funding.supplemental = earned_bits == 0;
     funding.physical_bits = (storage_max_data_bytes - 1) * 8;
-    const int lm = std::bit_width(static_cast<unsigned>(frame_size * (celt_sample_rate / st->Fs) / celt_short_mdct_size)) - 1;
-    funding.celt_reserve_bits = hybrid_celt_funding_reserve(lm, st->stream_channels, bandwidth_to_endband(curr_bandwidth), nominal_target_bits);
+    funding.celt_reserve_bits = hybrid_celt_funding_reserve(celt_lm, st->stream_channels, bandwidth_to_endband(curr_bandwidth), nominal_target_bits);
     funding.generate = !st->silk_mode.LBRR_coded;
   }
 
@@ -4299,7 +4226,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     }
     st->silk_mode.useCBR = !st->use_vbr;
     st->silk_mode.packet_cbr = !st->use_vbr;
-    st->silk_mode.maxBits = (max_data_bytes - 1) * 8;
+    st->silk_mode.maxBits = body_cap * 8;
     if (redundancy && redundancy_bytes >= 2) {
       st->silk_mode.maxBits -= redundancy_bytes * 8 + 1;
       if (st->mode == opus_mode_hybrid) {
@@ -4384,14 +4311,13 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     stereo_fade(celt_pcm.data(), celt_pcm.data(), g1, g2, frame_size, st->channels, st->Fs);
     st->hybrid_stereo_width_Q14 = st->silk_mode.stereoWidth_Q14;
   }
-  if (st->mode != opus_mode_celt_only && ec_tell(&enc) + 17 + 20 * (st->mode == opus_mode_hybrid) <= 8 * (max_data_bytes - 1)) {
+  if (st->mode != opus_mode_celt_only && ec_tell(&enc) + 17 + 20 * (st->mode == opus_mode_hybrid) <= 8 * body_cap) {
     if (st->mode == opus_mode_hybrid) {
       ec_enc_bit_logp(&enc, redundancy, 12);
     }
     if (redundancy) {
       ec_enc_bit_logp(&enc, celt_to_silk, 1);
-      const int max_redundancy = st->mode == opus_mode_hybrid ? (max_data_bytes - 1) - ((ec_tell(&enc) + 18) >> 3)
-                                                              : (max_data_bytes - 1) - ((ec_tell(&enc) + 7) >> 3);
+      const int max_redundancy = body_cap - ((ec_tell(&enc) + (st->mode == opus_mode_hybrid ? 18 : 7)) >> 3);
       redundancy_bytes = std::min(max_redundancy, redundancy_bytes);
       redundancy_bytes = std::clamp(redundancy_bytes, 2, 257);
       if (st->mode == opus_mode_hybrid) {
@@ -4410,7 +4336,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     ec_enc_done(&enc);
     nb_compr_bytes = ret;
   } else {
-    nb_compr_bytes = (max_data_bytes - 1) - redundancy_bytes;
+    nb_compr_bytes = body_cap - redundancy_bytes;
     ec_enc_shrink(&enc, nb_compr_bytes);
   }
   if (st->mode == opus_mode_hybrid) {
@@ -4435,7 +4361,6 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
         celt_enc->loss_rate = st->silk_mode.packetLossPercentage;
       }
     } else if (st->use_vbr) {
-      const int celt_lm = std::countr_zero(static_cast<unsigned>(frame_size * celt_enc->upsample / celt_short_mdct_size));
       celt_enc->constrained_vbr = st->vbr_constraint;
       celt_enc->loss_rate = st->silk_mode.packetLossPercentage;
       celt_enc->content_vbr = st->application == OPUS_APPLICATION_AUDIO && st->bandwidth == 1105 && st->bitrate_bps < 56000 &&
@@ -4486,7 +4411,6 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   st->prev_mode = to_celt ? opus_mode_celt_only : st->mode;
   st->prev_channels = st->stream_channels;
   st->prev_framesize = frame_size;
-  const int body_cap = max_data_bytes - 1;
   const int tell_bits = ec_tell(&enc);
   if (tell_bits > body_cap * 8) {
     if (expanded_range_storage && !st->use_dtx && body_cap >= 3 && tell_bits == body_cap * 8 + 1 && enc.error == 0 &&
@@ -4790,53 +4714,43 @@ static opus_int32 write_packet_frames(packet_frame_set* packet_frames, unsigned 
   const bool vbr = std::ranges::any_of(frame_lengths, [first = frame_lengths.front()](auto length) {
     return length != first;
   });
-  opus_int32 payload_size = 0;
-  opus_int32 length_bytes = count;
-  for (const auto length : frame_lengths) {
+  opus_int32 payload_size = frame_lengths.back();
+  opus_int32 size_bytes = 0;
+  for (const auto length : frame_lengths.first(frame_count - 1)) {
     payload_size += length;
-    length_bytes += length >= 252;
+    size_bytes += vbr ? 1 + (length >= 252) : 0;
   }
-  const bool compact = !pad || maxlen == payload_size + 1 + (count == 2 && vbr ? 1 + (frame_lengths.front() >= 252) : 0);
-  const int code = compact ? (count == 1 ? 0 : count == 2 ? (vbr ? 2 : 1)
-                                                          : 3)
-                           : 3;
-  opus_int32 total_size = payload_size + (code == 3 ? 2 : 1);
-  if (vbr) {
-    total_size += length_bytes - 1 - (frame_lengths.back() >= 252);
-  }
+  const int code = count > 2 || (pad && maxlen != payload_size + 1 + size_bytes) ? 3 : count - 1 + vbr;
+  const opus_int32 total_size = payload_size + size_bytes + (code == 3 ? 2 : 1);
   if (total_size > maxlen) {
     return -2;
   }
   const int padding = pad ? maxlen - total_size : 0;
-  const bool inplace = count == 1 && packet_frames->frames.front() == data + 1;
-  if (inplace) {
-    const int payload_offset = code == 3 ? 2 + (padding > 0 ? (padding + 254) / 255 : 0) : 1;
-    move_n_items(data + 1, static_cast<std::size_t>(frame_lengths.front()), data + payload_offset);
-  }
-  auto* ptr = data;
-  *ptr++ = static_cast<unsigned char>((packet_frames->toc & 0xFC) | code);
-  if (code == 3) {
-    *ptr++ = static_cast<unsigned char>(count | (vbr ? 0x80 : 0));
-    if (padding > 0) {
-      data[1] |= 0x40;
-      for (int remaining = padding; remaining > 255; remaining -= 255) {
-        *ptr++ = 255;
-      }
-      *ptr++ = static_cast<unsigned char>((padding - 1) % 255);
-    }
-  }
-  if (vbr) {
-    for (const auto length : frame_lengths.first(frame_count - 1)) {
-      ptr += encode_size(length, ptr);
-    }
-  }
+  auto* ptr = data + (total_size - payload_size) + (padding + 254) / 255;
   for (std::size_t index = 0; index < frame_count; ++index) {
-    if (!inplace)
-      move_n_items(packet_frames->frames[index], static_cast<std::size_t>(frame_lengths[index]), ptr);
+    move_n_items(packet_frames->frames[index], static_cast<std::size_t>(frame_lengths[index]), ptr);
     ptr += frame_lengths[index];
   }
   if (pad) {
     zero_n_items(ptr, static_cast<std::size_t>(data + maxlen - ptr));
+  }
+  ptr = data;
+  *ptr++ = static_cast<unsigned char>((packet_frames->toc & 0xFC) | code);
+  if (code == 3) {
+    *ptr++ = static_cast<unsigned char>(count | (vbr ? 0x80 : 0) | (padding > 0 ? 0x40 : 0));
+    for (int remaining = padding; remaining > 255; remaining -= 255) {
+      *ptr++ = 255;
+    }
+    if (padding > 0) {
+      *ptr++ = static_cast<unsigned char>((padding - 1) % 255);
+    }
+  }
+  for (const auto length : frame_lengths.first(vbr ? frame_count - 1 : 0)) {
+    const int low = length < 252 ? length : 252 + (length & 0x3);
+    *ptr++ = static_cast<unsigned char>(low);
+    if (length >= 252) {
+      *ptr++ = static_cast<unsigned char>((length - low) >> 2);
+    }
   }
   return pad ? maxlen : total_size;
 }
@@ -7297,175 +7211,156 @@ static int pitch_search(const opus_val16* y, int current_offset, int len, int ma
   return 2 * best_pitch[0] - offset;
 }
 
-static inline void store_prefilter_history(const celt_sig* in, const celt_sig* raw, celt_sig* history, celt_sig* overlap_mem, int N) {
-  copy_n_items(in + N, static_cast<std::size_t>(celt_default_overlap), overlap_mem);
-  if (N > celt_max_pitch_period) {
-    copy_n_items(raw + N - celt_max_pitch_period, static_cast<std::size_t>(celt_max_pitch_period), history);
-  } else {
-    move_n_items(history + N, static_cast<std::size_t>(celt_max_pitch_period - N), history);
-    copy_n_items(raw, static_cast<std::size_t>(N), history + celt_max_pitch_period - N);
-  }
-}
+struct celt_prefilter_result {
+  int pitch_index{15};
+  opus_val16 gain{};
+};
 
-static int celt_prefilter_passthrough(CeltEncoderInternal* st, celt_sig* in, celt_sig* prefilter_mem, int CC, int N, int* pitch, opus_val16* gain, int* qgain) {
-  constexpr auto max_period = celt_max_pitch_period;
-  const int overlap = celt_default_overlap;
-  for (int c = 0; c < CC; ++c) {
-    copy_n_items(celt_storage(st) + c * overlap, static_cast<std::size_t>(overlap), in + c * (N + overlap));
-    store_prefilter_history(in + c * (N + overlap), in + c * (N + overlap) + overlap, prefilter_mem + c * max_period, celt_storage(st) + c * overlap, N);
-  }
-  *gain = 0;
-  *pitch = 15;
-  *qgain = 0;
-  return 0;
-}
-
-static int run_prefilter_active_for_channels(CeltEncoderInternal* st, celt_sig* in, celt_sig* prefilter_mem, int CC, int N, int* pitch, opus_val16* gain, int* qgain, int enabled, int complexity, int nbAvailableBytes, opus_val16 tone_freq, opus_val32 toneishness, opus_val16 tf_estimate, const std::array<opus_val32, celt_max_channels>& input_abs_sum, celt_sig* prefilter_scratch) {
-  std::array<celt_sig*, celt_max_channels> pre{};
-  int pitch_index;
-  opus_val16 gain1, pf_threshold;
-  int pf_on, qg;
-  std::array<opus_val32, celt_max_channels> output_abs_sum{};
-  bool cancel_pitch = false;
+static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_sig* prefilter_mem, ec_enc* enc, int N, int nbAvailableBytes, opus_int32 total_bits, opus_int32 tell, int silence, opus_val16 tone_freq, opus_val32 toneishness, opus_val16 tf_estimate, const std::array<opus_val32, celt_max_channels>& input_abs_sum, celt_sig* prefilter_scratch) -> celt_prefilter_result {
+  const int CC = st->channels;
   constexpr auto max_period = celt_max_pitch_period, min_period = celt_min_pitch_period;
   const int overlap = celt_default_overlap;
-  pre[0] = prefilter_scratch;
-  pre[1] = pre[0] + N + max_period;
+  const int can_signal = st->start == 0 && tell + 16 <= total_bits;
+  const int enabled = nbAvailableBytes > 12 * st->stream_channels && can_signal && !silence && !st->prediction_disabled;
+  const std::array<celt_sig*, celt_max_channels> pre{prefilter_scratch, prefilter_scratch + N + max_period};
+  int pitch_index = 15, pf_on = 0, qg = 0;
+  opus_val16 gain1 = 0;
   const auto collect = [&] {
     for (int c = 0; c < CC; ++c) {
       copy_n_items(prefilter_mem + c * max_period, static_cast<std::size_t>(max_period), pre[c]);
       copy_n_items(in + c * (N + overlap) + overlap, static_cast<std::size_t>(N), pre[c] + max_period);
     }
   };
-  if constexpr (FLT_EVAL_METHOD != 0)
-    collect();
-  if (enabled && toneishness > (.99f)) {
-    int multiple = 1;
-    if ((tone_freq) >= (3.1416f)) {
-      tone_freq = (3.141593f) - tone_freq;
-    }
-    for (; (tone_freq) >= multiple * (0.39f); ++multiple) {}
-    if ((tone_freq) > (0.006148f)) {
-      const int tone_pitch = static_cast<int>(std::floor(.5 + 2.f * 3.141592653 * multiple / (tone_freq)));
-      pitch_index = std::min(tone_pitch, max_period - 2);
-    } else {
-      pitch_index = 15;
-    }
-    gain1 = (.75f);
-  } else if (enabled && complexity >= 5) {
-    std::array<opus_val16, (celt_max_pitch_period + celt_max_frame_samples) / 2> pitch_storage;
-    auto* pitch_buf = pitch_storage.data();
-    if constexpr (FLT_EVAL_METHOD == 0) {
-      std::array<celt_sig*, celt_max_channels> history, samples;
-      for (int c = 0; c < CC; ++c) {
-        history[c] = prefilter_mem + c * max_period;
-        samples[c] = in + c * (N + overlap) + overlap;
+  if (!(st->prefilter_gain == 0 && (!enabled || (st->complexity < 5 && toneishness <= (.99f))))) {
+    if constexpr (FLT_EVAL_METHOD != 0)
+      collect();
+    if (enabled && toneishness > (.99f)) {
+      int multiple = 1;
+      if ((tone_freq) >= (3.1416f)) {
+        tone_freq = (3.141593f) - tone_freq;
       }
-      pitch_downsample(history.data(), CC, pitch_buf, (max_period + N) >> 1, samples.data(), max_period >> 1);
+      for (; (tone_freq) >= multiple * (0.39f); ++multiple) {}
+      if ((tone_freq) > (0.006148f)) {
+        const int tone_pitch = static_cast<int>(std::floor(.5 + 2.f * 3.141592653 * multiple / (tone_freq)));
+        pitch_index = std::min(tone_pitch, max_period - 2);
+      }
+      gain1 = (.75f);
+    } else if (enabled && st->complexity >= 5) {
+      std::array<opus_val16, (celt_max_pitch_period + celt_max_frame_samples) / 2> pitch_storage;
+      auto* pitch_buf = pitch_storage.data();
+      if constexpr (FLT_EVAL_METHOD == 0) {
+        std::array<celt_sig*, celt_max_channels> history, samples;
+        for (int c = 0; c < CC; ++c) {
+          history[c] = prefilter_mem + c * max_period;
+          samples[c] = in + c * (N + overlap) + overlap;
+        }
+        pitch_downsample(history.data(), CC, pitch_buf, (max_period + N) >> 1, samples.data(), max_period >> 1);
+      } else {
+        pitch_downsample(pre.data(), CC, pitch_buf, (max_period + N) >> 1);
+      }
+      pitch_window_power shared_power;
+      pitch_fine_correlations fine_correlations;
+      pitch_index = max_period - pitch_search(pitch_buf, max_period / 2, N, max_period - 3 * min_period, &shared_power, &fine_correlations);
+      gain1 = refine_pitch(pitch_buf, N, &pitch_index, st->prefilter_period, st->prefilter_gain, shared_power, fine_correlations);
+      if (pitch_index > max_period - (2)) {
+        pitch_index = max_period - (2);
+      }
+      gain1 = (((.7f)) * (gain1));
+      if (st->loss_rate > 2)
+        gain1 *= .5f;
+      if (st->loss_rate > 4)
+        gain1 *= .5f;
+      if (st->loss_rate > 8)
+        gain1 = 0;
+    }
+    opus_val16 pf_threshold = (.2f);
+    if (std::abs(pitch_index - st->prefilter_period) * 10 > pitch_index) {
+      pf_threshold += (.2f);
+      if (tf_estimate > (.98f))
+        gain1 = 0;
+    }
+    if (nbAvailableBytes < 25) {
+      pf_threshold += (.1f);
+    }
+    if (nbAvailableBytes < 35) {
+      pf_threshold += (.1f);
+    }
+    if (st->prefilter_gain > (.4f)) {
+      pf_threshold -= (.1f);
+    }
+    if (st->prefilter_gain > (.55f)) {
+      pf_threshold -= (.1f);
+    }
+    pf_threshold = std::max(pf_threshold, .2f);
+    if (gain1 < pf_threshold) {
+      gain1 = 0;
     } else {
-      pitch_downsample(pre.data(), CC, pitch_buf, (max_period + N) >> 1);
+      if (CC != 2 && std::abs(gain1 - st->prefilter_gain) < .1f) {
+        gain1 = st->prefilter_gain;
+      }
+      qg = static_cast<int>(std::floor(.5f + gain1 * 32 / 3)) - 1;
+      qg = std::clamp(qg, 0, 7);
+      gain1 = (0.09375f) * (qg + 1);
+      pf_on = 1;
     }
-    pitch_window_power shared_power;
-    pitch_fine_correlations fine_correlations;
-    pitch_index = max_period - pitch_search(pitch_buf, max_period / 2, N, max_period - 3 * min_period, &shared_power, &fine_correlations);
-    gain1 = refine_pitch(pitch_buf, N, &pitch_index, st->prefilter_period, st->prefilter_gain, shared_power, fine_correlations);
-    if (pitch_index > max_period - (2)) {
-      pitch_index = max_period - (2);
-    }
-    gain1 = (((.7f)) * (gain1));
-    if (st->loss_rate > 2)
-      gain1 *= .5f;
-    if (st->loss_rate > 4)
-      gain1 *= .5f;
-    if (st->loss_rate > 8)
-      gain1 = 0;
-  } else {
-    gain1 = 0;
-    pitch_index = 15;
+    st->prefilter_period = std::max<opus_uint16>(st->prefilter_period, 15);
   }
-  pf_threshold = (.2f);
-  if (std::abs(pitch_index - st->prefilter_period) * 10 > pitch_index) {
-    pf_threshold += (.2f);
-    if (tf_estimate > (.98f))
-      gain1 = 0;
-  }
-  if (nbAvailableBytes < 25) {
-    pf_threshold += (.1f);
-  }
-  if (nbAvailableBytes < 35) {
-    pf_threshold += (.1f);
-  }
-  if (st->prefilter_gain > (.4f)) {
-    pf_threshold -= (.1f);
-  }
-  if (st->prefilter_gain > (.55f)) {
-    pf_threshold -= (.1f);
-  }
-  pf_threshold = std::max(pf_threshold, .2f);
-  if (gain1 < pf_threshold) {
-    gain1 = 0;
-    pf_on = 0;
-    qg = 0;
-  } else {
-    if (CC != 2 && std::abs(gain1 - st->prefilter_gain) < .1f) {
-      gain1 = st->prefilter_gain;
-    }
-    qg = static_cast<int>(std::floor(.5f + gain1 * 32 / 3)) - 1;
-    qg = std::clamp(qg, 0, 7);
-    gain1 = (0.09375f) * (qg + 1);
-    pf_on = 1;
-  }
-  st->prefilter_period = std::max<opus_uint16>(st->prefilter_period, 15);
-  if (st->prefilter_gain == 0.f && gain1 == 0.f) {
-    celt_prefilter_passthrough(st, in, prefilter_mem, CC, N, pitch, gain, qgain);
-    *pitch = pitch_index;
-    return 0;
-  }
-  if constexpr (FLT_EVAL_METHOD == 0)
-    collect();
-  for (int c = 0; c < CC; ++c) {
-    copy_n_items(celt_storage(st) + c * overlap, static_cast<std::size_t>(overlap), in + c * (N + overlap));
-    comb_filter(in + c * (N + overlap) + overlap, pre[c] + max_period, st->prefilter_period, pitch_index, N, -st->prefilter_gain, -gain1, 0,
-                0, overlap);
-    for (int i = 0; i < N; ++i) {
-      output_abs_sum[c] += std::abs(in[c * (N + overlap) + overlap + i]);
-    }
-  }
-  if (CC == 2) {
-    std::array<opus_val16, 2> thresh;
-    thresh[0] = .25f * gain1 * input_abs_sum[0] + .01f * input_abs_sum[1];
-    thresh[1] = .25f * gain1 * input_abs_sum[1] + .01f * input_abs_sum[0];
-    if (output_abs_sum[0] - input_abs_sum[0] > thresh[0] || output_abs_sum[1] - input_abs_sum[1] > thresh[1]) {
-      cancel_pitch = true;
-    }
-    if (input_abs_sum[0] - output_abs_sum[0] < thresh[0] && input_abs_sum[1] - output_abs_sum[1] < thresh[1]) {
-      cancel_pitch = true;
-    }
-  } else if (output_abs_sum[0] > input_abs_sum[0]) {
-    cancel_pitch = true;
-  }
-  if (cancel_pitch) {
+  const bool filtered = !(st->prefilter_gain == 0.f && gain1 == 0.f);
+  if (filtered) {
+    std::array<opus_val32, celt_max_channels> output_abs_sum{};
+    bool cancel_pitch = false;
+    if constexpr (FLT_EVAL_METHOD == 0)
+      collect();
     for (int c = 0; c < CC; ++c) {
-      copy_n_items(pre[c] + max_period, static_cast<std::size_t>(N), in + c * (N + overlap) + overlap);
-      comb_filter(in + c * (N + overlap) + overlap, pre[c] + max_period, st->prefilter_period, pitch_index, overlap, -st->prefilter_gain, 0,
-                  0, 0, overlap);
+      comb_filter(in + c * (N + overlap) + overlap, pre[c] + max_period, st->prefilter_period, pitch_index, N, -st->prefilter_gain, -gain1, 0,
+                  0, overlap);
+      for (int i = 0; i < N; ++i) {
+        output_abs_sum[c] += std::abs(in[c * (N + overlap) + overlap + i]);
+      }
     }
-    gain1 = 0;
-    pf_on = 0;
-    qg = 0;
+    if (CC == 2) {
+      std::array<opus_val16, 2> thresh;
+      thresh[0] = .25f * gain1 * input_abs_sum[0] + .01f * input_abs_sum[1];
+      thresh[1] = .25f * gain1 * input_abs_sum[1] + .01f * input_abs_sum[0];
+      if (output_abs_sum[0] - input_abs_sum[0] > thresh[0] || output_abs_sum[1] - input_abs_sum[1] > thresh[1]) {
+        cancel_pitch = true;
+      }
+      if (input_abs_sum[0] - output_abs_sum[0] < thresh[0] && input_abs_sum[1] - output_abs_sum[1] < thresh[1]) {
+        cancel_pitch = true;
+      }
+    } else if (output_abs_sum[0] > input_abs_sum[0]) {
+      cancel_pitch = true;
+    }
+    if (cancel_pitch) {
+      for (int c = 0; c < CC; ++c)
+        comb_filter(in + c * (N + overlap) + overlap, pre[c] + max_period, st->prefilter_period, pitch_index, N, -st->prefilter_gain, 0,
+                    0, 0, overlap);
+      gain1 = 0;
+      pf_on = 0;
+      qg = 0;
+    }
   }
-  for (int c = 0; c < CC; ++c)
-    store_prefilter_history(in + c * (N + overlap), pre[c] + max_period, prefilter_mem + c * max_period, celt_storage(st) + c * overlap, N);
-  *gain = gain1;
-  *pitch = pitch_index;
-  *qgain = qg;
-  return pf_on;
-}
-
-static int run_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_sig* prefilter_mem, int CC, int N, int* pitch, opus_val16* gain, int* qgain, int enabled, int complexity, int nbAvailableBytes, opus_val16 tone_freq, opus_val32 toneishness, opus_val16 tf_estimate, const std::array<opus_val32, celt_max_channels>& input_abs_sum, celt_sig* prefilter_scratch) {
-  if (st->prefilter_gain == 0 && (!enabled || (complexity < 5 && toneishness <= (.99f))))
-    return celt_prefilter_passthrough(st, in, prefilter_mem, CC, N, pitch, gain, qgain);
-  return run_prefilter_active_for_channels(st, in, prefilter_mem, CC, N, pitch, gain, qgain, enabled, complexity, nbAvailableBytes, tone_freq, toneishness, tf_estimate, input_abs_sum, prefilter_scratch);
+  static_assert(celt_max_frame_samples < celt_max_pitch_period);
+  for (int c = 0; c < CC; ++c) {
+    auto* channel = in + c * (N + overlap);
+    auto* overlap_mem = celt_storage(st) + c * overlap;
+    auto* history = prefilter_mem + c * max_period;
+    copy_n_items(overlap_mem, static_cast<std::size_t>(overlap), channel);
+    copy_n_items(channel + N, static_cast<std::size_t>(overlap), overlap_mem);
+    move_n_items(history + N, static_cast<std::size_t>(max_period - N), history);
+    copy_n_items(filtered ? pre[c] + max_period : channel + overlap, static_cast<std::size_t>(N), history + max_period - N);
+  }
+  if (can_signal || pf_on != 0)
+    ec_enc_bit_logp(enc, pf_on != 0, 1);
+  if (pf_on != 0) {
+    const int pitch_code = pitch_index + 1;
+    const int octave = std::bit_width(static_cast<opus_uint32>(pitch_code)) - 5;
+    ec_enc_uint(enc, octave, 6);
+    ec_enc_bits(enc, pitch_code - (16 << octave), 4 + octave);
+    ec_enc_bits(enc, qg, 3);
+    ec_enc_icdf(enc, 0, shared_three_step_icdf.data(), 2);
+  }
+  return {pitch_index, gain1};
 }
 
 static inline int compute_vbr(opus_int32 base_target, int LM, opus_int32 bitrate, int lastCodedBands, int C, int intensity, int constrained_vbr, opus_val16 stereo_saving, int tot_boost, celt_glog maxDepth, celt_glog temporal_vbr, bool content_vbr, opus_val16 tf_estimate) {
@@ -7769,31 +7664,6 @@ static double celt_upper_band_density(const celt_sig* spectrum, const opus_int16
     copy_n_items(&prefilter_mem[(1 + c) * (1024) - overlap], static_cast<std::size_t>(overlap), in + c * (N + overlap));
   }
   return metrics;
-}
-
-struct celt_prefilter_result {
-  int pitch_index{15};
-  opus_val16 gain{};
-};
-
-static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_sig* prefilter_mem, ec_enc* enc, int N, int nbAvailableBytes, opus_int32 total_bits, opus_int32 tell, int silence, opus_val16 tone_freq, opus_val32 toneishness, opus_val16 tf_estimate, const std::array<opus_val32, celt_max_channels>& input_abs_sum, celt_sig* prefilter_scratch) -> celt_prefilter_result {
-  auto result = celt_prefilter_result{};
-  int qg = 0;
-  const int can_signal = st->start == 0 && tell + 16 <= total_bits;
-  const int enabled = nbAvailableBytes > 12 * st->stream_channels && can_signal && !silence && !st->prediction_disabled;
-  const int applied = run_prefilter(st, in, prefilter_mem, st->channels, N, &result.pitch_index, &result.gain, &qg, enabled, st->complexity,
-                                    nbAvailableBytes, tone_freq, toneishness, tf_estimate, input_abs_sum, prefilter_scratch);
-  if (can_signal || applied != 0)
-    ec_enc_bit_logp(enc, applied != 0, 1);
-  if (applied == 0)
-    return result;
-  const int pitch_code = result.pitch_index + 1;
-  const int octave = std::bit_width(static_cast<opus_uint32>(pitch_code)) - 5;
-  ec_enc_uint(enc, octave, 6);
-  ec_enc_bits(enc, pitch_code - (16 << octave), 4 + octave);
-  ec_enc_bits(enc, qg, 3);
-  ec_enc_icdf(enc, 0, shared_three_step_icdf.data(), 2);
-  return result;
 }
 
 [[nodiscard]] static inline auto celt_update_temporal_vbr(CeltEncoderInternal* st, const celt_glog* bandLogE, int LM, int shortBlocks) noexcept -> celt_glog {
@@ -9140,51 +9010,34 @@ static void ec_enc_normalize(ec_enc* _this) {
 }
 
 void ec_enc_init(ec_enc* _this, unsigned char* _buf, opus_uint32 _size) {
+  *_this = {};
   _this->buf = _buf;
-  _this->end_offs = 0;
-  _this->end_window = 0;
-  _this->nend_bits = 0;
-  _this->nbits_total = (32) + 1;
-  _this->offs = 0;
-  _this->rng = ec_code_top;
-  _this->rem = -1;
-  _this->val = 0;
-  _this->ext = 0;
   _this->storage = _size;
-  _this->error = 0;
+  _this->rng = ec_code_top;
+  _this->nbits_total = (32) + 1;
+  _this->rem = -1;
+}
+
+// Narrow [fl, fh) of ft given unit r; fl_tail = ft - fl (read only when has_low), fh_tail = ft - fh.
+static inline void ec_enc_scaled(ec_enc* _this, opus_uint32 r, bool has_low, opus_uint32 fl_tail, opus_uint32 fh_tail) {
+  if (has_low) {
+    _this->val += _this->rng - r * fl_tail;
+    _this->rng = r * (fl_tail - fh_tail);
+  } else
+    _this->rng -= r * fh_tail;
+  ec_enc_normalize(_this);
 }
 
 void ec_encode(ec_enc* _this, unsigned _fl, unsigned _fh, unsigned _ft) {
-  opus_uint32 r = celt_udiv(_this->rng, _ft);
-  if (_fl > 0) {
-    _this->val += _this->rng - ((r) * ((_ft - _fl)));
-    _this->rng = ((r) * ((_fh - _fl)));
-  } else
-    _this->rng -= ((r) * ((_ft - _fh)));
-  ec_enc_normalize(_this);
+  ec_enc_scaled(_this, celt_udiv(_this->rng, _ft), _fl > 0, _ft - _fl, _ft - _fh);
 }
 
 void ec_enc_bit_logp(ec_enc* _this, int _val, unsigned _logp) {
-  opus_uint32 r, s, l;
-  r = _this->rng;
-  l = _this->val;
-  s = r >> _logp;
-  r -= s;
-  if (_val) {
-    _this->val = l + r;
-  }
-  _this->rng = _val ? s : r;
-  ec_enc_normalize(_this);
+  ec_enc_scaled(_this, _this->rng >> _logp, _val != 0, 1, _val == 0);
 }
 
 void ec_enc_icdf(ec_enc* _this, int _s, const unsigned char* _icdf, unsigned _ftb) {
-  opus_uint32 r = _this->rng >> _ftb;
-  if (_s > 0) {
-    _this->val += _this->rng - ((r) * (_icdf[_s - 1]));
-    _this->rng = ((r) * (_icdf[_s - 1] - _icdf[_s]));
-  } else
-    _this->rng -= ((r) * (_icdf[_s]));
-  ec_enc_normalize(_this);
+  ec_enc_scaled(_this, _this->rng >> _ftb, _s > 0, _s > 0 ? _icdf[_s - 1] : 0U, _icdf[_s]);
 }
 
 static void ec_enc_binary_icdf8(ec_enc* coder, int bit, opus_uint8 cutoff) {
@@ -9199,18 +9052,15 @@ static void ec_enc_binary_icdf8(ec_enc* coder, int bit, opus_uint8 cutoff) {
 
 void ec_enc_uint(ec_enc* _this, opus_uint32 _fl, opus_uint32 _ft) {
   _ft--;
-  int ftb = std::bit_width(_ft);
-  if (ftb > (8)) {
-    ftb -= (8);
-    const unsigned ft = (_ft >> ftb) + 1;
-    const unsigned fl = static_cast<unsigned>(_fl >> ftb);
-    if (ft == 256U)
-      ec_encode(_this, fl, fl + 1, 256U);
-    else
-      ec_encode(_this, fl, fl + 1, ft);
+  const int ftb = std::max(static_cast<int>(std::bit_width(_ft)) - 8, 0);
+  const unsigned ft = (_ft >> ftb) + 1;
+  const unsigned fl = static_cast<unsigned>(_fl >> ftb);
+  if (ft == 256U)
+    ec_encode(_this, fl, fl + 1, 256U);
+  else
+    ec_encode(_this, fl, fl + 1, ft);
+  if (ftb > 0)
     ec_enc_bits(_this, _fl & low_bits_mask(ftb), ftb);
-  } else
-    ec_encode(_this, _fl, _fl + 1, _ft + 1);
 }
 
 void ec_enc_bits(ec_enc* _this, opus_uint32 _fl, unsigned _bits) {
@@ -9324,14 +9174,7 @@ static void ec_laplace_encode(ec_enc* enc, int* value, unsigned fs, int decay) {
       fl += fs & ~s;
     }
   }
-  const opus_uint32 range = enc->rng >> 15;
-  if (fl > 0) {
-    enc->val += enc->rng - range * ((1U << 15) - fl);
-    enc->rng = range * fs;
-  } else {
-    enc->rng -= range * ((1U << 15) - fs);
-  }
-  ec_enc_normalize(enc);
+  ec_enc_scaled(enc, enc->rng >> 15, fl > 0, (1U << 15) - fl, (1U << 15) - fl - fs);
 }
 
 static int ec_laplace_decode(ec_dec* dec, unsigned fs, int decay) {
@@ -18954,14 +18797,20 @@ template <int Maximum> [[nodiscard]] static inline auto ctl_read_bounded(va_list
 [[nodiscard]] auto dispatch_encoder_control(OpusEncoder* st, int request, va_list& ap) noexcept -> int {
   opus_int32 value;
   switch (request) {
-  case OPUS_SET_BITRATE_REQUEST: {
-    auto value = va_arg(ap, opus_int32);
-    if (value > 0) {
-      value = std::clamp(value, static_cast<opus_int32>(500), static_cast<opus_int32>(750000 * st->channels));
-    } else if (value != OPUS_AUTO && value != OPUS_BITRATE_MAX) {
-      return OPUS_BAD_ARG;
+  case OPUS_SET_BITRATE_REQUEST:
+  case OPUS_SET_VBR_REQUEST:
+  case OPUS_SET_VBR_CONSTRAINT_REQUEST: {
+    if (request == OPUS_SET_BITRATE_REQUEST) {
+      auto value = va_arg(ap, opus_int32);
+      if (value > 0) {
+        value = std::clamp(value, static_cast<opus_int32>(500), static_cast<opus_int32>(750000 * st->channels));
+      } else if (value != OPUS_AUTO && value != OPUS_BITRATE_MAX) {
+        return OPUS_BAD_ARG;
+      }
+      st->user_bitrate_bps = value;
+    } else if (const auto error = ctl_read_bounded<1>(ap, request == OPUS_SET_VBR_REQUEST ? st->use_vbr : st->vbr_constraint); error != OPUS_OK) {
+      return error;
     }
-    st->user_bitrate_bps = value;
     reset_vbr_budget(st);
     st->rate_servo_bits = 0;
     return OPUS_OK;
@@ -18969,15 +18818,6 @@ template <int Maximum> [[nodiscard]] static inline auto ctl_read_bounded(va_list
   case OPUS_GET_BITRATE_REQUEST:
     value = user_bitrate_to_bitrate(st, st->prev_framesize ? st->Fs / st->prev_framesize : 400, 1276);
     break;
-  case OPUS_SET_VBR_REQUEST:
-  case OPUS_SET_VBR_CONSTRAINT_REQUEST: {
-    if (const auto error = ctl_read_bounded<1>(ap, request == OPUS_SET_VBR_REQUEST ? st->use_vbr : st->vbr_constraint); error != OPUS_OK) {
-      return error;
-    }
-    reset_vbr_budget(st);
-    st->rate_servo_bits = 0;
-    return OPUS_OK;
-  }
   case OPUS_GET_VBR_REQUEST:
     value = static_cast<opus_int32>(st->use_vbr);
     break;
