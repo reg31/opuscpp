@@ -15783,15 +15783,25 @@ void silk_resampler(silk_resampler_state_struct* S, opus_int16 out[], const opus
     };
     switch (S->resampler_function) {
     case (1):
-      return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) { silk_resampler_private_up2_HQ(S->sIIR, o, i, n); });
+      return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) {
+        silk_resampler_private_up2_HQ(S->sIIR, o, i, n);
+      });
     case (2):
-      return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) { silk_resampler_private_IIR_FIR(S, o, i, n, S->Fs_in_kHz * 10); });
+      return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) {
+        silk_resampler_private_IIR_FIR(S, o, i, n, S->Fs_in_kHz * 10);
+      });
     case (3):
       if (S->FIR_Order == 36 && S->invRatio_Q16 == (3 << 16))
-        return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) { silk_resampler_private_down_FIR<true>(S, o, i, n); });
-      return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) { silk_resampler_private_down_FIR<false>(S, o, i, n); });
+        return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) {
+          silk_resampler_private_down_FIR<true>(S, o, i, n);
+        });
+      return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) {
+        silk_resampler_private_down_FIR<false>(S, o, i, n);
+      });
     default:
-      both([](opus_int16* o, const opus_int16* i, opus_int32 n) { std::memcpy(o, i, static_cast<std::size_t>(n * sizeof(opus_int16))); });
+      both([](opus_int16* o, const opus_int16* i, opus_int32 n) {
+        std::memcpy(o, i, static_cast<std::size_t>(n * sizeof(opus_int16)));
+      });
     }
   });
 }
