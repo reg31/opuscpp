@@ -13050,7 +13050,9 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
   int hi = celt_allocation_vector_count - 1;
   for (; lo <= hi;) {
     const int mid = (lo + hi) >> 1;
-    if (sweep.operator()<false>([&](int band) { return vector_bits(mid, band, true); }) > total) {
+    if (sweep.operator()<false>([&](int band) {
+          return vector_bits(mid, band, true);
+        }) > total) {
       hi = mid - 1;
     } else
       lo = mid + 1;
@@ -13068,7 +13070,9 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     bits2[band] = bits2j;
   }
   const auto interpolate = [&]<bool Store>(int fraction) {
-    return sweep.template operator()<Store>([&](int band) { return bits1[band] + (fraction * static_cast<opus_int32>(bits2[band]) >> 6); });
+    return sweep.template operator()<Store>([&](int band) {
+      return bits1[band] + (fraction * static_cast<opus_int32>(bits2[band]) >> 6);
+    });
   };
   lo = 0;
   hi = 1 << 6;
