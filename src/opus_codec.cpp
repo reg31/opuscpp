@@ -13295,7 +13295,7 @@ silk_decode_symbols(silk_symbol_state* psDec, ec_dec* psRangeDec, int FrameIndex
   silk_process_signs<false>(psRangeDec, decoded_pulses, signal_type, quant_offset_type, sums, reconstruct_signs);
 }
 
-static void silk_decode_frame(silk_decoder_state* psDec, ec_dec* psRangeDec, opus_int16 pOut[], opus_int32* pN, int lostFlag, int condCoding) {
+static void silk_decode_frame(silk_decoder_state* psDec, ec_dec* psRangeDec, opus_int16 pOut[], int lostFlag, int condCoding) {
   const int L = psDec->frame_length;
   silk_decoder_control psDecCtrl;
   psDecCtrl.LTP_scale_Q14 = 0;
@@ -13317,7 +13317,6 @@ static void silk_decode_frame(silk_decoder_state* psDec, ec_dec* psRangeDec, opu
   silk_CNG(psDec, &psDecCtrl, pOut, L);
   silk_PLC_glue_frames(psDec, std::span<opus_int16>{pOut, static_cast<std::size_t>(L)});
   psDec->lagPrev = psDecCtrl.pitchL[psDec->nb_subfr - 1];
-  *pN = L;
 }
 
 static void silk_decoder_set_fs(silk_decoder_state* psDec, int fs_kHz, opus_int32 fs_API_Hz, bool InitializeResampler = true) {
@@ -13430,8 +13429,7 @@ static inline void silk_resample_and_store_channel(silk_decoder_state& state, st
 
 int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lostFlag, int newPacketFlag, ec_dec* psRangeDec, opus_res* samplesOut, opus_int32* nSamplesOut) {
   int decode_only_middle = 0;
-  opus_int32 nSamplesOutDec = 0;
-  std::array<opus_int32, 2> MS_pred_Q13{};
+  std::array<opus_int32, 2> MS_pred_Q13;
   for (int channel = 0; channel < 2; ++channel) {
     const bool side = channel == 1;
     if (side && decControl->nChannelsInternal != 2 && psDec->nChannelsInternal != 2 && decControl->nChannelsAPI != 2)
@@ -13443,11 +13441,8 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
   }
   auto& mid = *psDec->channel_state;
   std::array<silk_decoder_state*, 2> channel_state{&mid, psDec->side_channel_state};
-  if (newPacketFlag) {
-    mid.nFramesDecoded = 0;
-    if (decControl->nChannelsInternal == 2)
-      channel_state[1]->nFramesDecoded = 0;
-  }
+  for (int n = 0; newPacketFlag && n < decControl->nChannelsInternal; ++n)
+    channel_state[n]->nFramesDecoded = 0;
   const int stereo_to_mono =
       decControl->nChannelsInternal == 1 && psDec->nChannelsInternal == 2 && (decControl->internalSampleRate == 1000 * mid.fs_kHz);
   const bool mono_to_stereo = decControl->nChannelsAPI == 2 && decControl->nChannelsInternal == 2 && psDec->nChannelsInternal == 1;
@@ -13479,7 +13474,7 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
     return -200;
   }
   if (lostFlag != 1 && mid.nFramesDecoded == 0) {
-    std::array<int, 2> packet_has_lbrr{};
+    std::array<int, 2> packet_has_lbrr;
     for (int n = 0; n < decControl->nChannelsInternal; ++n) {
       for (int i = 0; i < channel_state[n]->nFramesPerPacket; ++i) {
         channel_state[n]->VAD_flags[i] = ec_dec_bit_logp(psRangeDec, 1);
@@ -13487,27 +13482,23 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
       packet_has_lbrr[n] = ec_dec_bit_logp(psRangeDec, 1);
     }
     for (int n = 0; n < decControl->nChannelsInternal; ++n) {
-      zero_object(channel_state[n]->LBRR_flags);
-      if (packet_has_lbrr[n]) {
-        const auto* icdf = channel_state[n]->nFramesPerPacket == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data();
-        const auto LBRR_symbol = channel_state[n]->nFramesPerPacket == 1 ? 1 : ec_dec_icdf8(psRangeDec, icdf) + 1;
-        for (int i = 0; i < channel_state[n]->nFramesPerPacket; ++i) {
-          channel_state[n]->LBRR_flags[i] = ((LBRR_symbol) >> (i)) & 1;
-        }
-      }
+      auto& state = *channel_state[n];
+      const auto* icdf = state.nFramesPerPacket == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data();
+      const int LBRR_symbol = !packet_has_lbrr[n] ? 0 : state.nFramesPerPacket == 1 ? 1 : ec_dec_icdf8(psRangeDec, icdf) + 1;
+      for (int i = 0; i < 3; ++i)
+        state.LBRR_flags[i] = (LBRR_symbol >> i) & 1;
     }
     if (lostFlag == 0) {
       for (int i = 0; i < mid.nFramesPerPacket; ++i) {
         for (int n = 0; n < decControl->nChannelsInternal; ++n) {
           if (channel_state[n]->LBRR_flags[i]) {
             std::array<opus_int16, ((5 * 4) * 16)> pulses;
-            int condCoding;
             if (decControl->nChannelsInternal == 2 && n == 0) {
               silk_stereo_pred_indices ix;
               int mid_only;
               silk_stereo_process_side_info<false>(psRangeDec, ix, channel_state[1]->LBRR_flags[i] != 0, mid_only);
             }
-            condCoding = i > 0 && channel_state[n]->LBRR_flags[i - 1] ? 2 : 0;
+            const int condCoding = i > 0 && channel_state[n]->LBRR_flags[i - 1] ? 2 : 0;
             silk_decode_symbols(channel_state[n], psRangeDec, i, 1, condCoding, pulses, false);
           }
         }
@@ -13523,9 +13514,8 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
     } else {
       std::ranges::copy(psDec->sStereo.pred_prev_Q13, MS_pred_Q13.begin());
     }
-  }
-  if (decControl->nChannelsInternal == 2 && decode_only_middle == 0 && psDec->prev_decode_only_middle == 1) {
-    silk_reset_prediction_history(channel_state[1]);
+    if (decode_only_middle == 0 && psDec->prev_decode_only_middle == 1)
+      silk_reset_prediction_history(channel_state[1]);
   }
   std::array<opus_int16, celt_max_channels*(silk_max_frame_length + 2)> decoded_channel_storage;
   std::array<opus_int16*, 2> samplesOut1_tmp{decoded_channel_storage.data(), decoded_channel_storage.data() + mid.frame_length + 2};
@@ -13533,17 +13523,20 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
                                      : !psDec->prev_decode_only_middle || (decControl->nChannelsInternal == 2 && lostFlag == 2 &&
                                                                            channel_state[1]->LBRR_flags[channel_state[1]->nFramesDecoded] == 1);
   const int FrameIndex = mid.nFramesDecoded;
+  const opus_int32 nSamplesOutDec = mid.frame_length;
   for (int n = 0; n < decControl->nChannelsInternal; ++n) {
     if (n == 0 || has_side) {
       const int condCoding = FrameIndex <= 0                           ? 0
                              : lostFlag == 2                           ? channel_state[n]->LBRR_flags[FrameIndex - 1] ? 2 : 0
                              : n > 0 && psDec->prev_decode_only_middle ? 1
                                                                        : 2;
-      silk_decode_frame(channel_state[n], psRangeDec, &samplesOut1_tmp[n][2], &nSamplesOutDec, lostFlag, condCoding);
+      silk_decode_frame(channel_state[n], psRangeDec, &samplesOut1_tmp[n][2], lostFlag, condCoding);
     } else {
       std::memset(&samplesOut1_tmp[n][2], 0, static_cast<std::size_t>(nSamplesOutDec * sizeof(opus_int16)));
     }
     channel_state[n]->nFramesDecoded++;
+    if (lostFlag == 1)
+      channel_state[n]->LastGainIndex = 10;
   }
   silk_stereo_swap_history(psDec->sStereo.sMid, samplesOut1_tmp[0], nSamplesOutDec);
   if (decControl->nChannelsAPI == 2 && decControl->nChannelsInternal == 2) {
@@ -13560,13 +13553,8 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
     silk_resample_and_store_channel(*channel_state[n], samplesOut2_tmp, &samplesOut1_tmp[input_channel][1], nSamplesOutDec, samplesOut,
                                     *nSamplesOut, decControl->nChannelsAPI, n, duplicate);
   }
-  if (lostFlag == 1) {
-    for (int i = 0; i < psDec->nChannelsInternal; ++i) {
-      channel_state[i]->LastGainIndex = 10;
-    }
-  } else {
+  if (lostFlag != 1)
     psDec->prev_decode_only_middle = decode_only_middle;
-  }
   return 0;
 }
 
