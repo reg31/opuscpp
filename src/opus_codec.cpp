@@ -92,6 +92,16 @@ constexpr int silk_nlsf_max_survivors = 16;
 constexpr int silk_nlsf_max_order = 16;
 constexpr int silk_vad_max_work_samples = 400;
 
+[[nodiscard]] static inline bool hold_codec_environment(std::fenv_t& original) noexcept {
+  if (std::fegetenv(&original) != 0)
+    return false;
+  std::fenv_t held;
+  if (std::feholdexcept(&held) == 0)
+    return true;
+  std::fesetenv(&original);
+  return false;
+}
+
 [[nodiscard]] constexpr auto is_supported_sample_rate(const opus_int32 Fs) noexcept -> bool {
   return Fs == 48000 || Fs == 24000 || Fs == 16000 || Fs == 12000 || Fs == 8000;
 }
@@ -7778,31 +7788,27 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         have_long_spectrum = true;
       }
       const int saved_errno = errno;
-      std::fenv_t environment, held;
-      if (std::fegetenv(&environment) == 0) {
-        if (std::feholdexcept(&held) == 0) {
-          if (!reuse_long)
-            compute_mdcts(0, in, freq, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
-          const float previous_scale = st->consec_transient ? 0.5f * LM : 0.f;
-          bool rising = false;
+      std::fenv_t environment;
+      if (hold_codec_environment(environment)) {
+        if (!reuse_long)
+          compute_mdcts(0, in, freq, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
+        const float previous_scale = st->consec_transient ? 0.5f * LM : 0.f;
+        bool rising = false;
+        for (int ch = 0; ch < spectral_channels; ++ch)
+          rising = rising || celt_upper_band_rise(freq + ch * N, oldBandE + ch * nbEBands, eBands, start, history_end, M,
+                                                  previous_scale) >= 1.f;
+        bool predictable = false;
+        if (rising)
           for (int ch = 0; ch < spectral_channels; ++ch)
-            rising = rising || celt_upper_band_rise(freq + ch * N, oldBandE + ch * nbEBands, eBands, start, history_end, M,
-                                                    previous_scale) >= 1.f;
-          bool predictable = false;
-          if (rising)
-            for (int ch = 0; ch < spectral_channels; ++ch)
-              predictable = predictable || celt_predictable_upper_envelope(freq + ch * N, eBands, start, end, M);
-          if (predictable) {
-            const double long_density = celt_upper_band_density(freq, eBands, start, history_end, M, spectral_channels, N);
-            auto* short_spectrum = reuse_long ? freq + N : freq;
-            compute_mdcts(M, in, short_spectrum, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
-            isTransient = celt_upper_band_density(short_spectrum, eBands, start, history_end, M, spectral_channels, N) < long_density;
-          }
-          if (std::fesetenv(&environment) != 0)
-            isTransient = 0;
-        } else {
-          std::fesetenv(&environment);
+            predictable = predictable || celt_predictable_upper_envelope(freq + ch * N, eBands, start, end, M);
+        if (predictable) {
+          const double long_density = celt_upper_band_density(freq, eBands, start, history_end, M, spectral_channels, N);
+          auto* short_spectrum = reuse_long ? freq + N : freq;
+          compute_mdcts(M, in, short_spectrum, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
+          isTransient = celt_upper_band_density(short_spectrum, eBands, start, history_end, M, spectral_channels, N) < long_density;
         }
+        if (std::fesetenv(&environment) != 0)
+          isTransient = 0;
       }
       errno = saved_errno;
     }
@@ -10293,13 +10299,13 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
 #if !defined(OPUSCPP_HAS_SIMD) || FLT_EVAL_METHOD != 0
   const float restore = power_of_two(undo_shift);
 #endif
-  std::fenv_t original_environment, held_environment;
-  if (std::fegetenv(&original_environment) != 0)
+  std::fenv_t original_environment;
+  if (!hold_codec_environment(original_environment))
     return false;
-  if (std::feholdexcept(&held_environment) != 0) {
+  const auto restore_failed_pitch = [&] {
     std::fesetenv(&original_environment);
     return false;
-  }
+  };
 
   constexpr int half = 240;
 #if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
@@ -10365,30 +10371,26 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
 
 #if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
   if (!pitch_fft_restore(res, undo_shift)) {
-    std::fesetenv(&original_environment);
-    return false;
+    return restore_failed_pitch();
   }
 #else
   for (int lag = 0; lag < 240; ++lag) {
     const auto bits = magnitude(res[lag / 2 + (lag % 2) * half]);
     const int exponent = static_cast<int>(bits >> 23);
     if (bits != 0 && (exponent == 0 || exponent == 255 || exponent + undo_shift < 1 || exponent + undo_shift > 254)) {
-      std::fesetenv(&original_environment);
-      return false;
+      return restore_failed_pitch();
     }
   }
 #endif
   if (std::fetestexcept(FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW | FE_DIVBYZERO) != 0) {
-    std::fesetenv(&original_environment);
-    return false;
+    return restore_failed_pitch();
   }
 #if !defined(OPUSCPP_HAS_SIMD) || FLT_EVAL_METHOD != 0
   for (int lag = 0; lag < 240; ++lag)
     res[lag / 2 + (lag % 2) * half] *= restore;
 #endif
   if (std::feupdateenv(&original_environment) != 0) {
-    std::fesetenv(&original_environment);
-    return false;
+    return restore_failed_pitch();
   }
   celt_pitch_xcorr(x.data(), y.data() + 240, correlation.data() + 240, 240, 4);
   for (int k = 0; k < half / 2; ++k) {
@@ -14398,16 +14400,11 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
   if (!delayed)
     NSQ->rand_seed = psIndices->Seed;
   int original_errno = 0;
-  std::fenv_t original_environment, held_environment;
+  std::fenv_t original_environment;
   bool float_environment = keep_ar && delayed && N == 4 && !fixed;
   if (float_environment) {
     original_errno = errno;
-    if (std::fegetenv(&original_environment) != 0)
-      float_environment = false;
-    else if (std::feholdexcept(&held_environment) != 0) {
-      std::fesetenv(&original_environment);
-      float_environment = false;
-    }
+    float_environment = hold_codec_environment(original_environment);
     errno = original_errno;
   }
   const int offset_Q10 = silk_Quantization_Offsets_Q10[psIndices->signalType >> 1][psIndices->quantOffsetType];
@@ -17752,20 +17749,18 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
 
 static bool silk_zero_offset_floor_exceeds_residual(const silk_encoder_state& state, const silk_encoder_control_FLP& control) noexcept {
   const int saved_errno = errno;
-  std::fenv_t original_environment, held_environment;
+  std::fenv_t original_environment;
   bool prefer_low_offset = false;
-  if (std::fegetenv(&original_environment) == 0) {
-    if (std::feholdexcept(&held_environment) == 0) {
-      const double offset = silk_Quantization_Offsets_Q10[state.indices.signalType >> 1][state.indices.quantOffsetType] / 1024.0;
-      double zero_excitation_power = 0.0, residual_power = 0.0;
-      for (int subframe = 0; subframe < state.nb_subfr; ++subframe) {
-        const double zero_excitation = static_cast<double>(control.Gains[subframe]) * offset;
-        zero_excitation_power += zero_excitation * zero_excitation;
-        residual_power += static_cast<double>(control.ResNrg[subframe]) / state.subfr_length;
-      }
-      prefer_low_offset = std::isfinite(zero_excitation_power) && std::isfinite(residual_power) &&
-                          residual_power >= 0.0 && zero_excitation_power > residual_power;
+  if (hold_codec_environment(original_environment)) {
+    const double offset = silk_Quantization_Offsets_Q10[state.indices.signalType >> 1][state.indices.quantOffsetType] / 1024.0;
+    double zero_excitation_power = 0.0, residual_power = 0.0;
+    for (int subframe = 0; subframe < state.nb_subfr; ++subframe) {
+      const double zero_excitation = static_cast<double>(control.Gains[subframe]) * offset;
+      zero_excitation_power += zero_excitation * zero_excitation;
+      residual_power += static_cast<double>(control.ResNrg[subframe]) / state.subfr_length;
     }
+    prefer_low_offset = std::isfinite(zero_excitation_power) && std::isfinite(residual_power) &&
+                        residual_power >= 0.0 && zero_excitation_power > residual_power;
     std::fesetenv(&original_environment);
   }
   errno = saved_errno;
