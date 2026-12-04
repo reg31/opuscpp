@@ -580,8 +580,7 @@ struct classical_leak_state {
   float angle[240];
   float d_angle[240];
   float d2_angle[240];
-  float inmem[240];
-  float* pending_pcm;
+  float inmem[720];
   opus_uint16 mem_fill;
   opus_uint8 E_count;
   float prev_band_tonality[18];
@@ -614,12 +613,6 @@ struct classical_leak_state {
   opus_int8 analysis_read_pos_bak;
   opus_uint8 analysis_read_subframe_bak;
 };
-static bool classical_leak_ensure_pending(classical_leak_state* state) noexcept {
-  if (state->pending_pcm == nullptr) {
-    state->pending_pcm = static_cast<float*>(std::malloc(480 * sizeof(float)));
-  }
-  return state->pending_pcm != nullptr;
-}
 
 static void classical_leak_reset(classical_leak_state* s);
 static void classical_leak_ingest_pcm(classical_leak_state* s, const opus_res* pcm, int frame_size, int channels, int Fs, int lsb_depth);
@@ -3625,10 +3618,6 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   if (float_api && (!std::isfinite(frame_metrics.energy) || frame_metrics.energy >= 1e9f / (frame_size * st->channels))) {
     return OPUS_BAD_ARG;
   }
-  if (st->silk_mode.complexity >= 7 && st->Fs >= 16000 && st->Fs <= 48000 &&
-      frame_size < st->Fs / 50 && !classical_leak_ensure_pending(&st->classical_leak)) {
-    return OPUS_ALLOC_FAIL;
-  }
   if (st->channels == 2) {
     st->width_mem = staged_width_mem;
   }
@@ -3710,22 +3699,20 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   } else {
     st->stream_channels = st->channels;
   }
+  const auto stream_equiv_rate = [&](int mode) {
+    return compute_equiv_rate(st->bitrate_bps, st->stream_channels, frame_rate, st->use_vbr, mode, st->silk_mode.complexity, st->silk_mode.packetLossPercentage);
+  };
   if (st->stream_channels != st->channels) {
-    equiv_rate = compute_equiv_rate(st->bitrate_bps, st->stream_channels, frame_rate, st->use_vbr, 0, st->silk_mode.complexity, st->silk_mode.packetLossPercentage);
+    equiv_rate = stream_equiv_rate(0);
   }
+  const int mode_voice_weight = st->classical_leak.out_info.valid && st->application == OPUS_APPLICATION_AUDIO
+                                    ? std::min(voice_weight, 115 * 115)
+                                    : voice_weight;
   bool threshold_requested_silk = false;
   if (st->application == OPUS_APPLICATION_RESTRICTED_LOWDELAY) {
     st->mode = opus_mode_celt_only;
   } else {
-    int mode_voice_weight = voice_weight;
-    const auto& mode_info = st->classical_leak.out_info;
-    if (mode_info.valid) {
-      if (st->application == OPUS_APPLICATION_AUDIO) {
-        mode_voice_weight = std::min(mode_voice_weight, 115 * 115);
-      }
-    }
-    const auto mode_stereo_width = analysis.stereo_width;
-    const auto threshold = quality_mode_threshold(mode_voice_weight, mode_stereo_width, voip_style, st->prev_mode);
+    const auto threshold = quality_mode_threshold(mode_voice_weight, analysis.stereo_width, voip_style, st->prev_mode);
     st->mode = (equiv_rate >= threshold) ? opus_mode_celt_only : opus_mode_silk_only;
     threshold_requested_silk = st->mode == opus_mode_silk_only;
     const bool mature = st->lightweight_analysis_frames >= audio_preprocess_warmup_frames;
@@ -3793,7 +3780,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   } else {
     st->silk_mode.toMono = 0;
   }
-  equiv_rate = compute_equiv_rate(st->bitrate_bps, st->stream_channels, frame_rate, st->use_vbr, st->mode, st->silk_mode.complexity, st->silk_mode.packetLossPercentage);
+  equiv_rate = stream_equiv_rate(st->mode);
   if (st->mode != opus_mode_celt_only && st->prev_mode == opus_mode_celt_only) {
     prefill = previous_stereo_policy && stereo_policy_allowed ? 3 : 1;
   }
@@ -3822,16 +3809,15 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
     }
     return bandwidth;
   };
+  const auto hold_quiet_celt_bandwidth = [&](int bandwidth) {
+    return st->prev_mode == opus_mode_celt_only && st->prev_framesize == frame_size && celt_enc->overlap_max > 0 &&
+                   bandwidth > incoming_bandwidth && silent_input
+               ? incoming_bandwidth
+               : bandwidth;
+  };
   if (!inherited_bandwidth) {
-    int bandwidth = select_auto_bandwidth(equiv_rate);
-    st->auto_bandwidth = bandwidth;
-
-    if (st->mode == opus_mode_celt_only && st->prev_mode == opus_mode_celt_only &&
-        st->prev_framesize == frame_size && celt_enc->overlap_max > 0 && bandwidth > st->bandwidth &&
-        silent_input) {
-      bandwidth = st->bandwidth;
-    }
-    st->bandwidth = bandwidth;
+    st->auto_bandwidth = select_auto_bandwidth(equiv_rate);
+    st->bandwidth = st->mode == opus_mode_celt_only ? hold_quiet_celt_bandwidth(st->auto_bandwidth) : st->auto_bandwidth;
     if (!first && st->mode != opus_mode_celt_only && !st->silk_mode.inWBmodeWithoutVariableLP && st->bandwidth > 1103) {
       st->bandwidth = 1103;
     }
@@ -3852,20 +3838,17 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
       st->bandwidth = 1104;
   }
   celt_enc->lsb_depth = lsb_depth;
-  celt_enc->midrate_quality_boost_bps = st->application == OPUS_APPLICATION_AUDIO && st->mode == opus_mode_celt_only &&
-                                                frame_size == st->Fs / 50 && st->bitrate_bps >= audio_midrate_celt_quality_boost_min_bps &&
-                                                st->bitrate_bps < audio_midrate_celt_quality_boost_max_bps
-                                            ? audio_midrate_celt_quality_boost_bps
-                                            : opus_int32{0};
-  int detected_bandwidth_limit = 0;
-  if (st->classical_leak.out_info.valid) {
-    const int det_band = st->classical_leak.out_info.bandwidth;
-    detected_bandwidth_limit = det_band <= 12 ? 1101 : det_band <= 14 ? 1102
-                                                   : det_band <= 16   ? 1103
-                                                   : det_band <= 18   ? 1104
-                                                                      : 1105;
-    st->bandwidth = std::min(st->bandwidth, std::max(detected_bandwidth_limit, bandwidth_floor(equiv_rate, st->stream_channels, st->mode == opus_mode_celt_only)));
-  }
+  const int det_band = st->classical_leak.out_info.bandwidth;
+  const int detected_bandwidth_limit = !st->classical_leak.out_info.valid ? 0
+                                       : det_band <= 12                   ? 1101
+                                       : det_band <= 14                   ? 1102
+                                       : det_band <= 16                   ? 1103
+                                       : det_band <= 18                   ? 1104
+                                                                          : 1105;
+  const auto clamp_detected_bandwidth = [&](int bandwidth, opus_int32 rate, bool celt) {
+    return detected_bandwidth_limit != 0 ? std::min(bandwidth, std::max(detected_bandwidth_limit, bandwidth_floor(rate, st->stream_channels, celt))) : bandwidth;
+  };
+  st->bandwidth = clamp_detected_bandwidth(st->bandwidth, equiv_rate, st->mode == opus_mode_celt_only);
   if (silent_input && st->prev_mode == opus_mode_silk_only && st->mode == opus_mode_silk_only &&
       st->prev_framesize == frame_size) {
     st->bandwidth = std::min(st->bandwidth, incoming_bandwidth);
@@ -3891,27 +3874,11 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
       frame_metrics.stereo_coherence >= 0) {
     const auto live_stereo_width = 1.f - frame_metrics.stereo_coherence;
     if (live_stereo_width > analysis.stereo_width) {
-      const auto mode_selection_equiv_rate = compute_equiv_rate(st->bitrate_bps, st->stream_channels, frame_rate,
-                                                                st->use_vbr, 0, st->silk_mode.complexity,
-                                                                st->silk_mode.packetLossPercentage);
-      const int mode_voice_weight = st->classical_leak.out_info.valid && st->application == OPUS_APPLICATION_AUDIO
-                                        ? std::min(voice_weight, 115 * 115)
-                                        : voice_weight;
-      if (mode_selection_equiv_rate >= quality_mode_threshold(mode_voice_weight, live_stereo_width, voip_style, st->prev_mode)) {
-        const auto destination_equiv_rate = compute_equiv_rate(st->bitrate_bps, st->stream_channels, frame_rate, st->use_vbr,
-                                                               opus_mode_celt_only, st->silk_mode.complexity,
-                                                               st->silk_mode.packetLossPercentage);
+      if (stream_equiv_rate(0) >= quality_mode_threshold(mode_voice_weight, live_stereo_width, voip_style, st->prev_mode)) {
+        const auto destination_equiv_rate = stream_equiv_rate(opus_mode_celt_only);
         const int destination_auto_bandwidth = select_auto_bandwidth(destination_equiv_rate);
-        int destination_bandwidth = destination_auto_bandwidth;
-        if (st->prev_framesize == frame_size && celt_enc->overlap_max > 0 &&
-            destination_bandwidth > incoming_bandwidth &&
-            silent_input) {
-          destination_bandwidth = incoming_bandwidth;
-        }
-        destination_bandwidth = std::min(destination_bandwidth, sample_rate_bandwidth);
-        if (detected_bandwidth_limit != 0) {
-          destination_bandwidth = std::min(destination_bandwidth, std::max(detected_bandwidth_limit, bandwidth_floor(destination_equiv_rate, st->stream_channels, true)));
-        }
+        int destination_bandwidth = std::min(hold_quiet_celt_bandwidth(destination_auto_bandwidth), sample_rate_bandwidth);
+        destination_bandwidth = clamp_detected_bandwidth(destination_bandwidth, destination_equiv_rate, true);
         if (destination_bandwidth == 1102) {
           destination_bandwidth = 1103;
         }
@@ -3923,15 +3890,15 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
           celt_to_silk = 0;
           to_celt = 0;
           prefill = 0;
-          celt_enc->midrate_quality_boost_bps = st->application == OPUS_APPLICATION_AUDIO && frame_size == st->Fs / 50 &&
-                                                        st->bitrate_bps >= audio_midrate_celt_quality_boost_min_bps &&
-                                                        st->bitrate_bps < audio_midrate_celt_quality_boost_max_bps
-                                                    ? audio_midrate_celt_quality_boost_bps
-                                                    : opus_int32{0};
         }
       }
     }
   }
+  celt_enc->midrate_quality_boost_bps = st->application == OPUS_APPLICATION_AUDIO && st->mode == opus_mode_celt_only &&
+                                                frame_size == st->Fs / 50 && st->bitrate_bps >= audio_midrate_celt_quality_boost_min_bps &&
+                                                st->bitrate_bps < audio_midrate_celt_quality_boost_max_bps
+                                            ? audio_midrate_celt_quality_boost_bps
+                                            : opus_int32{0};
   if (st->mode != opus_mode_celt_only && st->prev_mode == opus_mode_celt_only) {
     reset_encoder_silk_state(st);
   }
@@ -11865,12 +11832,11 @@ static void classifier_compute_gru(float* state, const float* input, const opus_
   }
 }
 
-static bool classical_leak_is_digital_silence(const float* overlap, const float* block, int lsb_depth) {
+static bool classical_leak_is_digital_silence(const float* samples, int lsb_depth) {
   const auto threshold = 1.0f / static_cast<float>(1 << lsb_depth);
-  const auto audible = [threshold](float value) {
+  return std::none_of(samples, samples + 720, [threshold](float value) {
     return std::fabs(value) > threshold;
-  };
-  return std::none_of(overlap, overlap + 240, audible) && std::none_of(block, block + 480, audible);
+  });
 }
 
 static inline float classifier_mix_sample(const float* frame, int channels, bool bounded, float scale) {
@@ -12311,23 +12277,16 @@ static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* 
   int remaining;
   classical_leak_record* info;
   float hp_ener;
+  auto* mem = tonal->inmem;
 
-  const int pending_samples = tonal->mem_fill - 240;
-  const int needed = 480 - pending_samples;
-  union {
-    std::array<float, 480> block;
-    std::array<float, 964> spectrum;
-  } scratch;
-  auto* block = tonal->pending_pcm != nullptr ? tonal->pending_pcm
-                                              : (::new (static_cast<void*>(&scratch.block)) std::array<float, 480>)->data();
-  tonal->hp_ener_accum += classical_leak_downmix_resample(tonal, pcm, block + pending_samples,
-                                                          needed, offset, channels, Fs);
+  tonal->hp_ener_accum += classical_leak_downmix_resample(tonal, pcm, mem + tonal->mem_fill,
+                                                          720 - tonal->mem_fill, offset, channels, Fs);
   hp_ener = tonal->hp_ener_accum;
   info = &tonal->info[tonal->write_pos++];
   if (tonal->write_pos >= 100)
     tonal->write_pos -= 100;
 
-  const bool is_silence = classical_leak_is_digital_silence(tonal->inmem, block, lsb_depth);
+  const bool is_silence = classical_leak_is_digital_silence(mem, lsb_depth);
 
   union {
     std::array<float, 964> input;
@@ -12336,16 +12295,14 @@ static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* 
   auto* in = (::new (static_cast<void*>(&analysis.input)) std::array<float, 964>)->data();
   for (i = 0; i < N2; ++i) {
     const float w = classical_analysis_window[i] * (1.f / 480);
-    in[(i)] = w * tonal->inmem[i];
-    in[N + (i)] = w * block[i];
-    in[(N - i - 1)] = w * block[N2 - i - 1];
-    in[N + (N - i - 1)] = w * block[N - i - 1];
+    in[(i)] = w * mem[i];
+    in[N + (i)] = w * mem[N2 + i];
+    in[(N - i - 1)] = w * mem[N - i - 1];
+    in[N + (N - i - 1)] = w * mem[N + N2 - i - 1];
   }
-  for (i = 0; i < 240; ++i) {
-    tonal->inmem[i] = block[240 + i];
-  }
+  std::copy_n(mem + 480, 240, mem);
   remaining = len - (720 - tonal->mem_fill);
-  tonal->hp_ener_accum = classical_leak_downmix_resample(tonal, pcm, remaining > 0 ? tonal->pending_pcm : block, remaining,
+  tonal->hp_ener_accum = classical_leak_downmix_resample(tonal, pcm, mem + 240, remaining,
                                                          offset + 720 - tonal->mem_fill, channels, Fs);
   tonal->mem_fill = 240 + remaining;
   if (is_silence) {
@@ -12355,7 +12312,8 @@ static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* 
     *info = tonal->info[prev_pos];
     return;
   }
-  auto* out = (::new (static_cast<void*>(&scratch.spectrum)) std::array<float, 964>)->data();
+  std::array<float, 964> spectrum;
+  auto* out = spectrum.data();
   static_assert((std::ranges::find(fft_radices[0], 0) - fft_radices[0]) % 2 == 1);
   celt_fft(in, out, 0);
   out[960] = 0;
@@ -12458,7 +12416,6 @@ static void classical_leak_get_info(classical_leak_state* tonal, classical_leak_
 }
 
 static void classical_leak_reset(classical_leak_state* s) {
-  std::free(s->pending_pcm);
   zero_object(*s);
   s->analysis_read_pos_bak = -1;
 }
@@ -12479,7 +12436,7 @@ static void classical_leak_ingest_pcm(classical_leak_state* s, const opus_res* p
                                                                        : offset;
     const int fill = s->mem_fill;
     if (analysis_len < 720 - fill) {
-      s->hp_ener_accum += classical_leak_downmix_resample(s, pcm, s->pending_pcm + fill - 240,
+      s->hp_ener_accum += classical_leak_downmix_resample(s, pcm, s->inmem + fill,
                                                           analysis_len, analysis_offset, channels, Fs);
       s->mem_fill += analysis_len;
     } else {
@@ -16006,32 +15963,16 @@ enum class silk_fir_projection {
   right
 };
 
-struct silk_fir_joint_views {
+struct silk_fir_joint_scratch {
   opus_int16* left;
   opus_int16* right;
-  std::byte* staging;
-  int head;
-  int count;
+  std::array<opus_int32, silk_max_resampler_batch_size / 3> residue;
+  std::array<opus_int32, silk_max_resampler_batch_size / 3> difference;
 };
-
-struct silk_fir_joint_slot {
-  std::byte* low;
-  std::byte* high;
-  int low_bytes;
-};
-
-static auto silk_fir_joint_slot_at(const silk_fir_joint_views& views, std::ptrdiff_t index) noexcept -> silk_fir_joint_slot {
-  auto* right = std::as_writable_bytes(std::span<opus_int16>{views.right, static_cast<std::size_t>(views.count)}).data();
-  if (index < views.head)
-    return {views.staging + 4 * index, right + 3 * index, 4};
-  if (index < views.head + views.head / 2)
-    return {views.staging + 4 * views.head + 7 * (index - views.head), right, 7};
-  return {views.staging + 5 * index, right + 2 * index, 5};
-}
 
 template <silk_fir_projection Projection>
 static void silk_fir_write_joint(opus_int16* out, std::uint64_t packed, const opus_int32* history,
-                                 const silk_fir_joint_views& views) noexcept {
+                                 silk_fir_joint_scratch& scratch) noexcept {
   constexpr opus_int64 unit = opus_int64{1} << 22;
   constexpr std::uint64_t residue_mask = (std::uint64_t{1} << 23) - 1;
   const auto even_Q6 = static_cast<opus_int32>(std::bit_cast<opus_int64>(packed) >> 21);
@@ -16045,43 +15986,27 @@ static void silk_fir_write_joint(opus_int16* out, std::uint64_t packed, const op
   const auto p1 = clip_native(exact_even + odd);
   const auto original_even = rounded_rshift_to_int16<6>(even_Q6);
   if constexpr (Projection == silk_fir_projection::left) {
-    const auto residue = static_cast<std::uint64_t>(p0 - original_even * unit) & residue_mask;
-    const auto difference = static_cast<std::uint64_t>(static_cast<opus_uint32>(p1 - p0));
-    const auto slot = silk_fir_joint_slot_at(views, out - views.left);
-    auto word = residue | (difference << 23);
-    for (int k = 0; k < slot.low_bytes; ++k) {
-      slot.low[k] = static_cast<std::byte>(word & 255);
-      word >>= 8;
-    }
-    for (int k = 0; k < 7 - slot.low_bytes; ++k) {
-      slot.high[k] = static_cast<std::byte>(word & 255);
-      word >>= 8;
-    }
+    const auto index = static_cast<std::size_t>(out - scratch.left);
+    scratch.residue[index] = static_cast<opus_int32>(static_cast<std::uint64_t>(p0 - original_even * unit) & residue_mask);
+    scratch.difference[index] = std::bit_cast<opus_int32>(static_cast<opus_uint32>(p1 - p0));
     *out = original_even;
   } else {
-    const auto index = out - views.right;
-    const auto slot = silk_fir_joint_slot_at(views, index);
-    std::uint64_t word = 0;
-    for (int k = 0; k < slot.low_bytes; ++k)
-      word |= std::to_integer<std::uint64_t>(slot.low[k]) << (8 * k);
-    for (int k = slot.low_bytes; k < 7; ++k)
-      word |= std::to_integer<std::uint64_t>(slot.high[k - slot.low_bytes]) << (8 * k);
-    const auto left_even = views.left[index];
-    const auto residue = static_cast<opus_int32>(word & residue_mask);
-    const auto left_p0 = left_even * unit + ((residue ^ (1 << 22)) - (1 << 22));
-    const auto left_p1 = left_p0 + std::bit_cast<opus_int32>(static_cast<opus_uint32>(word >> 23));
+    const auto index = static_cast<std::size_t>(out - scratch.right);
+    const auto left_even = scratch.left[index];
+    const auto left_p0 = left_even * unit + ((scratch.residue[index] ^ (1 << 22)) - (1 << 22));
+    const auto left_p1 = left_p0 + scratch.difference[index];
     const auto project = [](opus_int64 sum) noexcept {
       return saturate_int16_from_int32(static_cast<opus_int32>((sum + unit) >> 23));
     };
     const auto old_mid = rounded_rshift(left_even + static_cast<opus_int32>(original_even), 1);
     const auto old_side = rounded_rshift_to_int16<1>(left_even - static_cast<opus_int32>(original_even));
-    views.left[index] = saturate_int16_from_int32(old_mid + project(left_p1 + p1) - project(left_p0 + p0));
+    scratch.left[index] = saturate_int16_from_int32(old_mid + project(left_p1 + p1) - project(left_p0 + p0));
     *out = saturate_int16_from_int32(old_side + project(left_p1 - p1) - project(left_p0 - p0));
   }
 }
 
 template <bool CorrectThird, silk_fir_projection Projection = silk_fir_projection::pcm>
-static void silk_resampler_private_down_FIR(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen, const silk_fir_joint_views* joint = nullptr);
+static void silk_resampler_private_down_FIR(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen, silk_fir_joint_scratch* joint = nullptr);
 static void silk_resampler_private_AR2(opus_int32 S[], opus_int32 out_Q8[], const opus_int16 in[], const opus_int16 A_Q14[], opus_int32 len);
 constexpr std::array<std::array<opus_uint8, 3>, 6> delay_matrix_enc =
     numeric_blob_matrix<opus_uint8, 3>(R"blob(06000300070300010A000206120A0C00002C)blob");
@@ -16211,7 +16136,7 @@ static_assert([] {
 }
 
 template <int Order, bool CorrectThird = false, silk_fir_projection Projection = silk_fir_projection::pcm>
-static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* buf, const opus_int16* FIR_Coefs, int FIR_Fracs, opus_int32 max_index_Q16, opus_int32 index_increment_Q16, const silk_fir_joint_views* joint = nullptr) noexcept -> opus_int16* {
+static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* buf, const opus_int16* FIR_Coefs, int FIR_Fracs, opus_int32 max_index_Q16, opus_int32 index_increment_Q16, silk_fir_joint_scratch* joint = nullptr) noexcept -> opus_int16* {
   constexpr int half = Order / 2;
   constexpr auto project = Projection != silk_fir_projection::pcm;
   using accumulator = std::conditional_t<project, std::uint64_t, opus_int32>;
@@ -16288,7 +16213,7 @@ static auto silk_resampler_private_down_FIR_INTERPOL(opus_int16* out, const opus
 }
 
 template <bool CorrectThird, silk_fir_projection Projection>
-static void silk_resampler_private_down_FIR(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen, const silk_fir_joint_views* joint) {
+static void silk_resampler_private_down_FIR(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen, silk_fir_joint_scratch* joint) {
   opus_int32 nSamplesIn = 0;
   std::array<opus_int32, silk_max_resampler_batch_size + silk_max_resampler_fir_order> buf;
   std::memcpy(buf.data(), S->sFIR.i32, static_cast<std::size_t>(S->FIR_Order * sizeof(opus_int32)));
@@ -16313,15 +16238,20 @@ static void silk_resampler_private_down_FIR(silk_resampler_state_struct* S, opus
   std::memcpy(S->sFIR.i32, buf.data() + nSamplesIn, static_cast<std::size_t>(S->FIR_Order * sizeof(opus_int32)));
 }
 
-template <silk_fir_projection Projection>
-static void silk_resampler_joint(silk_resampler_state_struct* state, opus_int16* out, const opus_int16* in,
-                                 opus_int32 samples, const silk_fir_joint_views& views) {
-  const int incoming_head = state->Fs_in_kHz - state->inputDelay;
-  std::memcpy(state->delayBuf + state->inputDelay, in, static_cast<std::size_t>(incoming_head) * sizeof(opus_int16));
-  silk_resampler_private_down_FIR<true, Projection>(state, out, state->delayBuf, state->Fs_in_kHz, &views);
-  silk_resampler_private_down_FIR<true, Projection>(state, out + state->Fs_out_kHz, in + incoming_head,
-                                                    samples - state->Fs_in_kHz, &views);
-  std::memcpy(state->delayBuf, in + samples - state->inputDelay, static_cast<std::size_t>(state->inputDelay) * sizeof(opus_int16));
+static void silk_resampler_joint(silk_resampler_state_struct& left, silk_resampler_state_struct& right, opus_int16* left_out,
+                                 opus_int16* right_out, const opus_int16* in, opus_int32 samples) {
+  silk_fir_joint_scratch scratch;
+  const auto* right_in = in + samples;
+  std::memcpy(left.delayBuf + left.inputDelay, in, static_cast<std::size_t>(left.Fs_in_kHz - left.inputDelay) * sizeof(opus_int16));
+  std::memcpy(right.delayBuf + right.inputDelay, right_in, static_cast<std::size_t>(right.Fs_in_kHz - right.inputDelay) * sizeof(opus_int16));
+  for (opus_int32 done = 0, chunk = left.Fs_in_kHz; done < samples; done += chunk, chunk = std::min<opus_int32>(left.Fs_in_kHz * 10, samples - done)) {
+    scratch.left = left_out + done / 3;
+    scratch.right = right_out + done / 3;
+    silk_resampler_private_down_FIR<true, silk_fir_projection::left>(&left, scratch.left, done ? in + done - left.inputDelay : left.delayBuf, chunk, &scratch);
+    silk_resampler_private_down_FIR<true, silk_fir_projection::right>(&right, scratch.right, done ? right_in + done - right.inputDelay : right.delayBuf, chunk, &scratch);
+  }
+  std::memcpy(left.delayBuf, in + samples - left.inputDelay, static_cast<std::size_t>(left.inputDelay) * sizeof(opus_int16));
+  std::memcpy(right.delayBuf, right_in + samples - right.inputDelay, static_cast<std::size_t>(right.inputDelay) * sizeof(opus_int16));
 }
 
 #if defined(OPUSCPP_SIMD_NEON)
@@ -19324,13 +19254,8 @@ static void silk_Encode(void* encState, silk_EncControlStruct* encControl, const
     const bool projected = stereo_coding && nSamplesToBuffer == state_Fxx[0].sCmn.frame_length &&
                            exact_third(state_Fxx[0].sCmn.resampler_state) && exact_third(state_Fxx[1].sCmn.resampler_state);
     if (projected) {
-      auto& left = state_Fxx[0].sCmn.resampler_state;
-      auto& right = state_Fxx[1].sCmn.resampler_state;
-      const silk_fir_joint_views views{input_buffers[0].data() + 2, input_buffers[1].data() + 2,
-                                       std::as_writable_bytes(std::span<opus_int16>{buf, static_cast<std::size_t>(nSamplesFromInput)}).data(),
-                                       left.Fs_out_kHz, nSamplesToBuffer};
-      silk_resampler_joint<silk_fir_projection::left>(&left, views.left, buf, nSamplesFromInput, views);
-      silk_resampler_joint<silk_fir_projection::right>(&right, views.right, buf + nSamplesFromInput, nSamplesFromInput, views);
+      silk_resampler_joint(state_Fxx[0].sCmn.resampler_state, state_Fxx[1].sCmn.resampler_state, input_buffers[0].data() + 2,
+                           input_buffers[1].data() + 2, buf, nSamplesFromInput);
     } else {
       resample_input(0, buf);
       if (stereo_coding)
@@ -19757,7 +19682,6 @@ OpusEncoder* opus_encoder_create(int Fs, int channels, int application, int* err
 
 void opus_encoder_destroy(OpusEncoder* st) noexcept {
   if (st != nullptr) {
-    std::free(st->classical_leak.pending_pcm);
     if (encoder_uses_silk(st->application)) {
       auto* silk_enc = static_cast<silk_encoder*>(encoder_silk_state(st));
       std::free(silk_enc->lbrr);
