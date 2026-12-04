@@ -17425,11 +17425,6 @@ struct silk_sealed_packet {
   std::array<silk_sealed_frame, 3> primary;
 };
 
-struct silk_sealed_prefix {
-  std::array<silk_sealed_frame, 3> frames;
-  int mask;
-};
-
 static_assert(std::is_trivially_copyable_v<silk_sealed_packet>);
 static_assert(offsetof(silk_sealed_packet, vad_code) == 0);
 struct silk_sealed_range {
@@ -17456,8 +17451,7 @@ static void capture_sealed_silk_frame(silk_lbrr_channel_state& side, int frame, 
   }
 }
 
-[[nodiscard]] static bool read_sealed_silk_primary(unsigned char* body, int bytes, opus_uint32 range, silk_sealed_packet& packet,
-                                                   silk_sealed_prefix* prefix = nullptr) noexcept {
+[[nodiscard]] static int read_sealed_silk_backup(unsigned char* body, int bytes, std::array<silk_sealed_frame, 3>& frames) noexcept {
   ec_dec decoder;
   ec_dec_init(&decoder, body, static_cast<opus_uint32>(bytes));
   silk_symbol_state state{};
@@ -17465,39 +17459,23 @@ static void capture_sealed_silk_frame(silk_lbrr_channel_state& side, int frame, 
   state.fs_kHz = 16;
   state.frame_length = silk_max_frame_length;
   state.psNLSF_CB = silk_nlsf_codebook_for_fs(16);
-  unsigned vad = 0;
-  for (int frame = 0; frame < 3; ++frame) {
+  for (int frame = 0; frame < 3; ++frame)
     state.VAD_flags[frame] = static_cast<opus_int8>(ec_dec_bit_logp(&decoder, 1));
-    vad = (vad << 1) | static_cast<unsigned>(state.VAD_flags[frame]);
-  }
   const int backup_mask = ec_dec_bit_logp(&decoder, 1) ? 1 + ec_dec_icdf8(&decoder, silk_LBRR_flags_3_iCDF.data()) : 0;
   std::array<opus_int16, silk_max_frame_length> pulses;
-  const auto capture = [&](silk_sealed_frame& frame) {
-    frame.indices = state.indices;
+  for (int frame = 0; frame < 3; ++frame) {
+    if (!(backup_mask & (1 << frame)))
+      continue;
+    const int conditional = frame > 0 && (backup_mask & (1 << (frame - 1))) ? 2 : 0;
+    silk_decode_symbols(&state, &decoder, frame, 1, conditional, pulses, true);
+    frames[frame].indices = state.indices;
     for (int i = 0; i < silk_max_frame_length; ++i) {
       if (pulses[i] < -128 || pulses[i] > 127)
-        return false;
-      frame.pulses[i] = static_cast<opus_int8>(pulses[i]);
-    }
-    return true;
-  };
-  if (prefix != nullptr)
-    prefix->mask = backup_mask;
-  for (int frame = 0; frame < 3; ++frame) {
-    if (backup_mask & (1 << frame)) {
-      const int conditional = frame > 0 && (backup_mask & (1 << (frame - 1))) ? 2 : 0;
-      silk_decode_symbols(&state, &decoder, frame, 1, conditional, pulses, prefix != nullptr);
-      if (prefix != nullptr && !capture(prefix->frames[frame]))
-        return false;
+        return 0;
+      frames[frame].pulses[i] = static_cast<opus_int8>(pulses[i]);
     }
   }
-  for (int frame = 0; frame < 3; ++frame) {
-    silk_decode_symbols(&state, &decoder, frame, 0, frame == 0 ? 0 : 2, pulses, true);
-    if (!capture(packet.primary[frame]))
-      return false;
-  }
-  packet.vad_code = static_cast<opus_uint8>(vad + 1);
-  return decoder.error == 0 && decoder.rng == range && ec_tell(&decoder) + 17 > bytes * 8;
+  return decoder.error ? 0 : backup_mask;
 }
 
 [[nodiscard]] static int stage_sealed_silk_payload(std::span<unsigned char> staged, const std::array<silk_sealed_frame, 3>& backup,
@@ -17543,25 +17521,6 @@ static void capture_sealed_silk_frame(silk_lbrr_channel_state& side, int frame, 
   return body_bytes;
 }
 
-[[nodiscard]] static int omit_sealed_silk_backup(OpusEncoder* st, unsigned char* data, int bytes) noexcept {
-  silk_sealed_packet current;
-  silk_sealed_prefix backup;
-  if (!read_sealed_silk_primary(data + 1, bytes - 1, st->rangeFinal, current, &backup) || backup.mask == 0)
-    return bytes;
-  std::array<unsigned char, 1275> scratch;
-  const auto staged = std::span{scratch}.first(static_cast<std::size_t>(bytes - 1));
-  opus_uint32 range;
-  if (stage_sealed_silk_payload(staged, backup.frames, backup.mask, current, range) != bytes - 1 ||
-      range != st->rangeFinal || std::memcmp(staged.data(), data + 1, bytes - 1) != 0)
-    return bytes;
-  const int body = stage_sealed_silk_payload(staged, backup.frames, 0, current, range);
-  if (body == 0)
-    return bytes;
-  std::copy_n(staged.data(), body, data + 1);
-  st->rangeFinal = range;
-  return body + 1;
-}
-
 static int replace_sealed_silk_backup(OpusEncoder* st, unsigned char* data, int bytes) noexcept {
   if (st->channels != 1 || !encoder_uses_silk(st->application))
     return bytes;
@@ -17588,19 +17547,17 @@ static int replace_sealed_silk_backup(OpusEncoder* st, unsigned char* data, int 
   silk_sealed_packet current;
   silk_sealed_range captured_range;
   std::memcpy(&captured_range, saved.data() + sizeof(current), sizeof(captured_range));
-  const int body_bits = (bytes - 1) * 8;
   const bool captured = side.flags[0] && side.flags[1] && side.flags[2] && captured_range.range == st->rangeFinal &&
-                        captured_range.bits <= body_bits && captured_range.bits + 17 > body_bits;
+                        captured_range.bits + 17 > (bytes - 1) * 8;
   side.flags.fill(0);
-  if (captured) {
-    current.vad_code = static_cast<opus_uint8>((data[1] >> 5) + 1U);
-    for (int frame = 0; frame < 3; ++frame) {
-      current.primary[frame].indices = side.indices[frame];
-      current.primary[frame].pulses = side.pulses[frame];
-    }
-  } else if (!read_sealed_silk_primary(data + 1, bytes - 1, st->rangeFinal, current)) {
+  if (!captured) {
     saved[0] = std::byte{};
     return bytes;
+  }
+  current.vad_code = static_cast<opus_uint8>((data[1] >> 5) + 1U);
+  for (int frame = 0; frame < 3; ++frame) {
+    current.primary[frame].indices = side.indices[frame];
+    current.primary[frame].pulses = side.pulses[frame];
   }
   silk_sealed_packet previous;
   if (offer)
@@ -17609,16 +17566,23 @@ static int replace_sealed_silk_backup(OpusEncoder* st, unsigned char* data, int 
     std::memcpy(saved.data(), &current, sizeof(current));
   else
     saved[0] = std::byte{};
-  if (omit)
-    return omit_sealed_silk_backup(st, data, bytes);
-  if (!offer)
+  if (!offer && !omit)
     return bytes;
-  for (auto& entry : previous.primary)
-    entry.indices.signalType = std::max<opus_uint8>(entry.indices.signalType, 1);
+  int mask = 7;
+  if (omit)
+    mask = read_sealed_silk_backup(data + 1, bytes - 1, previous.primary);
+  else
+    for (auto& entry : previous.primary)
+      entry.indices.signalType = std::max<opus_uint8>(entry.indices.signalType, 1);
+  if (mask == 0)
+    return bytes;
   std::array<unsigned char, 1275> scratch;
   const auto staged = std::span{scratch}.first(static_cast<std::size_t>(bytes - 1));
   opus_uint32 range;
-  const int body = stage_sealed_silk_payload(staged, previous.primary, 7, current, range);
+  if (omit && (stage_sealed_silk_payload(staged, previous.primary, mask, current, range) != bytes - 1 || range != st->rangeFinal ||
+               std::memcmp(staged.data(), data + 1, bytes - 1) != 0))
+    return bytes;
+  const int body = stage_sealed_silk_payload(staged, previous.primary, omit ? 0 : mask, current, range);
   if (body == 0)
     return bytes;
   std::copy_n(staged.data(), body, data + 1);
@@ -19587,10 +19551,6 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   const auto lower_tuple = std::as_writable_bytes(std::span{x_buffer});
   static_assert(decltype(lower_tuple)::extent >= sizeof(SideInfoIndices) + silk_max_frame_length);
   const int bits_margin = useCBR ? 5 : maxBits / 4;
-  const auto capture_regular = [&] {
-    if (sealed != nullptr)
-      capture_sealed_silk_frame(*sealed, psEnc->sCmn.nFramesEncoded, psEnc->sCmn.indices, frame_pulses.data(), *psRangeEnc);
-  };
   for (int iter = 0;; ++iter) {
     opus_int32 nBits;
     if (gainsID == lower.id) {
@@ -19714,10 +19674,8 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
           }
         }
       }
-      if (!useCBR && iter == 0 && nBits <= maxBits) {
-        capture_regular();
+      if (!useCBR && iter == 0 && nBits <= maxBits)
         break;
-      }
     }
     if (iter == max_iterations) {
       if (lower.id >= 0 && (gainsID == lower.id || nBits > maxBits)) {
@@ -19727,7 +19685,6 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
         std::memcpy(&psEnc->sCmn.indices, lower_tuple.data(), sizeof(SideInfoIndices));
         std::memcpy(frame_pulses.data(), lower_tuple.data() + sizeof(SideInfoIndices), frame);
         psEnc->sShape.LastGainIndex = LastGainIndex_copy2;
-        capture_regular();
       }
       break;
     }
@@ -19751,7 +19708,6 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
       }
       lower = {nBits, gainMult_Q8, gainsID};
     } else {
-      capture_regular();
       break;
     }
     if (lower.id < 0 && nBits > maxBits) {
@@ -19797,6 +19753,8 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
       for (int index = 0; index < psEnc->sCmn.nb_subfr; ++index)
         sEncCtrl.Gains[index] = pGains_Q16[index] / 65536.0f;
   }
+  if (sealed != nullptr)
+    capture_sealed_silk_frame(*sealed, psEnc->sCmn.nFramesEncoded, psEnc->sCmn.indices, frame_pulses.data(), *psRangeEnc);
   if (lbrr_deferred_generate) {
     if (receiver_expands_prediction)
       silk_NSQ_prepare_FLP(prepared, psEnc, &sEncCtrl, &psEnc->sCmn.indices);
