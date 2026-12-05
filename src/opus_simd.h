@@ -93,7 +93,6 @@ inline void resampler_up2_hq(std::int32_t* state, std::int16_t* out, const std::
     return vget_lane_s32(a, 1);
   };
   const auto coefficient_pair = [&](int i) {
-    // SQDMULH doubles the product before taking its high 32 bits.
     return vshl_n_s32(pair(early[i], late[i]), 15);
   };
 #else
@@ -238,7 +237,6 @@ inline DecoderLpcTaps prepare_decoder_lpc(const std::int16_t* coefficients) noex
 [[nodiscard]] inline std::int32_t decoder_lpc16(const std::int32_t* end, const DecoderLpcTaps& taps) noexcept {
 #if defined(OPUSCPP_SIMD_NEON)
   const auto* coefficients = taps.older.data();
-  // SQDMULH with coefficients scaled by 2^15 gives the signed product shifted by 16.
   const auto a = vqdmulhq_s32(vld1q_s32(end - 16), vld1q_s32(coefficients));
   const auto b = vqdmulhq_s32(vld1q_s32(end - 12), vld1q_s32(coefficients + 4));
   const auto c = vqdmulhq_s32(vld1q_s32(end - 8), vld1q_s32(coefficients + 8));
