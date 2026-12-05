@@ -14731,9 +14731,7 @@ constexpr std::array<std::array<opus_int16, 8 / 2>, 12> silk_resampler_frac_FIR_
     int out, in;
     silk_resampler_ratio_config config;
   };
-  const std::array<ratio, 6> ratios{{{3, 4, {18, silk_Resampler_3_4_COEFS}}, {2, 3, {18, silk_Resampler_2_3_COEFS}},
-                                     {1, 2, {24, silk_Resampler_1_2_COEFS}}, {1, 3, {36, silk_Resampler_1_3_COEFS}},
-                                     {1, 4, {36, silk_Resampler_1_4_COEFS}}, {1, 6, {36, silk_Resampler_1_6_COEFS}}}};
+  const std::array<ratio, 6> ratios{{{3, 4, {18, silk_Resampler_3_4_COEFS}}, {2, 3, {18, silk_Resampler_2_3_COEFS}}, {1, 2, {24, silk_Resampler_1_2_COEFS}}, {1, 3, {36, silk_Resampler_1_3_COEFS}}, {1, 4, {36, silk_Resampler_1_4_COEFS}}, {1, 6, {36, silk_Resampler_1_6_COEFS}}}};
   for (const auto& [out, in, config] : ratios) {
     if (output_hz * in == input_hz * out) {
       return config;
