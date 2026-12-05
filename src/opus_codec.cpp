@@ -1055,30 +1055,28 @@ static int ref_opus_packet_get_samples_per_frame(const unsigned char* data, opus
   return static_cast<int>(static_cast<opus_int64>(Fs) * quarter_centiseconds / 400);
 }
 
+[[nodiscard]] static int packet_frame_count(const unsigned char* data, opus_int32 len) noexcept {
+  const int code = data[0] & 3;
+  return code != 3 ? 1 + (code != 0) : len < 2 ? -4
+                                               : data[1] & 0x3F;
+}
+
 static int ref_opus_packet_parse_impl(const unsigned char* data, opus_int32 len, std::span<opus_int16, 48> sizes, int& payload_offset) {
   const unsigned char* data0 = data;
-  const int code = *data++ & 3;
-  --len;
-  int count = code == 0 ? 1 : 2;
-  bool vbr = code == 2;
-  if (code == 3) {
-    if (len < 1) {
+  const int code = data[0] & 3;
+  const int count = packet_frame_count(data, len);
+  if (count <= 0 || (code == 3 && ref_opus_packet_get_samples_per_frame(data, 48000) * static_cast<opus_int32>(count) > 5760)) {
+    return -4;
+  }
+  ++data;
+  const bool vbr = code == 2 || (code == 3 && (*data & 0x80) != 0);
+  len -= code == 3 ? 2 : 1;
+  for (int p = code == 3 && (*data++ & 0x40) ? 255 : 0; p == 255;) {
+    if (len <= 0) {
       return -4;
     }
-    const auto ch = *data++;
-    --len;
-    count = ch & 0x3F;
-    vbr = (ch & 0x80) != 0;
-    if (count <= 0 || ref_opus_packet_get_samples_per_frame(data0, 48000) * static_cast<opus_int32>(count) > 5760) {
-      return -4;
-    }
-    for (int p = (ch & 0x40) ? 255 : 0; p == 255;) {
-      if (len <= 0) {
-        return -4;
-      }
-      p = *data++;
-      len -= 1 + (p == 255 ? 254 : p);
-    }
+    p = *data++;
+    len -= 1 + (p == 255 ? 254 : p);
   }
   opus_int32 last_size = len;
   if (vbr) {
@@ -1651,9 +1649,8 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
   } else if (len < 0) {
     return -1;
   }
-  const bool packet_hybrid = !packet_celt && (toc & 0x60) == 0x60;
-  const int packet_mode = packet_celt ? opus_mode_celt_only : packet_hybrid ? opus_mode_hybrid
-                                                                            : opus_mode_silk_only;
+  const int packet_mode = packet_celt ? opus_mode_celt_only : (toc & 0x60) == 0x60 ? opus_mode_hybrid
+                                                                                   : opus_mode_silk_only;
   const int packet_bandwidth = ref_opus_packet_get_bandwidth(&toc);
   const int packet_frame_size = ref_opus_packet_get_samples_per_frame(&toc, st->Fs);
   const int packet_stream_channels = (toc & 0x4) != 0 ? 2 : 1;
@@ -1697,16 +1694,11 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
   }
   int nb_samples = decode_fec ? frame_size - packet_frame_size : 0;
   for (int i = 0; i < (decode_fec ? 1 : frame_count); i++) {
-    int ret;
-    if (direct) {
-      const int sample_offset = nb_samples * st->channels;
-      ret = celt_decode_with_ec(celt_dec, data, frame_lengths[i], pcm != nullptr ? pcm + sample_offset : nullptr,
-                                packet_frame_size, nullptr, pcm16 != nullptr ? pcm16 + sample_offset : nullptr);
-    } else if (frame_lengths[i] <= 1) {
-      ret = opus_conceal_frames(st, pcm + nb_samples * st->channels, packet_frame_size);
-    } else {
-      ret = opus_decode_frame_slice(st, data, frame_lengths[i], pcm + nb_samples * st->channels, frame_size - nb_samples, decode_fec ? 1 : 0);
-    }
+    const int sample_offset = nb_samples * st->channels;
+    const int ret = direct                  ? celt_decode_with_ec(celt_dec, data, frame_lengths[i], pcm != nullptr ? pcm + sample_offset : nullptr, packet_frame_size,
+                                                                  nullptr, pcm16 != nullptr ? pcm16 + sample_offset : nullptr)
+                    : frame_lengths[i] <= 1 ? opus_conceal_frames(st, pcm + sample_offset, packet_frame_size)
+                                            : opus_decode_frame_slice(st, data, frame_lengths[i], pcm + sample_offset, frame_size - nb_samples, decode_fec);
     if (ret < 0) {
       return ret;
     }
@@ -1806,19 +1798,14 @@ int opus_packet_get_nb_samples(const unsigned char* packet, int len, int Fs) noe
   if (!has_required_storage(packet, len)) {
     return OPUS_BAD_ARG;
   }
-  const auto packet_len = static_cast<opus_int32>(len);
-  if (packet_len < 1) {
+  if (len < 1) {
     return -1;
   }
-  const int code = packet[0] & 0x3;
-  if (code == 3 && packet_len < 2) {
-    return -4;
-  }
-  const int count = code == 0 ? 1 : code != 3 ? 2
-                                              : packet[1] & 0x3F;
+  const int count = packet_frame_count(packet, len);
   const auto samples = static_cast<opus_int64>(count) * ref_opus_packet_get_samples_per_frame(packet, Fs);
-  return samples < opus_int32_min || samples > opus_int32_max || samples * 25 > static_cast<opus_int64>(Fs) * 3 ? -4
-                                                                                                                : static_cast<int>(samples);
+  return count < 0 || samples < opus_int32_min || samples > opus_int32_max || samples * 25 > static_cast<opus_int64>(Fs) * 3
+             ? -4
+             : static_cast<int>(samples);
 }
 
 struct pitch_window_power {
@@ -2528,13 +2515,13 @@ struct silk_shape_state_FLP {
   float HarmShapeGain_smth, Tilt_smth;
 };
 
-static auto silk_short2float_array(float* out, const opus_int16* in, opus_int32 length) noexcept -> void;
+template <int Q> static void silk_Q_to_FLP(float*, const opus_int16*, int);
 struct silk_sample_history {
   std::array<opus_int16, 720> samples{};
   std::array<opus_uint8, 36> tags{};
 
   void unpack(float* values, std::size_t count) const noexcept {
-    silk_short2float_array(values, samples.data(), static_cast<opus_int32>(count));
+    silk_Q_to_FLP<0>(values, samples.data(), static_cast<int>(count));
     for (std::size_t byte = 0; byte < count / 20; ++byte) {
       const auto bits = tags[byte];
       if (bits == 0)
@@ -2785,17 +2772,10 @@ static inline void set_ref_encoder_defaults(OpusEncoder* st) {
 
 static unsigned char gen_toc(int mode, int framerate, int bandwidth, int channels) {
   const int period = std::bit_width(static_cast<unsigned>((399 + framerate) / framerate - 1));
-  unsigned char toc;
-  if (mode == opus_mode_silk_only) {
-    toc = static_cast<unsigned char>(((bandwidth - 1101) << 5) | ((period - 2) << 3));
-  } else if (mode == opus_mode_celt_only) {
-    const int tmp = std::max(0, bandwidth - 1102);
-    toc = static_cast<unsigned char>(0x80 | (tmp << 5) | (period << 3));
-  } else {
-    toc = static_cast<unsigned char>(0x60 | ((bandwidth - 1104) << 4) | ((period - 2) << 3));
-  }
-  toc |= static_cast<unsigned char>((channels == 2) << 2);
-  return toc;
+  const int config = mode == opus_mode_silk_only   ? ((bandwidth - 1101) << 5) | ((period - 2) << 3)
+                     : mode == opus_mode_celt_only ? 0x80 | (std::max(0, bandwidth - 1102) << 5) | (period << 3)
+                                                   : 0x60 | ((bandwidth - 1104) << 4) | ((period - 2) << 3);
+  return static_cast<unsigned char>(config | ((channels == 2) << 2));
 }
 
 template <int Channels> static void dc_reject(const opus_val16* in, opus_val16* out, opus_val32* hp_mem, int len, opus_int32 Fs) {
@@ -3173,14 +3153,11 @@ constexpr opus_val32 dtx_noise_energy_stability = .08f;
   }
 
   st->nb_no_activity_ms_Q1 += 2 * 1000 * frame_size / st->Fs;
-  if (st->nb_no_activity_ms_Q1 <= dtx_entry_ms_Q1) {
+  if (st->nb_no_activity_ms_Q1 > dtx_refresh_ms_Q1) {
+    st->nb_no_activity_ms_Q1 = dtx_entry_ms_Q1;
     return false;
   }
-  if (st->nb_no_activity_ms_Q1 <= dtx_refresh_ms_Q1) {
-    return true;
-  }
-  st->nb_no_activity_ms_Q1 = dtx_entry_ms_Q1;
-  return false;
+  return st->nb_no_activity_ms_Q1 > dtx_entry_ms_Q1;
 }
 
 [[nodiscard]] static bool encoder_is_in_dtx(const OpusEncoder* st) noexcept {
@@ -3292,9 +3269,7 @@ static inline void apply_voice_denoise_companion(VoiceDenoiseState& state, opus_
   }
   if (tocmode == opus_mode_silk_only && bw > 1103) {
     bw = 1103;
-  } else if (tocmode == opus_mode_celt_only && bw == 1102)
-    bw = 1101;
-  else if (tocmode == opus_mode_hybrid && bw <= 1104)
+  } else if (tocmode == opus_mode_hybrid && bw <= 1104)
     bw = 1104;
   const std::array<unsigned char, 49> empty_packet{gen_toc(tocmode, frame_rate, bw, st->stream_channels)};
   const std::array<opus_int16, 48> empty_frames{};
@@ -3401,8 +3376,8 @@ template <std::size_t Capacity>
   std::array<opus_res, Capacity> stage_storage;
   const auto physical_bytes = max_data_bytes;
   max_data_bytes = std::min(max_data_bytes, frame_budget.max_bytes);
-  opus_int32 range_storage_bytes = physical_bytes;
-  if (max_data_bytes < physical_bytes) {
+  auto range_storage_bytes = physical_bytes;
+  if (max_data_bytes != physical_bytes) {
     const opus_int64 debt_headroom_bits = std::max<opus_int32>(params.target_bits, 8) +
                                           std::min<opus_int32>(st->vbr_budget_reservoir_bits, 0);
     const opus_int64 complete_debt_capacity_bits = static_cast<opus_int64>(max_data_bytes) * 8 +
@@ -3738,13 +3713,11 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   if ((frame_size > st->Fs / 50 && (st->mode != opus_mode_silk_only)) || frame_size > 3 * st->Fs / 50) {
     return encode_multiframe_packet(st, pcm, frame_size, data, max_data_bytes, params, frame_budget);
   }
-  if (frame_size <= st->Fs / 50) {
-    if (st->channels == 1) {
-      return encode_single_frame_with_storage<encoder_short_stage_samples_per_channel>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget);
-    }
-    return encode_single_frame_with_storage<encoder_short_stage_samples_per_channel * celt_max_channels>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget);
+  if (frame_size > st->Fs / 50) {
+    return encode_single_frame_with_storage<encoder_max_stage_samples>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget);
   }
-  return encode_single_frame_with_storage<encoder_max_stage_samples>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget);
+  return st->channels == 1 ? encode_single_frame_with_storage<encoder_short_stage_samples_per_channel>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget)
+                           : encode_single_frame_with_storage<encoder_short_stage_samples_per_channel * celt_max_channels>(st, pcm, frame_size, data, max_data_bytes, params, frame_metrics, frame_budget);
 }
 
 static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, const frame_activity_metrics& metrics, bool broadband) noexcept;
@@ -7476,6 +7449,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const int LM = celt_frame_lm(frame_size);
   const int M = 1 << LM;
   const int N = M * celt_short_mdct_size;
+  const int frame_rate = celt_sample_rate / frame_size;
   const int CC = st->channels;
   const int C = st->stream_channels;
   auto [prefilter_mem, oldBandE, energyError] = make_celt_encoder_views(st);
@@ -7487,7 +7461,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   opus_val32 toneishness = 0, temporal_vbr, maxDepth;
   opus_val16 tone_frequency;
   celt_prefilter_result prefilter{};
-  int silence, isTransient = 0, transient_enabled, shortBlocks;
+  int silence, isTransient = 0, transient_enabled, shortBlocks, spectral_channels;
   opus_val16 tf_estimate = 0;
   int tf_chan = 0;
   int transient_mask = 0;
@@ -7516,7 +7490,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     const int nbFilledBytes = enc == nullptr ? 0 : (tell + 4) >> 3;
     nbCompressedBytes = std::min(nbCompressedBytes, 1275);
     if (st->vbr && st->bitrate != -1) {
-      vbr_rate = bitrate_to_bits(st->bitrate, celt_sample_rate, frame_size) << 3;
+      vbr_rate = st->bitrate / frame_rate << 3;
     } else if (st->bitrate != -1) {
       nbCompressedBytes = std::max(2, std::min(nbCompressedBytes, (static_cast<opus_int32>(st->bitrate * frame_size + (tell > 1 ? tell * celt_sample_rate : 0)) + 4 * celt_sample_rate) / (8 * celt_sample_rate)));
       if (enc != nullptr)
@@ -7524,7 +7498,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
     nbAvailableBytes = nbCompressedBytes - nbFilledBytes;
     effectiveBytes = st->vbr && st->bitrate != -1 ? vbr_rate >> (3 + 3) : nbAvailableBytes;
-    const opus_int32 rate_overhead = (40 * C + 20) * ((400 >> LM) - 50);
+    const opus_int32 rate_overhead = (40 * C + 20) * (frame_rate - 50);
     equiv_rate = (static_cast<opus_int32>(nbCompressedBytes) * 8 * 50 << (3 - LM)) - rate_overhead;
     if (st->bitrate != -1)
       equiv_rate = std::min(equiv_rate, st->bitrate - rate_overhead);
@@ -7578,6 +7552,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     st->prefilter_history_valid = true;
     common_source = C == 2 && CC == 2 &&
                     std::memcmp(in, in + N + overlap, static_cast<std::size_t>(N + overlap) * sizeof(celt_sig)) == 0;
+    spectral_channels = common_source ? 1 : C;
+    const int input_channels = common_source ? 1 : CC;
     constexpr int forward_scratch_offset = celt_max_channels * (celt_max_frame_samples + 2 * celt_default_nb_ebands);
     static_assert(forward_scratch_offset + celt_max_frame_samples <= frequency_capacity);
     auto* forward_scratch = freq + forward_scratch_offset;
@@ -7588,17 +7564,13 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     const int history_end = std::min(end, static_cast<int>(st->lastCodedBands));
     if (signal_bw_main && hybrid && transient_enabled && !silence && !isTransient && !weak_transient &&
         effectiveBytes >= 15 && transient_mask > 60 && history_end > start) {
-      const int spectral_channels = common_source ? 1 : C;
-      const int input_channels = common_source ? 1 : CC;
-      const bool reuse_long = CC == C && spectral_channels == 1;
-      if (reuse_long) {
+      have_long_spectrum = CC == C && spectral_channels == 1;
+      if (have_long_spectrum)
         compute_mdcts(0, in, freq, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
-        have_long_spectrum = true;
-      }
       const int saved_errno = errno;
       std::fenv_t environment;
       if (hold_codec_environment(environment)) {
-        if (!reuse_long)
+        if (!have_long_spectrum)
           compute_mdcts(0, in, freq, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
         const float previous_scale = st->consec_transient ? 0.5f * LM : 0.f;
         bool rising = false;
@@ -7611,7 +7583,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             predictable = predictable || celt_predictable_upper_envelope(freq + ch * N, start, end, M);
         if (predictable) {
           const double long_density = celt_upper_band_density(freq, start, history_end, M, spectral_channels, N);
-          auto* short_spectrum = reuse_long ? freq + N : freq;
+          auto* short_spectrum = have_long_spectrum ? freq + N : freq;
           compute_mdcts(M, in, short_spectrum, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
           isTransient = celt_upper_band_density(short_spectrum, start, history_end, M, spectral_channels, N) < long_density;
         }
@@ -7643,8 +7615,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     auto* second_mdct_bandLogE = second_mdct_bandE + nbEBands * CC;
     if (second_mdct) {
       if (!have_long_spectrum)
-        compute_mdcts(0, in, freq, common_source ? 1 : C, common_source ? 1 : CC, LM, st->upsample, forward_scratch);
-      compute_band_energies_and_normalise(freq, second_mdct_bandE, second_mdct_bandLogE, start, end, common_source ? 1 : C, LM, nullptr, nullptr, false, false);
+        compute_mdcts(0, in, freq, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
+      compute_band_energies_and_normalise(freq, second_mdct_bandE, second_mdct_bandLogE, start, end, spectral_channels, LM, nullptr, nullptr, false, false);
     }
     auto* energy_prefix = forward_scratch + celt_max_frame_samples;
     static_assert(forward_scratch_offset + celt_max_frame_samples + 2 * celt_default_nb_ebands <= frequency_capacity);
@@ -7657,7 +7629,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         in[i] = .5f * in[i] + .5f * in[N + overlap + i];
       compute_mdcts(0, in, freq, 1, 1, LM, 1, forward_scratch);
     } else if (shortBlocks != 0 || !have_long_spectrum) {
-      compute_mdcts(shortBlocks, in, freq, common_source ? 1 : C, common_source ? 1 : CC, LM, st->upsample, forward_scratch);
+      compute_mdcts(shortBlocks, in, freq, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
     }
     if (CC == 2 && C == 1) {
       tf_chan = 0;
@@ -7730,19 +7702,19 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 
   const std::array<int, celt_default_nb_ebands> no_tf_change{};
   const int analyzed_dual_stereo = C == 2 && LM != 0 ? stereo_analysis_tf(X, LM, N, analyzed_intensity, 0, no_tf_change.data()) : 0;
-  const int tf_coupled_end = C == 2 && analyzed_dual_stereo == 0 && empty_channel[0] == empty_channel[1] && !common_source ? analyzed_intensity : 0;
+  const bool shared_stereo = C == 2 && empty_channel[0] == empty_channel[1] && !common_source;
   int tf_select = 0;
   if (enable_tf_analysis) {
-    tf_select = tf_analysis(end, isTransient, tf_res.data(), X, N, LM, tf_estimate, tf_chan, tf_coupled_end, bandE, C == 2 && empty_channel[0] == empty_channel[1] && !common_source ? analyzed_intensity : -1);
+    tf_select = tf_analysis(end, isTransient, tf_res.data(), X, N, LM, tf_estimate, tf_chan, shared_stereo && analyzed_dual_stereo == 0 ? analyzed_intensity : 0, bandE, shared_stereo ? analyzed_intensity : -1);
   } else if (hybrid && effectiveBytes < 15 && st->silk_info.signalType != 2) {
     std::fill_n(tf_res.data(), static_cast<std::size_t>(end), weak_transient || preserve_hybrid_tf_time_support ? 1 : 0);
     tf_select = preserve_hybrid_tf_time_support ? 0 : isTransient;
   } else if (hybrid) {
     std::fill_n(tf_res.data(), static_cast<std::size_t>(end), isTransient);
   } else {
-    std::fill_n(tf_res.data(), static_cast<std::size_t>(end), (st->lowrate_refinement || (((!hybrid && st->stereo_policy_celt) || protect_transients) && isTransient)) ? 1 : 0);
+    std::fill_n(tf_res.data(), static_cast<std::size_t>(end), (st->lowrate_refinement || ((st->stereo_policy_celt || protect_transients) && isTransient)) ? 1 : 0);
   }
-  const int input_spread = !hybrid && !silence ? celt_input_spreading_decision(X, start, end, common_source ? 1 : C, N, LM, input_spread_counts) : 2;
+  const int input_spread = !hybrid && !silence ? celt_input_spreading_decision(X, start, end, spectral_channels, N, LM, input_spread_counts) : 2;
   auto* error = bandLogE2;
   for_each_celt_band(st, [&](int index) {
     if (std::fabs(bandLogE[index] - oldBandE[index]) < 2.f) {
@@ -7837,7 +7809,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               return tf != 0;
             }))
           dual_stereo = stereo_analysis_tf(X, LM, N, analyzed_intensity, isTransient, tf_res.data(), tf_basis_choice);
-        if (dual_stereo != tf_basis_dual_stereo && !common_source && empty_channel[0] == empty_channel[1]) {
+        if (dual_stereo != tf_basis_dual_stereo && shared_stereo) {
           tf_basis_dual_stereo = dual_stereo;
           tf_select = tf_analysis(end, isTransient, energy_stage_tf.data(), X, N, LM, tf_estimate, tf_chan, tf_basis_dual_stereo == 0 ? analyzed_intensity : 0, bandE, analyzed_intensity);
           restore_energy_stage();
@@ -7845,11 +7817,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           continue;
         }
       }
-      st->intensity = analyzed_intensity;
-      if (empty_channel[0] != empty_channel[1] || common_source) {
-        st->intensity = start;
+      st->intensity = shared_stereo ? analyzed_intensity : start;
+      if (!shared_stereo)
         dual_stereo = 0;
-      }
     }
     int alloc_trim = 5;
     if (tell + (6 << 3) <= (total_bits << 3) - total_boost) {
@@ -7877,20 +7847,20 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                                                st->stereo_saving, tot_boost, maxDepth, temporal_vbr, st->content_vbr, tf_estimate);
       if (!hybrid) {
         if (C == 1 && st->bitrate <= low_rate_tonal_celt_max_bps && toneishness > low_rate_tonal_celt_min_tone) {
-          target += bitrate_to_bits(low_rate_tonal_celt_boost_bps, celt_sample_rate, frame_size) << 3;
+          target += low_rate_tonal_celt_boost_bps / frame_rate << 3;
         }
         if (C == 1 && st->midrate_quality_boost_bps > 0) {
-          target += bitrate_to_bits(st->midrate_quality_boost_bps, celt_sample_rate, frame_size) << 3;
+          target += st->midrate_quality_boost_bps / frame_rate << 3;
         }
       } else {
         if (st->high_z_tonal_Q7 > 64 && st->silk_info.bitrateBps >= 56000 && st->silk_info.bitrateBps < 80000) {
-          target += bitrate_to_bits(5000, celt_sample_rate, frame_size) << 3;
+          target += 5000 / frame_rate << 3;
         }
         const opus_val32 tone_gate = st->silk_info.bitrateBps >= 48000 ? .99f : .80f;
         if (C == 2 && st->silk_info.bitrateBps >= 32000 && st->silk_info.offset < 100 && toneishness > tone_gate) {
           const opus_int32 residual_celt_bps = st->silk_info.bitrateBps - st->silk_info.actualSilkBps;
           if (residual_celt_bps > st->bitrate) {
-            target += bitrate_to_bits(residual_celt_bps - st->bitrate, celt_sample_rate, frame_size) << 3;
+            target += (residual_celt_bps - st->bitrate) / frame_rate << 3;
           }
         }
       }
@@ -12911,12 +12881,6 @@ static auto silk_float2short_array(opus_int16* out, const float* in, opus_int32 
   }
 }
 
-static auto silk_short2float_array(float* out, const opus_int16* in, opus_int32 length) noexcept -> void {
-  for (opus_int32 i = 0; i < length; ++i) {
-    out[i] = static_cast<float>(in[i]);
-  }
-}
-
 [[nodiscard]] constexpr auto silk_log2(double x) noexcept -> float {
   return static_cast<float>(3.32192809488736 * std::log10(x));
 }
@@ -13246,7 +13210,7 @@ struct silk_nsq_block {
   opus_int16* xq;
   opus_int32* sLTP_Q15;
   const opus_int16 *a_Q12, *b_Q14, *AR_Q13;
-  opus_int32 harm, lf_shp, gain_Q16;
+  opus_int32 harm, lf_shp, gain_Q10;
   int length, signalType, lag, tilt, lambda_Q10, offset_Q10, order, ar_order;
   bool fixed;
 };
@@ -13258,7 +13222,6 @@ static void silk_nsq_plain_block(const silk_nsq_block& b) {
   const auto lf_high = static_cast<opus_int64>(b.lf_shp) >> 16;
   auto* shp_lag_ptr = &NSQ->sLTP_shp_Q14[NSQ->sLTP_shp_buf_idx - b.lag + 3 / 2];
   auto* pred_lag_ptr = &b.sLTP_Q15[NSQ->sLTP_buf_idx - b.lag + 5 / 2];
-  const opus_int32 Gain_Q10 = b.gain_Q16 >> 6;
   auto* psLPC_Q14 = &NSQ->sLPC_Q14[16 - 1];
   for (int i = 0; i < b.length; i++) {
     NSQ->rand_seed = silk_next_rand_seed(NSQ->rand_seed);
@@ -13285,7 +13248,7 @@ static void silk_nsq_plain_block(const silk_nsq_block& b) {
     const auto s = silk_nsq_build_sample(q_Q10, NSQ->rand_seed, saturating_left_shift<1>(LTP_pred_Q13), saturating_left_shift<4>(LPC_pred_Q10),
                                          b.x_Q10[i], saturating_left_shift<2>(n_AR_Q12), saturating_left_shift<2>(n_LF_Q12));
     b.pulses[i] = delayed_pulse_from_q10(q_Q10);
-    b.xq[i] = scale_and_saturate_q14<8>(s.xq_Q14, Gain_Q10);
+    b.xq[i] = scale_and_saturate_q14<8>(s.xq_Q14, b.gain_Q10);
     *++psLPC_Q14 = s.xq_Q14;
     NSQ->sDiff_shp_Q14 = s.Diff_Q14;
     NSQ->sLF_AR_shp_Q14 = s.LF_AR_Q14;
@@ -13352,7 +13315,6 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
   const auto lf_high = static_cast<opus_int64>(b.lf_shp) >> 16;
   auto* shp_lag_ptr = &NSQ->sLTP_shp_Q14[NSQ->sLTP_shp_buf_idx - b.lag + 3 / 2];
   auto* pred_lag_ptr = &b.sLTP_Q15[NSQ->sLTP_buf_idx - b.lag + 5 / 2];
-  const opus_int32 Gain_Q10 = b.gain_Q16 >> 6;
   for (int i = 0; i < b.length; i++) {
     const auto input_Q10 = b.x_Q10[i];
     opus_int32 LTP_pred_Q14 = 0, n_LTP_Q14 = 0;
@@ -13506,7 +13468,7 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
       psDD->RandState[*smpl_buf_idx] = psDD->Seed;
       psDD->RD_Q10 = selected_costs[k];
     }
-    delayedGain_Q10[*smpl_buf_idx] = Gain_Q10;
+    delayedGain_Q10[*smpl_buf_idx] = b.gain_Q10;
   }
   for (int k = 0; k < N; k++)
     psDelDec[k].copy_lpc_history(psDelDec[k], b.length);
@@ -13647,7 +13609,7 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
       }
     }
     const silk_nsq_block block{NSQ, x_sc_Q10, pulses - prefix, pxq - prefix, sLTP_Q15.data(), A_Q12, &prepared.ltp[k * 5], &prepared.shaping[k * 24],
-                               silk_pack_harm_shape_gain(prepared.harmonic[k]), prepared.low_frequency[k], Gains_Q16[k],
+                               silk_pack_harm_shape_gain(prepared.harmonic[k]), prepared.low_frequency[k], Gains_Q16[k] >> 6,
                                subfr_length, psIndices->signalType, lag, prepared.tilt[k], Lambda_Q10, offset_Q10, psEncC->predictLPCOrder,
                                psEncC->shapingLPCOrder, fixed};
 #if defined(OPUSCPP_SIMD_NEON) && defined(__clang__)
@@ -15234,7 +15196,7 @@ static void silk_prepare_pitch_frames(const float* frame, int Fs_kHz, std::span<
     } else {
       silk_resampler_down2_3(filter_state.data(), resample_workspace.data(), resample_workspace.data(), frame_length);
     }
-    silk_short2float_array(frame_8kHz.data(), resample_workspace.data(), static_cast<int>(frame_8kHz.size()));
+    silk_Q_to_FLP<0>(frame_8kHz.data(), resample_workspace.data(), static_cast<int>(frame_8kHz.size()));
   }
   zero_n_items(filter_state.data(), 2);
   silk_downsample_by2<false>(resample_workspace.data(), filter_state.data(), resample_workspace.data(), nullptr, static_cast<int>(frame_8kHz.size()));
@@ -15288,13 +15250,11 @@ static int silk_encode_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FL
       const int zero_padding_blocks = frames == 1 && (channel.enabled & 8) ? 3 : sparse_padding && frame == 2 ? 1
                                                                                                               : 0;
       auto* coded_pulses = channel.pulses[static_cast<std::size_t>(frame)].data();
-      silk_entropy_context context{state};
       if (price) {
+        silk_entropy_context context{state};
         silk_encode_indices_and_pulses(&context, std::as_const(indices), range_encoder, cond_coding, coded_pulses, true, zero_padding_blocks);
       } else {
-        silk_encode_indices_and_pulses(&context, indices, range_encoder, cond_coding, coded_pulses, true, zero_padding_blocks);
-        state.ec_prevLagIndex = context.ec_prevLagIndex;
-        state.ec_prevSignalType = context.ec_prevSignalType;
+        silk_encode_indices_and_pulses(&state, indices, range_encoder, cond_coding, coded_pulses, true, zero_padding_blocks);
       }
     }
   }
@@ -15302,7 +15262,7 @@ static int silk_encode_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FL
 }
 
 static bool silk_fund_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP* states, const silk_EncControlStruct& control,
-                                   funded_lbrr_packet* funding) {
+                                   funded_lbrr_packet* funding, const opus_uint8* header_icdf) {
   auto& lbrr = *encoder->lbrr;
   if (funding == nullptr || funding->available_bits <= 0 || states[0].sCmn.nFramesPerPacket != 1 ||
       lbrr.frames_per_packet != 1 || lbrr.channels_in_packet != control.nChannelsInternal)
@@ -15310,19 +15270,16 @@ static bool silk_fund_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP
   std::array<unsigned char, 1275> storage{};
   ec_enc price;
   ec_enc_init(&price, storage.data(), storage.size());
-  const std::array<opus_uint8, 2> icdf{
-      static_cast<opus_uint8>(256 - (256 >> (2 * control.nChannelsInternal))), 0};
-  ec_enc_icdf(&price, 0, icdf.data(), 8);
+  ec_enc_icdf(&price, 0, header_icdf, 8);
   const int start = ec_tell(&price);
   const int start_frac = ec_tell_frac(&price);
   silk_encode_pending_lbrr(encoder, states, control, &price, true);
   const int fractional_cost = ec_tell_frac(&price) - start_frac;
-  const int integer_cost = ec_tell(&price) - start;
   const int bytes = (fractional_cost + 63) / 64;
   if (price.error || fractional_cost <= 0 || bytes * 8 > funding->available_bits ||
       bytes * 8 + control.maxBits + funding->celt_reserve_bits > funding->physical_bits)
     return false;
-  funding->prefix_bits = integer_cost;
+  funding->prefix_bits = ec_tell(&price) - start;
   funding->prefix_frac = fractional_cost;
   funding->reserved_bytes = bytes;
   return true;
@@ -15362,59 +15319,52 @@ static auto silk_pack_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP
                         channel.indices[1].GainsIndices[0] <= 1;
   if (!sparsify)
     return {false, pad};
-  constexpr int frame_samples = 320, subframe_samples = 80;
-  std::array<opus_int8, 3 * frame_samples> selected{};
-  const auto original_at = [&](int index) {
-    return channel.pulses[index / frame_samples][index % frame_samples];
-  };
-  for (int index = 0; index < 3 * subframe_samples; ++index)
-    selected[index] = original_at(index);
-  const auto copy_first_nonzero = [&](int begin, int end, int count) {
+  constexpr int subframe_samples = 80;
+  const auto& original = channel.pulses;
+  decltype(channel.pulses) selected{};
+  std::copy_n(original[0].begin(), 3 * subframe_samples, selected[0].begin());
+  const auto copy_first_nonzero = [&](int frame, int begin, int end, int count) {
     for (int index = begin; index < end && count > 0; ++index) {
-      const auto pulse = original_at(index);
+      const auto pulse = original[frame][index];
       if (pulse) {
-        selected[index] = pulse;
+        selected[frame][index] = pulse;
         --count;
       }
     }
   };
-  copy_first_nonzero(3 * subframe_samples, 4 * subframe_samples, 9);
+  copy_first_nonzero(0, 3 * subframe_samples, 4 * subframe_samples, 9);
   for (int index = 4 * subframe_samples - 1, count = 5; index >= 3 * subframe_samples && count > 0; --index) {
-    const auto pulse = original_at(index);
-    if (pulse && !selected[index]) {
-      selected[index] = pulse;
+    const auto pulse = original[0][index];
+    if (pulse && !selected[0][index]) {
+      selected[0][index] = pulse;
       --count;
     }
   }
-  for (int index = frame_samples; index < frame_samples + subframe_samples; ++index)
-    selected[index] = original_at(index);
-  copy_first_nonzero(frame_samples + subframe_samples, frame_samples + 2 * subframe_samples, 5);
+  std::copy_n(original[1].begin(), subframe_samples, selected[1].begin());
+  copy_first_nonzero(1, subframe_samples, 2 * subframe_samples, 5);
   const auto copy_nearest = [&](int target) {
     int selected_index = -1;
-    for (int index = frame_samples + subframe_samples; index < frame_samples + 2 * subframe_samples; ++index)
-      if (original_at(index) && (selected_index < 0 || std::pair{std::abs(index - target), index} <
+    for (int index = subframe_samples; index < 2 * subframe_samples; ++index)
+      if (original[1][index] && (selected_index < 0 || std::pair{std::abs(index - target), index} <
                                                            std::pair{std::abs(selected_index - target), selected_index}))
         selected_index = index;
     if (selected_index >= 0)
-      selected[selected_index] = original_at(selected_index);
+      selected[1][selected_index] = original[1][selected_index];
   };
-  copy_nearest(frame_samples + subframe_samples + 3 * subframe_samples / 4);
-  copy_nearest(frame_samples + subframe_samples + 4 * subframe_samples / 5);
-  copy_first_nonzero(frame_samples + 2 * subframe_samples - subframe_samples / 10,
-                     frame_samples + 2 * subframe_samples, 1);
-  copy_first_nonzero(2 * frame_samples, 2 * frame_samples + subframe_samples, 1);
-  for (int frame = 0; frame < 3; ++frame)
-    std::copy_n(selected.begin() + frame * frame_samples, frame_samples, channel.pulses[frame].begin());
+  copy_nearest(subframe_samples + 3 * subframe_samples / 4);
+  copy_nearest(subframe_samples + 4 * subframe_samples / 5);
+  copy_first_nonzero(1, 2 * subframe_samples - subframe_samples / 10, 2 * subframe_samples, 1);
+  copy_first_nonzero(2, 0, subframe_samples, 1);
+  channel.pulses = selected;
   return {true, pad};
 }
 
-static int silk_encode_previous_lbrr(silk_encoder* encoder, silk_encoder_state_FLP* states, const silk_EncControlStruct& control, ec_enc* range_encoder, int& packet_has_lbrr) {
+static int silk_encode_previous_lbrr(silk_encoder* encoder, silk_encoder_state_FLP* states, const silk_EncControlStruct& control, ec_enc* range_encoder, int& packet_has_lbrr, bool unfunded, bool headroom) {
   auto& lbrr = *encoder->lbrr;
   const int frames = states[0].sCmn.nFramesPerPacket;
-  const int original_average_bits = lbrr.average_bits;
-  const auto packed_lbrr = silk_pack_pending_lbrr(encoder, states, control);
+  const auto packed_lbrr = unfunded ? silk_lbrr_pack_result{} : silk_pack_pending_lbrr(encoder, states, control);
   const int start_bits = ec_tell(range_encoder);
-  packet_has_lbrr = silk_encode_pending_lbrr(encoder, states, control, range_encoder, false, packed_lbrr.pad);
+  packet_has_lbrr = unfunded ? 0 : silk_encode_pending_lbrr(encoder, states, control, range_encoder, false, packed_lbrr.pad);
   auto& saved = lbrr.channels[1].sealed;
   const auto& common = states[0].sCmn;
   if (encoder->nChannelsAPI == 1 && control.nChannelsInternal == 1 && frames == 3 && common.fs_kHz == 16 &&
@@ -15426,10 +15376,9 @@ static int silk_encode_previous_lbrr(silk_encoder* encoder, silk_encoder_state_F
   for (auto& channel : lbrr.channels)
     channel.flags = 0;
   const int current_bits = ec_tell(range_encoder) - start_bits;
-  lbrr.average_bits = current_bits < 10 ? 0 : lbrr.average_bits < 10 ? current_bits
-                                                                     : (lbrr.average_bits + current_bits) / 2;
-  if (packed_lbrr.sparsified)
-    lbrr.average_bits = original_average_bits;
+  if (headroom || !packed_lbrr.sparsified)
+    lbrr.average_bits = headroom || current_bits < 10 ? 0 : lbrr.average_bits < 10 ? current_bits
+                                                                                   : (lbrr.average_bits + current_bits) / 2;
   lbrr.frames_per_packet = frames;
   lbrr.channels_in_packet = control.nChannelsInternal;
   return current_bits;
@@ -15671,7 +15620,6 @@ struct silk_lpc_model_context {
 
 template <bool SearchHalfFit, class State>
 static bool silk_find_LPC_FLP(State*, opus_int16[], const float[], float);
-template <int Q> static void silk_Q_to_FLP(float*, const opus_int16*, int);
 template <int Q, class Out> static void silk_FLP_to_Q(Out*, const float*, int);
 
 static bool silk_lbrr_frame_cost_less(const silk_encoder_state& common, const SideInfoIndices& first_indices,
@@ -15716,9 +15664,7 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
   lbrr->flags |= 1 << frame;
   lbrr->indices[frame] = original_indices;
   auto& indices = lbrr->indices[frame];
-  if (indices.signalType == 0) {
-    indices.signalType = 1;
-  }
+  indices.signalType = std::max<opus_uint8>(indices.signalType, 1);
   const bool conditional_lbrr = frame > 0 && ((lbrr->flags >> (frame - 1)) & 1) != 0;
   const auto* starting_history = conditional_lbrr ? &lbrr->nsq : &pre_frame_nsq;
   auto model_gain_index = conditional_lbrr ? silk_lbrr_model_gain_index(lbrr->nsq.prev_gain_Q16) : original_last_gain_index;
@@ -16736,7 +16682,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
     silk_biquad_alt_stride1(input_buffer + 1, B_Q28.data(), A_Q28.data(), low_pass.In_LP_State.data(), input_buffer + 1,
                             psEnc->sCmn.frame_length);
   }
-  silk_short2float_array(x_frame + lookahead, input_buffer + 1, psEnc->sCmn.frame_length);
+  silk_Q_to_FLP<0>(x_frame + lookahead, input_buffer + 1, psEnc->sCmn.frame_length);
   for (int i = 0; i < 8; i++) {
     x_frame[lookahead + i * (psEnc->sCmn.frame_length >> 3)] += (1 - (i & 2)) * 1e-6f;
   }
@@ -17075,6 +17021,11 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
     encControl->payloadSize_ms = 10;
     encControl->complexity = 0;
   }
+  const bool funded_generate = funding != nullptr && funding->generate;
+  const int lbrr_mode = (prefillFlag ? 0 : encControl->LBRR_coded ? 1
+                                       : funded_generate          ? 2
+                                                                  : 0) |
+                        (funded_generate && funding->supplemental ? 8 : 0);
   for (int n = 0; n < encControl->nChannelsInternal; ++n) {
     silk_control_encoder(&state_Fxx[n], encControl, psEnc->allowBandwidthSwitch, n == 1 ? state_Fxx[0].sCmn.fs_kHz : 0);
     if (psEnc->lbrr == nullptr)
@@ -17084,17 +17035,9 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
     if (state_Fxx[n].sCmn.first_frame_after_reset || duration_changed) {
       lbrr.flags = 0;
     }
-    const int previously_enabled = encControl->LBRR_coded ? (lbrr.enabled & 3) == 1 : (lbrr.enabled & 3) == 2;
-    lbrr.enabled = (lbrr.enabled & 4) | (prefillFlag ? 0 : encControl->LBRR_coded                ? 1
-                                                       : funding != nullptr && funding->generate ? 2
-                                                                                                 : 0) |
-                   (funding != nullptr && funding->generate && funding->supplemental ? 8 : 0);
-    if (lbrr.enabled & 3) {
-      const int initial_gain = 7;
-      const int minimum_gain = initial_gain - 4;
-      lbrr.gain_increase =
-          previously_enabled ? std::max(initial_gain - encControl->packetLossPercentage / 5, minimum_gain) : initial_gain;
-    }
+    if (lbrr_mode & 3)
+      lbrr.gain_increase = (lbrr.enabled & 3) == (lbrr_mode & 3) ? std::max(7 - encControl->packetLossPercentage / 5, 3) : 7;
+    lbrr.enabled = (lbrr.enabled & 4) | lbrr_mode;
   }
   const auto lbrr_gain_reduction = [&](int n, int stereo_reduction) {
     const auto& state = state_Fxx[n].sCmn;
@@ -17171,36 +17114,28 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
       if (state_Fxx[0].sCmn.nFramesEncoded == 0 && !prefillFlag) {
         const std::array<opus_uint8, 2> icdf{
             static_cast<opus_uint8>(256 - (256 >> ((state_Fxx[0].sCmn.nFramesPerPacket + 1) * encControl->nChannelsInternal))), 0};
-        if (psEnc->lbrr != nullptr && headroom_pending && !silk_fund_pending_lbrr(psEnc, state_Fxx, *encControl, funding)) {
-          for (auto& channel : psEnc->lbrr->channels)
-            channel.flags = 0;
-        }
+        const bool unfunded =
+            psEnc->lbrr != nullptr && headroom_pending && !silk_fund_pending_lbrr(psEnc, state_Fxx, *encControl, funding, icdf.data());
         ec_enc_icdf(psRangeEnc, 0, icdf.data(), 8);
         if (psEnc->lbrr != nullptr) {
-          coded_prefix_bits = silk_encode_previous_lbrr(psEnc, state_Fxx, *encControl, psRangeEnc, packet_has_lbrr);
-          if (headroom_pending)
-            psEnc->lbrr->average_bits = 0;
-          if (funding != nullptr && funding->generate) {
-            for (int channel = 0; channel < encControl->nChannelsInternal; ++channel) {
-              if (!((packet_has_lbrr >> channel) & 1)) {
-                auto& lbrr_channel = psEnc->lbrr->channels[static_cast<std::size_t>(channel)];
-                if (headroom_pending)
-                  lbrr_channel.gain_increase = 7;
-                lbrr_channel.gain_increase += lbrr_gain_reduction(channel, 0);
-              }
+          coded_prefix_bits =
+              silk_encode_previous_lbrr(psEnc, state_Fxx, *encControl, psRangeEnc, packet_has_lbrr, unfunded, headroom_pending);
+          for (int channel = 0; channel < encControl->nChannelsInternal; ++channel) {
+            if (funded_generate && !((packet_has_lbrr >> channel) & 1)) {
+              auto& gain_increase = psEnc->lbrr->channels[static_cast<std::size_t>(channel)].gain_increase;
+              gain_increase = (headroom_pending ? 7 : gain_increase) + lbrr_gain_reduction(channel, 0);
             }
           }
         }
       }
       silk_HP_variable_cutoff(state_Fxx);
       auto& state0 = state_Fxx[0].sCmn;
-      const opus_int32 lbrr_bits = coded_prefix_bits;
-      const opus_int32 target_lbrr_bits = !prefillFlag && psEnc->lbrr != nullptr ? psEnc->lbrr->average_bits : lbrr_bits;
+      const opus_int32 target_lbrr_bits = !prefillFlag && psEnc->lbrr != nullptr ? psEnc->lbrr->average_bits : coded_prefix_bits;
       const opus_int32 frameBits =
           std::max<opus_int32>(0, encControl->bitRate * encControl->payloadSize_ms / 1000 - target_lbrr_bits) / state0.nFramesPerPacket;
       opus_int32 TargetRate_bps = frameBits * (encControl->payloadSize_ms == 10 ? 100 : 50) - 2 * psEnc->nBitsExceeded;
       if (!prefillFlag && state0.nFramesEncoded > 0) {
-        const opus_int32 bitsBalance = ec_tell(psRangeEnc) - lbrr_bits - frameBits * state0.nFramesEncoded;
+        const opus_int32 bitsBalance = ec_tell(psRangeEnc) - coded_prefix_bits - frameBits * state0.nFramesEncoded;
         TargetRate_bps -= 2 * bitsBalance;
       }
       TargetRate_bps = std::clamp(TargetRate_bps, std::min(5000, encControl->bitRate),
@@ -17285,12 +17220,9 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
       if (*nBytesOut > 0 && state0.nFramesEncoded == state0.nFramesPerPacket) {
         int flags = 0;
         for (int n = 0; n < encControl->nChannelsInternal; ++n) {
-          for (int i = 0; i < state_Fxx[n].sCmn.nFramesPerPacket; ++i) {
-            flags = wrap_shift_left(flags, 1);
-            flags |= state_Fxx[n].sCmn.VAD_flags[i];
-          }
-          flags = wrap_shift_left(flags, 1);
-          flags |= (packet_has_lbrr >> n) & 1;
+          for (int i = 0; i < state_Fxx[n].sCmn.nFramesPerPacket; ++i)
+            flags = wrap_shift_left(flags, 1) | state_Fxx[n].sCmn.VAD_flags[i];
+          flags = wrap_shift_left(flags, 1) | ((packet_has_lbrr >> n) & 1);
         }
         ec_enc_patch_initial_bits(psRangeEnc, flags, (state0.nFramesPerPacket + 1) * encControl->nChannelsInternal);
         if (funding != nullptr && funding->reserved_bytes > 0) {
