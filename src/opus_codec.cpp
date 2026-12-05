@@ -1056,31 +1056,27 @@ template <int History, int Lpc>
 struct silk_nsq_storage {
   opus_int16 xq[History];
   opus_int32 sLTP_shp_Q14[History], sLPC_Q14[Lpc], sAR2_Q14[24], sLF_AR_shp_Q14, sDiff_shp_Q14;
-  int lagPrev, sLTP_buf_idx, sLTP_shp_buf_idx;
-  opus_int32 rand_seed, prev_gain_Q16;
-  int rewhite_flag;
+  int lagPrev;
+  opus_int32 prev_gain_Q16;
 };
-using silk_nsq_state = silk_nsq_storage<640, 96>;
+using silk_nsq_state_storage = silk_nsq_storage<640, 96>;
+struct silk_nsq_state : silk_nsq_state_storage {
+  int sLTP_buf_idx, sLTP_shp_buf_idx;
+  opus_int32 rand_seed;
+};
 using silk_nsq_history = silk_nsq_storage<320, 16>;
-static_assert(sizeof(silk_nsq_history) == 2112);
-static_assert(sizeof(silk_nsq_history) - offsetof(silk_nsq_history, sAR2_Q14) == sizeof(silk_nsq_state) - offsetof(silk_nsq_state, sAR2_Q14));
+static_assert(sizeof(silk_nsq_history) == 2096);
+static_assert(sizeof(silk_nsq_history) - offsetof(silk_nsq_history, sAR2_Q14) == sizeof(silk_nsq_state_storage) - offsetof(silk_nsq_state_storage, sAR2_Q14));
 
-template <class Target, class Source>
-static void silk_nsq_transfer(Target& target, const Source& source, std::size_t skip = 0) noexcept {
+template <int TH, int TL, int SH, int SL, class Target = silk_nsq_storage<TH, TL>, class Source = silk_nsq_storage<SH, SL>>
+static void silk_nsq_transfer(silk_nsq_storage<TH, TL>& target, const silk_nsq_storage<SH, SL>& source, bool keep_ar = true) noexcept {
+  const std::size_t skip = keep_ar ? 0 : sizeof(target.sAR2_Q14);
   copy_n_items(source.xq, 320, target.xq);
   copy_n_items(source.sLTP_shp_Q14, 320, target.sLTP_shp_Q14);
   copy_n_items(source.sLPC_Q14, 16, target.sLPC_Q14);
   std::memcpy(reinterpret_cast<std::byte*>(&target) + offsetof(Target, sAR2_Q14) + skip,
               reinterpret_cast<const std::byte*>(&source) + offsetof(Source, sAR2_Q14) + skip,
               sizeof(Target) - offsetof(Target, sAR2_Q14) - skip);
-}
-
-static void silk_nsq_load(silk_nsq_state& state, const silk_nsq_history& history) noexcept {
-  silk_nsq_transfer(state, history);
-}
-
-static void silk_nsq_store(silk_nsq_history& history, const silk_nsq_state& state, bool keep_ar = true) noexcept {
-  silk_nsq_transfer(history, state, keep_ar ? 0 : sizeof(history.sAR2_Q14));
 }
 
 struct silk_VAD_state {
@@ -2394,9 +2390,6 @@ constexpr int silk_ltp_row_offset(int row) noexcept {
   return row * (2 * silk_ltp_order + 1 - row) / 2;
 }
 
-static void silk_VQ_WMat_EC_c(opus_uint8* ind, opus_int32* res_nrg_Q15, opus_int32* rate_dist_Q8, int* gain_Q7, const opus_int32* XX_Q17, const opus_int32* xX_Q17, const opus_int8* cb_Q7, const opus_uint8* cb_gain_Q7, const opus_uint8* cl_Q5, const int subfr_len, const opus_int32 max_gain_Q7, const int L);
-static void silk_NLSF_VQ(opus_int32 err_Q24[], const opus_int16 in_Q15[], const opus_uint8 pCB_Q8[], const opus_int16 pWght_Q9[], const int LPC_order);
-static opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<const opus_int16, 16> nlsf_Q15, const opus_uint8* cb_Q8, const opus_int16* cb_wght_Q9, std::span<const opus_int16, 16> w_Q2, const opus_int32 bound, const opus_uint8* minimum_remaining_rate, std::span<const opus_uint8, 16> pred_coef_Q8, std::span<const opus_int16, 16> ec_ix, const opus_uint8 ec_rates_Q5[], const int quant_step_size_Q16, const opus_int16 inv_quant_step_size_Q6, const opus_int32 mu_Q20, const opus_int16 order);
 static opus_int32 silk_lin2log(const opus_int32 inLin);
 static void silk_control_SNR(silk_encoder_state* psEncC, opus_int32 TargetRate_bps);
 struct silk_shape_state_FLP {
@@ -8421,9 +8414,20 @@ static void pitch_whiten(opus_val16* x_lp, int len) {
   celt_fir5(x_lp, lpc2.data(), len);
 }
 
-static void celt_slide_decode_history(const celt_decoder_views& decoder, int channels, int N) {
-  for (int channel = 0; channel < channels; ++channel)
-    move_n_items(decoder.decode_mem[channel] + N, static_cast<std::size_t>(celt_decode_buffer_size - N + celt_default_overlap / 2), decoder.decode_mem[channel]);
+static void celt_slide_decode_history(CeltDecoderInternal* st, const celt_decoder_views& decoder, int N, opus_val32* etmp) {
+  constexpr auto overlap = celt_default_overlap;
+  constexpr auto H = celt_decode_buffer_size;
+  for (int channel = 0; channel < st->channels; ++channel) {
+    auto* stored = decoder.decode_mem[channel];
+    if (st->last_frame_type == 3) {
+      comb_filter(etmp, stored + H, st->postfilter_period_old, st->postfilter_period, overlap,
+                  -st->postfilter_gain_old, -st->postfilter_gain, st->postfilter_tapset_old, st->postfilter_tapset, 0);
+      for (int i = 0; i < overlap / 2; ++i)
+        stored[H + i] =
+            (celt_tables.window[i] * etmp[overlap - 1 - i]) + (celt_tables.window[overlap - i - 1] * etmp[i]);
+    }
+    move_n_items(stored + N, static_cast<std::size_t>(H - N + overlap / 2), stored);
+  }
 }
 
 static void celt_apply_postfilter(CeltDecoderInternal* st, celt_sig* const* out_syn, int N, int LM, int target_period, opus_val16 target_gain, int target_tapset) {
@@ -8527,35 +8531,17 @@ static inline int celt_plc_pitch_search(CeltDecoderInternal* st, const celt_deco
                                                   celt_decode_buffer_size - celt_plc_max_pitch_period, celt_plc_max_pitch_period - 100);
 }
 
-static void celt_consume_pending_fold(CeltDecoderInternal* st, const celt_decoder_views& decoder) {
-  constexpr auto overlap = celt_default_overlap;
-  constexpr auto H = celt_decode_buffer_size;
-  std::array<opus_val32, celt_default_overlap> filter_storage;
-  auto* etmp = filter_storage.data();
-  for (int channel = 0; channel < st->channels; ++channel) {
-    auto* stored = decoder.decode_mem[channel];
-    comb_filter(etmp, stored + H, st->postfilter_period_old, st->postfilter_period, overlap,
-                -st->postfilter_gain_old, -st->postfilter_gain, st->postfilter_tapset_old, st->postfilter_tapset, 0);
-    for (int i = 0; i < overlap / 2; ++i)
-      stored[H + i] =
-          (celt_tables.window[i] * etmp[overlap - 1 - i]) + (celt_tables.window[overlap - i - 1] * etmp[i]);
-  }
-}
-
 static void celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_decoder_views& decoder, celt_norm* scratch) {
   const int C = st->channels;
   constexpr int nbEBands = celt_default_nb_ebands;
-  auto out_syn = decoder.out_syn;
   auto *oldBandE = decoder.oldBandE, *backgroundLogE = decoder.backgroundLogE, *lpc = decoder.lpc;
   const int loss_duration = st->loss_duration;
   const int start = st->start;
   const bool use_noise_fill = loss_duration >= 40 || start != 0 || st->skip_plc;
   if (use_noise_fill) {
-    if (st->last_frame_type == 3)
-      celt_consume_pending_fold(st, decoder);
     const int end = st->end;
     const int effEnd = std::max(start, std::min(end, celt_default_nb_ebands));
-    celt_slide_decode_history(decoder, C, N);
+    celt_slide_decode_history(st, decoder, N, scratch);
     auto decay = static_cast<celt_glog>((1 << LM) * .0625f);
     if (st->last_frame_type != 2)
       decay += std::max<celt_glog>(1.f, std::min(160, loss_duration) * .0625f);
@@ -8575,8 +8561,8 @@ static void celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_
       }
     }
     st->rng = seed;
-    celt_synthesis(scratch, out_syn.data(), oldBandE, start, effEnd, C, C, 0, LM, st->downsample, 0);
-    celt_apply_postfilter(st, out_syn.data(), N, LM, st->postfilter_period, st->postfilter_gain, st->postfilter_tapset);
+    celt_synthesis(scratch, decoder.out_syn.data(), oldBandE, start, effEnd, C, C, 0, LM, st->downsample, 0);
+    celt_apply_postfilter(st, decoder.out_syn.data(), N, LM, st->postfilter_period, st->postfilter_gain, st->postfilter_tapset);
     st->skip_plc = 1;
   } else {
     opus_val16 fade = 1.0f;
@@ -8619,8 +8605,6 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
     deemphasis(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
     return frame_size;
   }
-  if (st->last_frame_type == 3)
-    celt_consume_pending_fold(st, decoder);
   if (st->loss_duration == 0) {
     st->skip_plc = 0;
   }
@@ -8699,7 +8683,7 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
   const int codedBands = clt_compute_allocation<false>(start, end, offsets.data(), cap.data(), alloc_trim, &intensity, &dual_stereo, len, isTransient,
                                                        &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, dec, 0, 0);
   process_fine_energy<false, false>(start, end, oldBandE, nullptr, fine_quant.data(), nullptr, static_cast<opus_int32>(dec->storage * 8) - ec_tell(dec), dec, C);
-  celt_slide_decode_history(decoder, CC, N);
+  celt_slide_decode_history(st, decoder, N, spectrum.data());
   std::array<unsigned char, celt_max_channels * celt_default_nb_ebands> collapse_masks;
   quant_all_bands(0, start, end, spectrum.data(), C == 2 ? spectrum.data() + N : nullptr, collapse_masks.data(), nullptr, pulses.data(),
                   shortBlocks, spread_decision, dual_stereo, intensity, tf_res.data(), len * (8 << 3) - anti_collapse_rsv, balance, dec, LM,
@@ -13863,7 +13847,7 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
   }
 }
 
-static auto silk_nsq_scale_common(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, const opus_int16* x16, opus_int32* x_sc_Q10, opus_int32* sLTP_Q15, const opus_int32 inv_gain_Q31, int subfr, const opus_int32* Gains_Q16, const int* pitchL, const int signal_type, const int pending, bool scale_global, bool scale_ar) noexcept -> opus_int32 {
+static auto silk_nsq_scale_common(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, const opus_int16* x16, opus_int32* x_sc_Q10, opus_int32* sLTP_Q15, const opus_int32 inv_gain_Q31, int subfr, const opus_int32* Gains_Q16, const int* pitchL, const bool scale_ltp, const int pending, bool scale_global, bool scale_ar) noexcept -> opus_int32 {
   const auto lag = pitchL[subfr];
   const auto inv_gain_Q26 = rounded_rshift(inv_gain_Q31, 5);
   for (int index = 0; index < psEncC->subfr_length; ++index)
@@ -13872,7 +13856,7 @@ static auto silk_nsq_scale_common(const silk_encoder_state* psEncC, silk_nsq_sta
     return static_cast<opus_int32>(1) << 16;
   const auto gain_adj_Q16 = silk_DIV32_varQ(NSQ->prev_gain_Q16, Gains_Q16[subfr], 16);
   scale_q16_buffer(NSQ->sLTP_shp_Q14 + (NSQ->sLTP_shp_buf_idx - psEncC->ltp_mem_length), psEncC->ltp_mem_length - pending, gain_adj_Q16);
-  if (signal_type == 2 && NSQ->rewhite_flag == 0) {
+  if (scale_ltp) {
     const auto ltp_start = NSQ->sLTP_buf_idx - lag - 5 / 2;
     scale_q16_buffer(sLTP_Q15 + ltp_start, NSQ->sLTP_buf_idx - pending - ltp_start, gain_adj_Q16);
   }
@@ -13943,10 +13927,10 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
   for (int k = 0; k < psEncC->nb_subfr; ++k) {
     const auto* A_Q12 = &prepared.prediction[((k >> 1) | (1 - LSF_interpolation_flag)) * 16];
     const auto inv_gain_Q31 = silk_INVERSE32_varQ(std::max(Gains_Q16[k], 1), 47);
-    NSQ->rewhite_flag = 0;
+    const bool rewhiten = psIndices->signalType == 2 && (k & (3 - (LSF_interpolation_flag << 1))) == 0;
     if (psIndices->signalType == 2) {
       lag = pitchL[k];
-      if ((k & (3 - (LSF_interpolation_flag << 1))) == 0) {
+      if (rewhiten) {
         if (delayed && k == 2) {
           const auto& winner = flush_winner(std::integral_constant<int, 14>{}, Gains_Q16[1]);
           for (auto& state : states)
@@ -13957,12 +13941,11 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
         silk_rewhiten_ltp_history(sLTP_Q15.data() + ltp_mem_length, sLTP.data() + ltp_mem_length, &NSQ->xq[ltp_mem_length + k * subfr_length], A_Q12, lag, psEncC->predictLPCOrder,
                                   k == 0 ? wrap_shift_left(silk_mul_wb(inv_gain_Q31, prepared.ltp_scale), 2) : inv_gain_Q31);
         NSQ->sLTP_buf_idx = ltp_mem_length;
-        NSQ->rewhite_flag = 1;
       }
     }
     const int prefix = delayed && subfr > 0 ? decisionDelay : 0;
     const auto gain_adj_Q16 = silk_nsq_scale_common(psEncC, NSQ, x16, x_sc_Q10, sLTP_Q15.data(), inv_gain_Q31, k, Gains_Q16, pitchL,
-                                                    psIndices->signalType, prefix, !delayed || k == 0, keep_ar);
+                                                    psIndices->signalType == 2 && !rewhiten, prefix, !delayed || k == 0, keep_ar);
     if (delayed && k == 0) {
       for (int s = 0; s < N; ++s) {
         auto& state = psDelDec[s];
@@ -14100,6 +14083,46 @@ static int silk_control_audio_bandwidth(silk_encoder_state* psEncC, silk_EncCont
   return orig_kHz;
 }
 
+static void silk_VQ_WMat_EC_c(opus_uint8* ind, opus_int32* res_nrg_Q15, opus_int32* rate_dist_Q8, int* gain_Q7, const opus_int32* XX_Q17, const opus_int32* xX_Q17, const opus_int8* cb_Q7, const opus_uint8* cb_gain_Q7, const opus_uint8* cl_Q5, const int subfr_len, const opus_int32 max_gain_Q7, const int L) {
+  std::array<opus_int32, 5> neg_xX_Q24;
+  for (auto i = std::size_t{}; i < neg_xX_Q24.size(); ++i) {
+    neg_xX_Q24[i] = -wrap_shift_left(xX_Q17[i], 7);
+  }
+  *rate_dist_Q8 = 0x7FFFFFFF;
+  *res_nrg_Q15 = 0x7FFFFFFF;
+  *ind = 0;
+  for (int k = 0; k < L; ++k) {
+    const auto* cb_row_Q7 = cb_Q7 + 5 * k;
+    const auto gain_tmp_Q7 = cb_gain_Q7[k];
+    const auto penalty = wrap_shift_left(std::max(gain_tmp_Q7 - max_gain_Q7, 0), 11);
+    auto sum1_Q15 = fixed_q<15>(1.001);
+    const auto accumulate_row = [&]<int row>() {
+      const auto* matrix_row = XX_Q17 + silk_ltp_row_offset(row);
+      auto sum2_Q24 = neg_xX_Q24[static_cast<std::size_t>(row)];
+      for (int column = row + 1; column < silk_ltp_order; ++column) {
+        sum2_Q24 = wrap_add(sum2_Q24, matrix_row[column - row] * cb_row_Q7[column]);
+      }
+      sum2_Q24 = wrap_add(wrap_shift_left(sum2_Q24, 1), matrix_row[0] * cb_row_Q7[row]);
+      sum1_Q15 = silk_mla_wb(sum1_Q15, sum2_Q24, cb_row_Q7[row]);
+    };
+    accumulate_row.template operator()<0>();
+    accumulate_row.template operator()<1>();
+    accumulate_row.template operator()<2>();
+    accumulate_row.template operator()<3>();
+    accumulate_row.template operator()<4>();
+    if (sum1_Q15 >= 0) {
+      const auto bits_res_Q8 = static_cast<opus_int16>(subfr_len) * static_cast<opus_int16>(silk_lin2log(sum1_Q15 + penalty) - (15 << 7));
+      const auto bits_tot_Q8 = wrap_add(bits_res_Q8, wrap_shift_left(cl_Q5[k], 2));
+      if (bits_tot_Q8 <= *rate_dist_Q8) {
+        *rate_dist_Q8 = bits_tot_Q8;
+        *res_nrg_Q15 = sum1_Q15 + penalty;
+        *ind = static_cast<opus_uint8>(k);
+        *gain_Q7 = gain_tmp_Q7;
+      }
+    }
+  }
+}
+
 static void silk_quant_LTP_gains(opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4], opus_uint8* periodicity_index, opus_int32* sum_log_gain_Q7, int* pred_gain_dB_Q7, const opus_int32 XX_Q17[4 * silk_ltp_matrix_values], const opus_int32 xX_Q17[4 * 5], const int subfr_len, const int nb_subfr) {
   opus_uint8 temp_idx[4];
   opus_int32 res_nrg_Q15_subfr, res_nrg_Q15, rate_dist_Q7_subfr, rate_dist_Q7, min_rate_dist_Q7;
@@ -14147,46 +14170,6 @@ static void silk_quant_LTP_gains(opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4
                                       static_cast<opus_int32>(static_cast<opus_int16>(silk_lin2log(res_nrg_Q15) - (15 << 7))));
 }
 
-void silk_VQ_WMat_EC_c(opus_uint8* ind, opus_int32* res_nrg_Q15, opus_int32* rate_dist_Q8, int* gain_Q7, const opus_int32* XX_Q17, const opus_int32* xX_Q17, const opus_int8* cb_Q7, const opus_uint8* cb_gain_Q7, const opus_uint8* cl_Q5, const int subfr_len, const opus_int32 max_gain_Q7, const int L) {
-  std::array<opus_int32, 5> neg_xX_Q24;
-  for (auto i = std::size_t{}; i < neg_xX_Q24.size(); ++i) {
-    neg_xX_Q24[i] = -wrap_shift_left(xX_Q17[i], 7);
-  }
-  *rate_dist_Q8 = 0x7FFFFFFF;
-  *res_nrg_Q15 = 0x7FFFFFFF;
-  *ind = 0;
-  for (int k = 0; k < L; ++k) {
-    const auto* cb_row_Q7 = cb_Q7 + 5 * k;
-    const auto gain_tmp_Q7 = cb_gain_Q7[k];
-    const auto penalty = wrap_shift_left(std::max(gain_tmp_Q7 - max_gain_Q7, 0), 11);
-    auto sum1_Q15 = fixed_q<15>(1.001);
-    const auto accumulate_row = [&]<int row>() {
-      const auto* matrix_row = XX_Q17 + silk_ltp_row_offset(row);
-      auto sum2_Q24 = neg_xX_Q24[static_cast<std::size_t>(row)];
-      for (int column = row + 1; column < silk_ltp_order; ++column) {
-        sum2_Q24 = wrap_add(sum2_Q24, matrix_row[column - row] * cb_row_Q7[column]);
-      }
-      sum2_Q24 = wrap_add(wrap_shift_left(sum2_Q24, 1), matrix_row[0] * cb_row_Q7[row]);
-      sum1_Q15 = silk_mla_wb(sum1_Q15, sum2_Q24, cb_row_Q7[row]);
-    };
-    accumulate_row.template operator()<0>();
-    accumulate_row.template operator()<1>();
-    accumulate_row.template operator()<2>();
-    accumulate_row.template operator()<3>();
-    accumulate_row.template operator()<4>();
-    if (sum1_Q15 >= 0) {
-      const auto bits_res_Q8 = static_cast<opus_int16>(subfr_len) * static_cast<opus_int16>(silk_lin2log(sum1_Q15 + penalty) - (15 << 7));
-      const auto bits_tot_Q8 = wrap_add(bits_res_Q8, wrap_shift_left(cl_Q5[k], 2));
-      if (bits_tot_Q8 <= *rate_dist_Q8) {
-        *rate_dist_Q8 = bits_tot_Q8;
-        *res_nrg_Q15 = sum1_Q15 + penalty;
-        *ind = static_cast<opus_uint8>(k);
-        *gain_Q7 = gain_tmp_Q7;
-      }
-    }
-  }
-}
-
 constexpr int silk_nlsf_minimum_rate_unit = 4;
 
 template <std::size_t Order, std::size_t Size>
@@ -14214,6 +14197,110 @@ consteval auto silk_nlsf_minimum_rate_rows(const std::array<opus_uint8, Size>& s
 
 constexpr auto silk_nlsf_minimum_rate_nb = silk_nlsf_minimum_rate_rows<10>(silk_NLSF_CB2_SELECT_NB_MB, silk_NLSF_CB2_BITS_NB_MB_Q5);
 constexpr auto silk_nlsf_minimum_rate_wb = silk_nlsf_minimum_rate_rows<16>(silk_NLSF_CB2_SELECT_WB, silk_NLSF_CB2_BITS_WB_Q5);
+
+static void silk_NLSF_VQ(opus_int32 err_Q24[], const opus_int16 in_Q15[], const opus_uint8 pCB_Q8[], const opus_int16 pWght_Q9[], const int LPC_order) {
+  auto* cb_Q8_ptr = pCB_Q8;
+  auto* w_Q9_ptr = pWght_Q9;
+  const auto weighted_value = [&](int m) noexcept {
+    const auto diff_Q15 = wrap_subtract(in_Q15[m], wrap_shift_left(cb_Q8_ptr[m], 7));
+    return static_cast<opus_int16>(diff_Q15) * static_cast<opus_int16>(w_Q9_ptr[m]);
+  };
+  for (int i = 0; i < silk_nlsf_cb1_vectors; ++i) {
+    auto previous_weighted = weighted_value(0);
+    opus_int32 sum_error_Q24 = 0;
+    for (int m = 1; m < LPC_order; ++m) {
+      const auto weighted = weighted_value(m);
+      sum_error_Q24 += std::abs(previous_weighted - (weighted >> 1));
+      previous_weighted = weighted;
+    }
+    sum_error_Q24 += std::abs(previous_weighted);
+    err_Q24[i] = sum_error_Q24;
+    cb_Q8_ptr += LPC_order;
+    w_Q9_ptr += LPC_order;
+  }
+}
+
+[[nodiscard]] constexpr auto silk_nlsf_rate_q5(const opus_uint8* rates_Q5, int index) noexcept -> int {
+  return index >= 4 ? 280 + 43 * (index - 4) : (index <= -4 ? 280 - 43 * (index + 4) : rates_Q5[index + 4]);
+}
+
+static opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<const opus_int16, 16> nlsf_Q15, const opus_uint8* cb_Q8, const opus_int16* cb_wght_Q9, std::span<const opus_int16, 16> w_Q2, const opus_int32 bound, const opus_uint8* minimum_remaining_rate, std::span<const opus_uint8, 16> pred_coef_Q8, std::span<const opus_int16, 16> ec_ix, const opus_uint8 ec_rates_Q5[], const int quant_step_size_Q16, const opus_int16 inv_quant_step_size_Q6, const opus_int32 mu_Q20, const opus_int16 order) {
+  constexpr int state_count = 4;
+  std::array<int, state_count> ind_sort;
+  std::array<std::array<opus_int8, 16>, state_count> ind;
+  std::array<opus_int16, 2 * state_count> prev_out_Q10;
+  std::array<opus_int32, 2 * state_count> RD_Q25;
+  const auto RD_min_Q25 = std::span{RD_Q25}.first<state_count>();
+  const auto RD_max_Q25 = std::span{RD_Q25}.last<state_count>();
+  const auto* levels_Q10 = silk_nlsf_levels(quant_step_size_Q16);
+  int nStates = 1;
+  RD_Q25[0] = 0;
+  prev_out_Q10[0] = 0;
+  for (int i = order - 1; i >= 0; --i) {
+    const auto* rates_Q5 = &ec_rates_Q5[ec_ix[i]];
+    const opus_int32 W_tmp_Q9 = cb_wght_Q9[i];
+    const auto in_Q10 = static_cast<opus_int16>(
+        silk_mul_i16_shift<14>(nlsf_Q15[i] - static_cast<opus_int16>(static_cast<opus_uint16>(cb_Q8[i]) << 7), W_tmp_Q9));
+    const auto w_Q5 = static_cast<opus_int16>(silk_DIV32_varQ(
+        static_cast<opus_int32>(w_Q2[i]),
+        (static_cast<opus_int32>(static_cast<opus_int16>(W_tmp_Q9)) * static_cast<opus_int32>(static_cast<opus_int16>(W_tmp_Q9))), 21));
+    for (int j = 0; j < nStates; ++j) {
+      const auto pred_Q10 = silk_mul_i16_shift<8>(pred_coef_Q8[i], prev_out_Q10[j]);
+      const auto res_Q10 = ((in_Q10) - (pred_Q10));
+      auto ind_tmp = silk_mul_i16_shift<16>(inv_quant_step_size_Q6, res_Q10);
+      ind_tmp = std::clamp(ind_tmp, -10, 9);
+      ind[j][i] = static_cast<opus_int8>(ind_tmp);
+      const auto RD_tmp_Q25 = RD_Q25[j];
+      for (const int step : {0, 1}) {
+        const auto out_Q10 = static_cast<opus_int16>(levels_Q10[ind_tmp + step] + pred_Q10);
+        prev_out_Q10[j + step * nStates] = out_Q10;
+        const auto diff_Q10 = static_cast<opus_int32>(static_cast<opus_int16>(in_Q10 - out_Q10));
+        RD_Q25[j + step * nStates] = RD_tmp_Q25 + diff_Q10 * diff_Q10 * w_Q5 +
+                                     static_cast<opus_int32>(static_cast<opus_int16>(mu_Q20)) * static_cast<opus_int32>(static_cast<opus_int16>(silk_nlsf_rate_q5(rates_Q5, ind_tmp + step)));
+      }
+    }
+    const auto live_count = static_cast<std::size_t>(order - i);
+    if (nStates <= state_count / 2) {
+      for (int j = 0; j < nStates; ++j) {
+        copy_n_items(ind[j].data() + i, live_count, ind[j + nStates].data() + i);
+        ++ind[j + nStates][i];
+      }
+      nStates <<= 1;
+    } else {
+      for (int j = 0; j < state_count; ++j) {
+        ind_sort[j] = j;
+        if (RD_Q25[j] > RD_Q25[j + state_count]) {
+          std::swap(RD_Q25[j], RD_Q25[j + state_count]);
+          std::swap(prev_out_Q10[j], prev_out_Q10[j + state_count]);
+          ind_sort[j] = j + state_count;
+        }
+      }
+      if (*std::ranges::min_element(RD_min_Q25) >=
+          bound - static_cast<opus_int16>(mu_Q20) * silk_nlsf_minimum_rate_unit * minimum_remaining_rate[i]) {
+        return opus_int32_max;
+      }
+      while (true) {
+        const auto max_min = std::ranges::max_element(RD_min_Q25);
+        const auto min_max = std::ranges::min_element(RD_max_Q25);
+        if (*min_max >= *max_min) {
+          break;
+        }
+        const auto ind_min_max = static_cast<int>(min_max - RD_max_Q25.begin());
+        const auto ind_max_min = static_cast<int>(max_min - RD_min_Q25.begin());
+        ind_sort[ind_max_min] = ind_sort[ind_min_max] ^ state_count;
+        *max_min = std::exchange(*min_max, opus_int32_max);
+        prev_out_Q10[ind_max_min] = prev_out_Q10[ind_min_max + state_count];
+        copy_n_items(ind[ind_min_max].data() + i, live_count, ind[ind_max_min].data() + i);
+      }
+      for (int j = 0; j < state_count; ++j) {
+        ind[j][i] += ind_sort[j] >> 2;
+      }
+    }
+  }
+  const auto best = std::ranges::min_element(RD_min_Q25);
+  copy_n_items(ind[static_cast<int>(best - RD_min_Q25.begin())].data(), static_cast<std::size_t>(order), indices.data());
+  return *best;
+}
 
 static void silk_NLSF_encode(std::span<opus_int8, 17> NLSFIndices, std::span<opus_int16, 16> pNLSF_Q15, const silk_NLSF_CB_struct* psNLSF_CB, std::span<const opus_int16, 16> pW_Q2, const int NLSF_mu_Q20, const int nSurvivors, const int signalType) {
   opus_int16 ec_ix[16];
@@ -14254,127 +14341,18 @@ static void silk_NLSF_encode(std::span<opus_int8, 17> NLSFIndices, std::span<opu
   silk_NLSF_decode(pNLSF_Q15, NLSFIndices, psNLSF_CB);
 }
 
-void silk_NLSF_VQ(opus_int32 err_Q24[], const opus_int16 in_Q15[], const opus_uint8 pCB_Q8[], const opus_int16 pWght_Q9[], const int LPC_order) {
-  auto* cb_Q8_ptr = pCB_Q8;
-  auto* w_Q9_ptr = pWght_Q9;
-  const auto weighted_value = [&](int m) noexcept {
-    const auto diff_Q15 = wrap_subtract(in_Q15[m], wrap_shift_left(cb_Q8_ptr[m], 7));
-    return static_cast<opus_int16>(diff_Q15) * static_cast<opus_int16>(w_Q9_ptr[m]);
-  };
-  for (int i = 0; i < silk_nlsf_cb1_vectors; ++i) {
-    auto previous_weighted = weighted_value(0);
-    opus_int32 sum_error_Q24 = 0;
-    for (int m = 1; m < LPC_order; ++m) {
-      const auto weighted = weighted_value(m);
-      sum_error_Q24 += std::abs(previous_weighted - (weighted >> 1));
-      previous_weighted = weighted;
-    }
-    sum_error_Q24 += std::abs(previous_weighted);
-    err_Q24[i] = sum_error_Q24;
-    cb_Q8_ptr += LPC_order;
-    w_Q9_ptr += LPC_order;
+template <class State>
+static void silk_process_NLSFs(State* psEncC, opus_int16 PredCoef_Q12[2][16], opus_int16 pNLSF_Q15[16], const opus_int16 prev_NLSFq_Q15[16]) {
+  auto NLSF_mu_Q20 = fixed_q<20>(0.003) + silk_mul_wb(fixed_q<28>(-0.001), psEncC->speech_activity_Q8);
+  if (psEncC->nb_subfr == 2) {
+    NLSF_mu_Q20 = ((NLSF_mu_Q20) + (((NLSF_mu_Q20)) >> ((1))));
   }
-}
-
-[[nodiscard]] constexpr auto silk_nlsf_rate_q5(const opus_uint8* rates_Q5, int index) noexcept -> int {
-  return index >= 4 ? 280 + 43 * (index - 4) : (index <= -4 ? 280 - 43 * (index + 4) : rates_Q5[index + 4]);
-}
-
-[[nodiscard]] constexpr auto silk_nlsf_rd_q25(opus_int32 base_Q25, int in_Q10, opus_int16 out_Q10, opus_int16 weight_Q5, opus_int32 mu_Q20, int rate_Q5) noexcept -> opus_int32 {
-  const auto diff_Q10 = static_cast<opus_int32>(static_cast<opus_int16>(in_Q10 - out_Q10));
-  return base_Q25 + diff_Q10 * diff_Q10 * weight_Q5 +
-         static_cast<opus_int32>(static_cast<opus_int16>(mu_Q20)) * static_cast<opus_int32>(static_cast<opus_int16>(rate_Q5));
-}
-
-opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<const opus_int16, 16> nlsf_Q15, const opus_uint8* cb_Q8, const opus_int16* cb_wght_Q9, std::span<const opus_int16, 16> w_Q2, const opus_int32 bound, const opus_uint8* minimum_remaining_rate, std::span<const opus_uint8, 16> pred_coef_Q8, std::span<const opus_int16, 16> ec_ix, const opus_uint8 ec_rates_Q5[], const int quant_step_size_Q16, const opus_int16 inv_quant_step_size_Q6, const opus_int32 mu_Q20, const opus_int16 order) {
-  constexpr int state_count = 4;
-  std::array<int, state_count> ind_sort;
-  std::array<std::array<opus_int8, 16>, state_count> ind;
-  std::array<opus_int16, 2 * state_count> prev_out_Q10;
-  std::array<opus_int32, 2 * state_count> RD_Q25;
-  const auto RD_min_Q25 = std::span{RD_Q25}.first<state_count>();
-  const auto RD_max_Q25 = std::span{RD_Q25}.last<state_count>();
-  const auto* levels_Q10 = silk_nlsf_levels(quant_step_size_Q16);
-  int nStates = 1;
-  RD_Q25[0] = 0;
-  prev_out_Q10[0] = 0;
-  for (int i = order - 1; i >= 0; --i) {
-    const auto* rates_Q5 = &ec_rates_Q5[ec_ix[i]];
-    const opus_int32 W_tmp_Q9 = cb_wght_Q9[i];
-    const auto in_Q10 = static_cast<opus_int16>(
-        silk_mul_i16_shift<14>(nlsf_Q15[i] - static_cast<opus_int16>(static_cast<opus_uint16>(cb_Q8[i]) << 7), W_tmp_Q9));
-    const auto w_Q5 = static_cast<opus_int16>(silk_DIV32_varQ(
-        static_cast<opus_int32>(w_Q2[i]),
-        (static_cast<opus_int32>(static_cast<opus_int16>(W_tmp_Q9)) * static_cast<opus_int32>(static_cast<opus_int16>(W_tmp_Q9))), 21));
-    for (int j = 0; j < nStates; ++j) {
-      const auto pred_Q10 = silk_mul_i16_shift<8>(pred_coef_Q8[i], prev_out_Q10[j]);
-      const auto res_Q10 = ((in_Q10) - (pred_Q10));
-      auto ind_tmp = silk_mul_i16_shift<16>(inv_quant_step_size_Q6, res_Q10);
-      ind_tmp = std::clamp(ind_tmp, -10, 9);
-      ind[j][i] = static_cast<opus_int8>(ind_tmp);
-      const auto out0_Q10 = static_cast<opus_int16>(levels_Q10[ind_tmp] + pred_Q10);
-      const auto out1_Q10 = static_cast<opus_int16>(levels_Q10[ind_tmp + 1] + pred_Q10);
-      prev_out_Q10[j] = out0_Q10;
-      prev_out_Q10[j + nStates] = out1_Q10;
-      const auto rate0_Q5 = silk_nlsf_rate_q5(rates_Q5, ind_tmp);
-      const auto rate1_Q5 = silk_nlsf_rate_q5(rates_Q5, ind_tmp + 1);
-      const auto RD_tmp_Q25 = RD_Q25[j];
-      RD_Q25[j] = silk_nlsf_rd_q25(RD_tmp_Q25, in_Q10, out0_Q10, w_Q5, mu_Q20, rate0_Q5);
-      RD_Q25[j + nStates] = silk_nlsf_rd_q25(RD_tmp_Q25, in_Q10, out1_Q10, w_Q5, mu_Q20, rate1_Q5);
-    }
-    if (nStates <= state_count / 2) {
-      for (int j = 0; j < nStates; ++j) {
-        ind[j + nStates][i] = ind[j][i] + 1;
-      }
-      nStates <<= 1;
-      for (int j = nStates; j < state_count; ++j) {
-        ind[j][i] = ind[j - nStates][i];
-      }
-    } else {
-      for (int j = 0; j < state_count; ++j) {
-        ind_sort[j] = j;
-        if (RD_Q25[j] > RD_Q25[j + state_count]) {
-          std::swap(RD_Q25[j], RD_Q25[j + state_count]);
-          std::swap(prev_out_Q10[j], prev_out_Q10[j + state_count]);
-          ind_sort[j] = j + state_count;
-        }
-      }
-      if (*std::ranges::min_element(RD_min_Q25) >=
-          bound - static_cast<opus_int16>(mu_Q20) * silk_nlsf_minimum_rate_unit * minimum_remaining_rate[i]) {
-        return opus_int32_max;
-      }
-      while (true) {
-        const auto max_min = std::ranges::max_element(RD_min_Q25);
-        const auto min_max = std::ranges::min_element(RD_max_Q25);
-        if (*min_max >= *max_min) {
-          break;
-        }
-        const auto ind_min_max = static_cast<int>(min_max - RD_max_Q25.begin());
-        const auto ind_max_min = static_cast<int>(max_min - RD_min_Q25.begin());
-        ind_sort[ind_max_min] = ind_sort[ind_min_max] ^ state_count;
-        *max_min = std::exchange(*min_max, opus_int32_max);
-        prev_out_Q10[ind_max_min] = prev_out_Q10[ind_min_max + state_count];
-        ind[ind_max_min] = ind[ind_min_max];
-      }
-      for (int j = 0; j < state_count; ++j) {
-        ind[j][i] += ind_sort[j] >> 2;
-      }
-    }
-  }
-  const auto best = std::ranges::min_element(RD_min_Q25);
-  copy_n_items(ind[static_cast<int>(best - RD_min_Q25.begin())].data(), static_cast<std::size_t>(order), indices.data());
-  return *best;
-}
-
-static void
-silk_process_NLSFs_common(SideInfoIndices& indices, opus_int16 PredCoef_Q12[2][16],
-                          opus_int16 pNLSF_Q15[16], const opus_int16 prev_NLSFq_Q15[16],
-                          int NLSF_mu_Q20, int predictLPCOrder, int Complexity,
-                          const silk_NLSF_CB_struct* psNLSF_CB, int NLSF_MSVQ_Survivors) {
+  SideInfoIndices& indices = psEncC->indices;
+  const int predictLPCOrder = psEncC->predictLPCOrder;
   opus_int16 pNLSF0_temp_Q15[16];
   opus_int16 pNLSFW_QW[16], pNLSFW0_temp_QW[16];
   silk_NLSF_VQ_weights_laroia(pNLSFW_QW, pNLSF_Q15, predictLPCOrder);
-  const auto doInterpolate = Complexity >= 4 && indices.NLSFInterpCoef_Q2 < 4;
+  const auto doInterpolate = psEncC->Complexity >= 4 && indices.NLSFInterpCoef_Q2 < 4;
   if (doInterpolate) {
     silk_interpolate(pNLSF0_temp_Q15, prev_NLSFq_Q15, pNLSF_Q15, indices.NLSFInterpCoef_Q2, predictLPCOrder);
     silk_NLSF_VQ_weights_laroia(pNLSFW0_temp_QW, pNLSF0_temp_Q15, predictLPCOrder);
@@ -14383,20 +14361,9 @@ silk_process_NLSFs_common(SideInfoIndices& indices, opus_int16 PredCoef_Q12[2][1
       pNLSFW_QW[i] = (pNLSFW_QW[i] >> 1) + silk_mul_i16_shift<16>(pNLSFW0_temp_QW[i], i_sqr_Q15);
     }
   }
-  silk_NLSF_encode(std::span<opus_int8, 17>{indices.NLSFIndices}, std::span<opus_int16, 16>{pNLSF_Q15, 16}, psNLSF_CB,
-                   pNLSFW_QW, NLSF_mu_Q20, NLSF_MSVQ_Survivors, indices.signalType);
+  silk_NLSF_encode(std::span<opus_int8, 17>{indices.NLSFIndices}, std::span<opus_int16, 16>{pNLSF_Q15, 16}, psEncC->psNLSF_CB,
+                   pNLSFW_QW, NLSF_mu_Q20, psEncC->NLSF_MSVQ_Survivors, indices.signalType);
   silk_NLSF2A_pair(PredCoef_Q12, pNLSF_Q15, prev_NLSFq_Q15, indices.NLSFInterpCoef_Q2, doInterpolate, predictLPCOrder, false);
-}
-
-template <class State>
-static void silk_process_NLSFs(State* psEncC, opus_int16 PredCoef_Q12[2][16], opus_int16 pNLSF_Q15[16], const opus_int16 prev_NLSFq_Q15[16]) {
-  auto NLSF_mu_Q20 = fixed_q<20>(0.003) + silk_mul_wb(fixed_q<28>(-0.001), psEncC->speech_activity_Q8);
-  if (psEncC->nb_subfr == 2) {
-    NLSF_mu_Q20 = ((NLSF_mu_Q20) + (((NLSF_mu_Q20)) >> ((1))));
-  }
-  silk_process_NLSFs_common(psEncC->indices, PredCoef_Q12, pNLSF_Q15, prev_NLSFq_Q15,
-                            NLSF_mu_Q20, psEncC->predictLPCOrder, psEncC->Complexity,
-                            psEncC->psNLSF_CB, psEncC->NLSF_MSVQ_Survivors);
 }
 
 constexpr std::array<unsigned char, 117 - 10> silk_TargetRate_NB_21 = numeric_blob_array<unsigned char>(
@@ -16207,14 +16174,14 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
     lbrr_prepared = &fitted_prepared;
   }
   silk_nsq_state lbrr_nsq;
-  silk_nsq_load(lbrr_nsq, *starting_history);
+  silk_nsq_transfer(lbrr_nsq, *starting_history);
   const bool omit_terminal_ar = lbrr_prepared == &fitted_prepared && frame + 1 == static_cast<std::size_t>(psEnc->sCmn.nFramesPerPacket) &&
                                 psEnc->sCmn.nStatesDelayedDecision == 4 && psEnc->sCmn.frame_length > 0 &&
                                 psEnc->sCmn.frame_length <= silk_max_frame_length && psEnc->sCmn.nb_subfr > 0 &&
                                 psEnc->sCmn.nb_subfr <= 4 && psEnc->sCmn.frame_length == psEnc->sCmn.subfr_length * psEnc->sCmn.nb_subfr;
   silk_NSQ_wrapper_FLP(psEnc, control, &indices, &lbrr_nsq, lbrr->pulses[frame].data(), samples, *lbrr_prepared, gains_Q16.data(),
                        omit_terminal_ar ? silk_nsq_role::terminal_redundancy : silk_nsq_role::ordinary);
-  silk_nsq_store(lbrr->nsq, lbrr_nsq, !omit_terminal_ar);
+  silk_nsq_transfer(lbrr->nsq, lbrr_nsq, !omit_terminal_ar);
 }
 
 static void silk_LPC_analysis_filter_FLP(float r_LPC[], const float PredCoef[], const float s[], const int length, const int Order) {
@@ -17308,7 +17275,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   static_assert(decltype(lower_tuple)::extent >= sizeof(SideInfoIndices) + silk_max_frame_length);
   const int bits_margin = useCBR ? 5 : maxBits / 4;
   const auto replay = [&](SideInfoIndices& indices, opus_int8* pulses, const opus_int32* gains, silk_nsq_role nsq_role) {
-    silk_nsq_load(nsq_working, psEnc->sCmn.sNSQ);
+    silk_nsq_transfer(nsq_working, psEnc->sCmn.sNSQ);
     silk_NSQ_wrapper_FLP(psEnc, &sEncCtrl, &indices, &nsq_working, pulses, nsq_samples.data(), prepared, gains, nsq_role);
   };
   for (int iter = 0;; ++iter) {
@@ -17404,7 +17371,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
       if (lower.id >= 0 && (gainsID == lower.id || nBits > maxBits)) {
         *psRangeEnc = sRangeEnc_copy2;
         std::memcpy(psRangeEnc->buf + sRangeEnc_copy.offs, ec_buf_copy, static_cast<std::size_t>(sRangeEnc_copy2.offs - sRangeEnc_copy.offs));
-        silk_nsq_load(nsq_working, sNSQ_best);
+        silk_nsq_transfer(nsq_working, sNSQ_best);
         std::memcpy(&psEnc->sCmn.indices, lower_tuple.data(), sizeof(SideInfoIndices));
         std::memcpy(frame_pulses.data(), lower_tuple.data() + sizeof(SideInfoIndices), frame);
         psEnc->sShape.LastGainIndex = LastGainIndex_copy2;
@@ -17424,7 +17391,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
       if (gainsID != lower.id) {
         sRangeEnc_copy2 = *psRangeEnc;
         std::memcpy(ec_buf_copy, psRangeEnc->buf + sRangeEnc_copy.offs, static_cast<std::size_t>(psRangeEnc->offs - sRangeEnc_copy.offs));
-        silk_nsq_store(sNSQ_best, nsq_working);
+        silk_nsq_transfer(sNSQ_best, nsq_working);
         std::memcpy(lower_tuple.data(), &psEnc->sCmn.indices, sizeof(SideInfoIndices));
         std::memcpy(lower_tuple.data() + sizeof(SideInfoIndices), frame_pulses.data(), frame);
         LastGainIndex_copy2 = psEnc->sShape.LastGainIndex;
@@ -17497,11 +17464,11 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
                                   lbrr->indices[0], lbrr->pulses[0].data())) {
       lbrr->indices[0] = regular_lbrr_indices;
       std::copy_n(frame_pulses.begin(), lbrr_fl, lbrr->pulses[0].begin());
-      silk_nsq_store(lbrr->nsq, nsq_working);
+      silk_nsq_transfer(lbrr->nsq, nsq_working);
       lbrr->previous_gain_index = psEnc->sShape.LastGainIndex;
     }
   }
-  silk_nsq_store(psEnc->sCmn.sNSQ, nsq_working);
+  silk_nsq_transfer(psEnc->sCmn.sNSQ, nsq_working);
   psEnc->sCmn.dtx_omitted = static_cast<opus_int8>((psEnc->sCmn.dtx_omitted & 2) | (psEnc->sCmn.dtx_omitted >> 1));
   psEnc->x_buf.commit(input_buffer + 1, frame, history);
   psEnc->sCmn.prevLag = sEncCtrl.pitchL[psEnc->sCmn.nb_subfr - 1];
