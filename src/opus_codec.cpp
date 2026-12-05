@@ -376,10 +376,6 @@ static opus_uint32 ec_tell_frac(const ec_ctx* _this) {
   return numerator / denominator;
 }
 
-[[nodiscard]] constexpr auto celt_sudiv(opus_int32 numerator, opus_int32 denominator) noexcept -> opus_int32 {
-  return numerator / denominator;
-}
-
 static void ec_enc_init(ec_enc* _this, unsigned char* _buf, opus_uint32 _size);
 static void ec_encode(ec_enc* _this, unsigned _fl, unsigned _fh, unsigned _ft);
 static void ec_enc_bit_logp(ec_enc* _this, int _val, unsigned _logp);
@@ -478,9 +474,6 @@ static int ec_dec_icdf(ec_dec* _this, const unsigned char* _icdf, unsigned _ftb)
   _this->rng = t - s;
   ec_dec_normalize_if_needed(_this);
   return ret;
-}
-static int ec_dec_icdf8(ec_dec* _this, const unsigned char* _icdf) {
-  return ec_dec_icdf(_this, _icdf, 8);
 }
 
 static opus_uint32 ec_dec_uint(ec_dec* _this, opus_uint32 _ft) {
@@ -4938,7 +4931,7 @@ static int compute_qn(int N, int b, int offset, int pulse_cap, int stereo) {
   if (stereo && N == 2) {
     N2--;
   }
-  auto qb = celt_sudiv(b + N2 * offset, N2);
+  auto qb = (b + N2 * offset) / N2;
   qb = std::min(qb, b - pulse_cap - (4 << 3));
   qb = std::min(8 << 3, qb);
   const auto encoded_qn = celt_qn_table[static_cast<std::size_t>(std::max(0, qb))];
@@ -5901,7 +5894,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
     ctx.remaining_bits = remaining_bits;
     int b = 0;
     if (i <= codedBands - 1) {
-      const opus_int32 curr_balance = celt_sudiv(balance, std::min(3, codedBands - i));
+      const opus_int32 curr_balance = balance / std::min(3, codedBands - i);
       b = std::max(0, std::min(16383, std::min(remaining_bits + 1, pulses[i] + curr_balance)));
     }
     const bool foldable = M * eband5ms[i] - N >= M * eband5ms[start] || i == start + 1;
@@ -10923,7 +10916,7 @@ static float classifier_sigmoid_approx(float x) {
   return .5f + .5f * classifier_tansig_approx(.5f * x);
 }
 
-static void classifier_gemm_accum(float* out, const opus_int8* weights, int rows, int cols, int col_stride, const float* x) {
+static void classifier_gemm_accum(float* out, const opus_int8* weights, auto rows, auto cols, auto col_stride, const float* x) {
   for (int j = 0; j < cols; ++j) {
     const float xj = x[j];
     const opus_int8* column = weights + j * col_stride;
@@ -10947,26 +10940,15 @@ static void classifier_compute_dense(float* output, const float* input, const op
 
 static void classifier_compute_gru(float* state, const float* input, const opus_int8* weights,
                                    const opus_int8* recur_weights, const opus_int8* bias) {
-  constexpr int rows = 24;
-  constexpr int input_columns = 32;
-  constexpr int stride = 3 * rows;
+  constexpr std::integral_constant<int, 24> rows{};
+  constexpr std::integral_constant<int, 32> input_columns{};
+  constexpr std::integral_constant<int, 3 * rows> stride{};
   std::array<float, rows> gate, z, reset_state;
   for (int offset = 0; offset < stride; offset += rows) {
     for (int i = 0; i < rows; ++i)
       gate[i] = bias[offset + i];
-    for (int j = 0; j < input_columns; ++j) {
-      const float xj = input[j];
-      const auto* column = weights + j * stride + offset;
-      for (int i = 0; i < rows; ++i)
-        gate[i] += column[i] * xj;
-    }
-    const auto* recurrent_input = offset == 2 * rows ? reset_state.data() : state;
-    for (int j = 0; j < rows; ++j) {
-      const float xj = recurrent_input[j];
-      const auto* column = recur_weights + j * stride + offset;
-      for (int i = 0; i < rows; ++i)
-        gate[i] += column[i] * xj;
-    }
+    classifier_gemm_accum(gate.data(), weights + offset, rows, input_columns, stride, input);
+    classifier_gemm_accum(gate.data(), recur_weights + offset, rows, rows, stride, offset == 2 * rows ? reset_state.data() : state);
     if (offset == 0) {
       for (int i = 0; i < rows; ++i)
         z[i] = classifier_sigmoid_approx(classifier_weights_scale * gate[i]);
@@ -12679,7 +12661,7 @@ static inline void silk_process_icdf8(ec_ctx* coder, Field& field, const unsigne
   if constexpr (Encode)
     ec_enc_icdf(coder, field, icdf, 8);
   else
-    field = static_cast<Field>(ec_dec_icdf8(coder, icdf));
+    field = static_cast<Field>(ec_dec_icdf(coder, icdf, 8));
 }
 
 template <bool Encode, typename Field>
@@ -13117,7 +13099,7 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
     for (int n = 0; n < decControl->nChannelsInternal; ++n) {
       auto& state = *channel_state[n];
       if (state.LBRR_flags && state.nFramesPerPacket > 1)
-        state.LBRR_flags = ec_dec_icdf8(psRangeDec, state.nFramesPerPacket == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data()) + 1;
+        state.LBRR_flags = ec_dec_icdf(psRangeDec, state.nFramesPerPacket == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data(), 8) + 1;
     }
     if (lostFlag == 0) {
       for (int i = 0; i < mid.nFramesPerPacket; ++i) {
