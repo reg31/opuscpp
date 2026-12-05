@@ -14955,27 +14955,25 @@ struct silk_fir_joint_scratch {
 };
 
 template <silk_fir_projection Projection>
-static void silk_fir_write_joint(opus_int16* out, std::uint64_t packed, const opus_int32* history,
+static void silk_fir_write_joint(opus_int16* out, std::uint64_t packed, opus_int32 odd,
                                  silk_fir_joint_scratch& scratch) noexcept {
   constexpr opus_int64 unit = opus_int64{1} << 22;
   constexpr std::uint64_t residue_mask = (std::uint64_t{1} << 23) - 1;
   const auto even_Q6 = static_cast<opus_int32>(std::bit_cast<opus_int64>(packed) >> 21);
   const auto fraction = static_cast<opus_int32>(packed & ((std::uint64_t{1} << 21) - 1));
   const auto exact_even = static_cast<opus_int64>(even_Q6) * (1 << 16) + fraction;
-  const auto odd = history[16] - history[19] + 3 * (history[18] - history[17]);
   const auto clip_native = [](opus_int64 value) noexcept {
     return std::clamp(value, -32768 * unit, 32767 * unit);
   };
   const auto p0 = clip_native(exact_even);
   const auto p1 = clip_native(exact_even + odd);
   const auto original_even = rounded_rshift_to_int16<6>(even_Q6);
+  const auto index = static_cast<std::size_t>(out - (Projection == silk_fir_projection::left ? scratch.left : scratch.right));
   if constexpr (Projection == silk_fir_projection::left) {
-    const auto index = static_cast<std::size_t>(out - scratch.left);
     scratch.residue[index] = static_cast<opus_int32>(static_cast<std::uint64_t>(p0 - original_even * unit) & residue_mask);
     scratch.difference[index] = std::bit_cast<opus_int32>(static_cast<opus_uint32>(p1 - p0));
     *out = original_even;
   } else {
-    const auto index = static_cast<std::size_t>(out - scratch.right);
     const auto left_even = scratch.left[index];
     const auto left_p0 = left_even * unit + ((scratch.residue[index] ^ (1 << 22)) - (1 << 22));
     const auto left_p1 = left_p0 + scratch.difference[index];
@@ -15135,18 +15133,16 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
       return silk_mla_wb(sum, pair, coefficient);
     }
   };
-  const auto to_pcm = [](opus_int32 value, const opus_int32* history) noexcept {
+  const auto emit = [&](accumulator sum, const opus_int32* history) noexcept {
     if constexpr (CorrectThird) {
       const auto odd_Q8 = history[16] - history[19] + 3 * (history[18] - history[17]);
-      value += odd_Q8 >> 16;
-    }
-    return rounded_rshift_to_int16<6>(value);
-  };
-  const auto emit = [&](accumulator sum, const opus_int32* history) noexcept {
-    if constexpr (project) {
-      silk_fir_write_joint<Projection>(out, sum, history, *joint);
+      if constexpr (project) {
+        silk_fir_write_joint<Projection>(out, sum, odd_Q8, *joint);
+      } else {
+        *out = rounded_rshift_to_int16<6>(sum + (odd_Q8 >> 16));
+      }
     } else {
-      *out = to_pcm(sum, history);
+      *out = rounded_rshift_to_int16<6>(sum);
     }
     ++out;
   };
@@ -15155,7 +15151,13 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
     const opus_int32 interpol_ind = static_cast<opus_int32>(((index_Q16 & 0xFFFF) * static_cast<opus_int64>(FIR_Fracs)) >> 16);
     const auto* leading = FIR_Coefs + half * interpol_ind;
     accumulator res_Q6 = 0;
-    if constexpr (Order != 18) {
+    if constexpr (Order == 18) {
+      const auto* trailing = FIR_Coefs + half * (FIR_Fracs - 1 - interpol_ind);
+      for (int tap = 0; tap < half; ++tap) {
+        res_Q6 = silk_mla_wb(res_Q6, buf_ptr[tap], leading[tap]);
+        res_Q6 = silk_mla_wb(res_Q6, buf_ptr[Order - 1 - tap], trailing[tap]);
+      }
+    } else {
       const opus_int32 next_index_Q16 = index_Q16 + index_increment_Q16;
       if (next_index_Q16 < max_index_Q16) {
         const auto* next_ptr = buf + (next_index_Q16 >> 16);
@@ -15169,14 +15171,6 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
         index_Q16 = next_index_Q16;
         continue;
       }
-    }
-    if constexpr (Order == 18) {
-      const auto* trailing = FIR_Coefs + half * (FIR_Fracs - 1 - interpol_ind);
-      for (int tap = 0; tap < half; ++tap) {
-        res_Q6 = silk_mla_wb(res_Q6, buf_ptr[tap], leading[tap]);
-        res_Q6 = silk_mla_wb(res_Q6, buf_ptr[Order - 1 - tap], trailing[tap]);
-      }
-    } else {
       for (int tap = 0; tap < half; ++tap) {
         res_Q6 = add_pair(res_Q6, buf_ptr[tap] + buf_ptr[Order - 1 - tap], leading[tap]);
       }
