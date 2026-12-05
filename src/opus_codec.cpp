@@ -90,7 +90,7 @@ constexpr int celt_max_norm_samples = celt_max_channels * 78 * 8;
 constexpr int encoder_short_stage_samples_per_channel = celt_max_frame_samples + celt_sample_rate / 100;
 constexpr int encoder_max_stage_samples = (3 * celt_max_frame_samples + celt_sample_rate / 100) * celt_max_channels;
 
-constexpr int silk_nlsf_max_cb1_vectors = 32;
+constexpr int silk_nlsf_cb1_vectors = 32;
 constexpr int silk_nlsf_max_survivors = 16;
 constexpr int silk_nlsf_max_order = 16;
 constexpr int silk_vad_max_work_samples = 400;
@@ -389,8 +389,9 @@ static void ec_enc_uint(ec_enc* _this, opus_uint32 _fl, opus_uint32 _ft);
 static void ec_enc_bits(ec_enc* _this, opus_uint32 _fl, unsigned _ftb);
 static void ec_enc_shrink(ec_enc* _this, opus_uint32 _size);
 static void ec_enc_done(ec_enc* _this);
-static int ec_read_byte(ec_dec* _this) {
-  return _this->offs < _this->storage ? _this->buf[_this->offs++] : 0;
+template <bool AtEnd = false> static int ec_read_byte(ec_dec* _this) {
+  auto& pos = AtEnd ? _this->end_offs : _this->offs;
+  return pos < _this->storage ? _this->buf[AtEnd ? _this->storage - ++pos : pos++] : 0;
 }
 
 static void ec_dec_normalize_if_needed(ec_dec* _this) {
@@ -432,10 +433,8 @@ static opus_uint32 ec_dec_bits(ec_dec* _this, unsigned _bits) {
   ec_window window = _this->end_window;
   int available = _this->nend_bits;
   if (static_cast<unsigned>(available) < _bits) {
-    for (; available <= (static_cast<int>(sizeof(ec_window)) * 8) - (8); available += (8)) {
-      const int byte = _this->end_offs < _this->storage ? _this->buf[_this->storage - ++(_this->end_offs)] : 0;
-      window |= static_cast<ec_window>(byte) << available;
-    }
+    for (; available <= (static_cast<int>(sizeof(ec_window)) * 8) - (8); available += (8))
+      window |= static_cast<ec_window>(ec_read_byte<true>(_this)) << available;
   }
   const opus_uint32 ret = static_cast<opus_uint32>(window) & low_bits_mask(_bits);
   window >>= _bits;
@@ -1100,7 +1099,7 @@ struct silk_LP_state {
 };
 
 struct silk_NLSF_CB_struct {
-  const opus_int16 nVectors, order, quantStepSize_Q16, invQuantStepSize_Q6;
+  const opus_int16 order, quantStepSize_Q16, invQuantStepSize_Q6;
   const opus_uint8* CB1_NLSF_Q8;
   const opus_int16* CB1_Wght_Q9;
   const opus_uint8 *CB1_iCDF, *pred_Q8, *ec_sel, *ec_iCDF, *ec_Rates_Q5;
@@ -1749,9 +1748,8 @@ struct silk_ltp_codebook_view {
   int vq_size;
 };
 
-consteval auto make_silk_nlsf_cb(const int vectors, const int order, const int quant_step_q16, const int inv_quant_step_q6, const auto& cb1_q8, const auto& weights_q9, const auto& cb1_icdf, const auto& pred_q8, const auto& ec_sel, const auto& ec_icdf, const auto& ec_rates_q5, const auto& delta_min_q15) -> silk_NLSF_CB_struct {
-  return {static_cast<opus_int16>(vectors),
-          static_cast<opus_int16>(order),
+consteval auto make_silk_nlsf_cb(const int order, const int quant_step_q16, const int inv_quant_step_q6, const auto& cb1_q8, const auto& weights_q9, const auto& cb1_icdf, const auto& pred_q8, const auto& ec_sel, const auto& ec_icdf, const auto& ec_rates_q5, const auto& delta_min_q15) -> silk_NLSF_CB_struct {
+  return {static_cast<opus_int16>(order),
           static_cast<opus_int16>(quant_step_q16),
           static_cast<opus_int16>(inv_quant_step_q6),
           cb1_q8.data(),
@@ -1833,7 +1831,7 @@ template <std::size_t Count> static void silk_fill_nlsf_weights(std::array<opus_
   }
 }
 constinit const silk_NLSF_CB_struct silk_NLSF_CB_NB_MB =
-    make_silk_nlsf_cb(32, 10, fixed_q<16>(0.18), fixed_q<6>(1.0 / 0.18), silk_NLSF_CB1_NB_MB_Q8, silk_NLSF_CB1_Wght_Q9,
+    make_silk_nlsf_cb(10, fixed_q<16>(0.18), fixed_q<6>(1.0 / 0.18), silk_NLSF_CB1_NB_MB_Q8, silk_NLSF_CB1_Wght_Q9,
                       silk_NLSF_CB1_iCDF_NB_MB, silk_NLSF_PRED_NB_MB_Q8, silk_NLSF_CB2_SELECT_NB_MB, silk_NLSF_CB2_iCDF_NB_MB,
                       silk_NLSF_CB2_BITS_NB_MB_Q5, silk_NLSF_DELTA_MIN_NB_MB_Q15);
 constexpr std::array<opus_uint8, 512> silk_NLSF_CB1_WB_Q8 = numeric_blob_array<opus_uint8>(
@@ -1852,8 +1850,10 @@ constexpr std::array<opus_uint8, 30> silk_NLSF_PRED_WB_Q8 =
 constexpr std::array<opus_int16, 17> silk_NLSF_DELTA_MIN_WB_Q15 =
     numeric_blob_array<opus_int16>(R"blob(0064000300280003000300030005000E000E000A000B00030008000900070003015B)blob");
 constinit const silk_NLSF_CB_struct silk_NLSF_CB_WB = make_silk_nlsf_cb(
-    32, 16, fixed_q<16>(0.15), fixed_q<6>(1.0 / 0.15), silk_NLSF_CB1_WB_Q8, silk_NLSF_CB1_WB_Wght_Q9, silk_NLSF_CB1_iCDF_WB,
+    16, fixed_q<16>(0.15), fixed_q<6>(1.0 / 0.15), silk_NLSF_CB1_WB_Q8, silk_NLSF_CB1_WB_Wght_Q9, silk_NLSF_CB1_iCDF_WB,
     silk_NLSF_PRED_WB_Q8, silk_NLSF_CB2_SELECT_WB, silk_NLSF_CB2_iCDF_WB, silk_NLSF_CB2_BITS_WB_Q5, silk_NLSF_DELTA_MIN_WB_Q15);
+static_assert(silk_NLSF_CB1_NB_MB_Q8.size() == std::size_t{10} * silk_nlsf_cb1_vectors && silk_NLSF_CB1_WB_Q8.size() == std::size_t{16} * silk_nlsf_cb1_vectors &&
+              silk_NLSF_CB1_iCDF_NB_MB.size() == std::size_t{2} * silk_nlsf_cb1_vectors && silk_NLSF_CB1_iCDF_WB.size() == std::size_t{2} * silk_nlsf_cb1_vectors);
 constexpr std::array<opus_int16, 16> silk_stereo_pred_quant_Q13 =
     numeric_blob_array<opus_int16>(R"blob(CA5CD8BEDFB6E29AE69CEC78F47AFCCC03340B86138819641D66204A274235A4)blob");
 constexpr std::array<opus_uint8, 25> silk_stereo_pred_joint_iCDF =
@@ -2165,21 +2165,20 @@ static void silk_NLSF_stabilize(opus_int16* NLSF_Q15, const opus_int16* NDeltaMi
   }
 }
 
-static void silk_NLSF_unpack_entropy(std::span<opus_int16, 16> ec_ix, const silk_NLSF_CB_struct* codebook, int CB1_index) {
+template <bool Entropy, bool Prediction>
+static void silk_NLSF_unpack(opus_int16* ec_ix, opus_uint8* pred_Q8, const silk_NLSF_CB_struct* codebook, int CB1_index) {
+  static_assert(Entropy || Prediction);
   const auto* selector = codebook->ec_sel + CB1_index * codebook->order / 2;
   for (int i = 0; i < codebook->order; i += 2) {
     const opus_uint8 entry = *selector++;
-    ec_ix[i] = ((entry >> 1) & 7) * (2 * 4 + 1);
-    ec_ix[i + 1] = ((entry >> 5) & 7) * (2 * 4 + 1);
-  }
-}
-
-static void silk_NLSF_unpack_prediction(std::span<opus_uint8, 16> pred_Q8, const silk_NLSF_CB_struct* codebook, int CB1_index) {
-  const auto* selector = codebook->ec_sel + CB1_index * codebook->order / 2;
-  for (int i = 0; i < codebook->order; i += 2) {
-    const opus_uint8 entry = *selector++;
-    pred_Q8[i] = codebook->pred_Q8[i + (entry & 1) * (codebook->order - 1)];
-    pred_Q8[i + 1] = codebook->pred_Q8[i + (((entry) >> (4)) & 1) * (codebook->order - 1) + 1];
+    if constexpr (Entropy) {
+      ec_ix[i] = ((entry >> 1) & 7) * (2 * 4 + 1);
+      ec_ix[i + 1] = ((entry >> 5) & 7) * (2 * 4 + 1);
+    }
+    if constexpr (Prediction) {
+      pred_Q8[i] = codebook->pred_Q8[i + (entry & 1) * (codebook->order - 1)];
+      pred_Q8[i + 1] = codebook->pred_Q8[i + (((entry) >> (4)) & 1) * (codebook->order - 1) + 1];
+    }
   }
 }
 
@@ -2206,7 +2205,7 @@ constexpr auto silk_nlsf_levels_wb = make_silk_nlsf_levels(fixed_q<16>(0.15));
 
 static void silk_NLSF_decode(std::span<opus_int16, 16> pNLSF_Q15, std::span<opus_int8, 17> NLSFIndices, const silk_NLSF_CB_struct* psNLSF_CB) {
   opus_uint8 pred_Q8[16];
-  silk_NLSF_unpack_prediction(pred_Q8, psNLSF_CB, NLSFIndices[0]);
+  silk_NLSF_unpack<false, true>(nullptr, pred_Q8, psNLSF_CB, NLSFIndices[0]);
   const auto* pCB_element = &psNLSF_CB->CB1_NLSF_Q8[NLSFIndices[0] * psNLSF_CB->order];
   const auto* pCB_Wght_Q9 = &psNLSF_CB->CB1_Wght_Q9[NLSFIndices[0] * psNLSF_CB->order];
   const std::span<const opus_int8, 16> indices = NLSFIndices.last<16>();
@@ -2376,7 +2375,7 @@ static void silk_stereo_MS_to_LR(stereo_dec_state* state, opus_int16 x1[], opus_
 }
 
 [[nodiscard]] constexpr auto silk_nlsf_cb1_icdf(const silk_NLSF_CB_struct* cb, const int signalType) noexcept -> const opus_uint8* {
-  return cb->CB1_iCDF + (signalType >> 1) * cb->nVectors;
+  return cb->CB1_iCDF + (signalType >> 1) * silk_nlsf_cb1_vectors;
 }
 
 static void silk_PLC_Reset(silk_decoder_state* psDec) {
@@ -2396,7 +2395,7 @@ constexpr int silk_ltp_row_offset(int row) noexcept {
 }
 
 static void silk_VQ_WMat_EC_c(opus_uint8* ind, opus_int32* res_nrg_Q15, opus_int32* rate_dist_Q8, int* gain_Q7, const opus_int32* XX_Q17, const opus_int32* xX_Q17, const opus_int8* cb_Q7, const opus_uint8* cb_gain_Q7, const opus_uint8* cl_Q5, const int subfr_len, const opus_int32 max_gain_Q7, const int L);
-static void silk_NLSF_VQ(opus_int32 err_Q26[], const opus_int16 in_Q15[], const opus_uint8 pCB_Q8[], const opus_int16 pWght_Q9[], const int K, const int LPC_order);
+static void silk_NLSF_VQ(opus_int32 err_Q24[], const opus_int16 in_Q15[], const opus_uint8 pCB_Q8[], const opus_int16 pWght_Q9[], const int LPC_order);
 static opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<const opus_int16, 16> nlsf_Q15, const opus_uint8* cb_Q8, const opus_int16* cb_wght_Q9, std::span<const opus_int16, 16> w_Q2, const opus_int32 bound, const opus_uint8* minimum_remaining_rate, std::span<const opus_uint8, 16> pred_coef_Q8, std::span<const opus_int16, 16> ec_ix, const opus_uint8 ec_rates_Q5[], const int quant_step_size_Q16, const opus_int16 inv_quant_step_size_Q6, const opus_int32 mu_Q20, const opus_int16 order);
 static opus_int32 silk_lin2log(const opus_int32 inLin);
 static void silk_control_SNR(silk_encoder_state* psEncC, opus_int32 TargetRate_bps);
@@ -8775,6 +8774,11 @@ template <bool AtEnd> static int ec_write_byte(ec_enc* _this, unsigned _value) {
   return 0;
 }
 
+static void ec_enc_flush_end(ec_enc* _this, ec_window& window, int& used) {
+  for (; used >= 8; used -= 8, window >>= 8)
+    _this->error |= ec_write_byte<true>(_this, static_cast<unsigned>(window) & ec_byte_mask);
+}
+
 static void ec_enc_carry_out(ec_enc* _this, int _c) {
   if (_c != ec_byte_mask) {
     int carry = _c >> (8);
@@ -8855,12 +8859,8 @@ void ec_enc_uint(ec_enc* _this, opus_uint32 _fl, opus_uint32 _ft) {
 void ec_enc_bits(ec_enc* _this, opus_uint32 _fl, unsigned _bits) {
   ec_window window = _this->end_window;
   int used = _this->nend_bits;
-  if (used + _bits > (static_cast<int>(sizeof(ec_window)) * 8)) {
-    for (; used >= (8); used -= (8)) {
-      _this->error |= ec_write_byte<true>(_this, static_cast<unsigned>(window) & ec_byte_mask);
-      window >>= (8);
-    }
-  }
+  if (used + _bits > (static_cast<int>(sizeof(ec_window)) * 8))
+    ec_enc_flush_end(_this, window, used);
   window |= static_cast<ec_window>(_fl) << used;
   used += _bits;
   _this->end_window = window;
@@ -8889,8 +8889,6 @@ void ec_enc_shrink(ec_enc* _this, opus_uint32 _size) {
 }
 
 void ec_enc_done(ec_enc* _this) {
-  ec_window window;
-  int used;
   opus_uint32 msk, end;
   int l = (32) - std::bit_width(_this->rng);
   msk = ec_code_mask >> l;
@@ -8907,12 +8905,9 @@ void ec_enc_done(ec_enc* _this) {
   if (_this->rem >= 0 || _this->ext > 0) {
     ec_enc_carry_out(_this, 0);
   }
-  window = _this->end_window;
-  used = _this->nend_bits;
-  for (; used >= (8); used -= (8)) {
-    _this->error |= ec_write_byte<true>(_this, static_cast<unsigned>(window) & ec_byte_mask);
-    window >>= (8);
-  }
+  ec_window window = _this->end_window;
+  int used = _this->nend_bits;
+  ec_enc_flush_end(_this, window, used);
   if (!_this->error) {
     if (_this->buf) {
       zero_n_items(_this->buf + _this->offs, static_cast<std::size_t>(_this->storage - _this->offs - _this->end_offs));
@@ -12804,7 +12799,7 @@ static void silk_process_index_body(ec_ctx* coder, std::conditional_t<Encode, co
   for (int i = 1; i < nb_subfr; ++i)
     silk_process_icdf8<Encode>(coder, indices.GainsIndices[i], silk_delta_gain_iCDF.data());
   silk_process_icdf8<Encode>(coder, indices.NLSFIndices[0], silk_nlsf_cb1_icdf(codebook, indices.signalType));
-  silk_NLSF_unpack_entropy(ec_ix, codebook, indices.NLSFIndices[0]);
+  silk_NLSF_unpack<true, false>(ec_ix, nullptr, codebook, indices.NLSFIndices[0]);
   for (int i = 0; i < codebook->order; ++i) {
     const int value = Encode ? indices.NLSFIndices[i + 1] + 4 : 0;
     int base = std::clamp(value, 0, 8);
@@ -14327,53 +14322,52 @@ constexpr auto silk_nlsf_minimum_rate_nb = silk_nlsf_minimum_rate_rows<10>(silk_
 constexpr auto silk_nlsf_minimum_rate_wb = silk_nlsf_minimum_rate_rows<16>(silk_NLSF_CB2_SELECT_WB, silk_NLSF_CB2_BITS_WB_Q5);
 
 static void silk_NLSF_encode(std::span<opus_int8, 17> NLSFIndices, std::span<opus_int16, 16> pNLSF_Q15, const silk_NLSF_CB_struct* psNLSF_CB, std::span<const opus_int16, 16> pW_Q2, const int NLSF_mu_Q20, const int nSurvivors, const int signalType) {
-  int bestIndex;
   opus_int16 ec_ix[16];
   opus_uint8 pred_Q8[16];
   silk_NLSF_stabilize(pNLSF_Q15.data(), psNLSF_CB->deltaMin_Q15, psNLSF_CB->order);
-  opus_int32 err_Q24[silk_nlsf_max_cb1_vectors], RD_Q25[silk_nlsf_max_survivors];
+  opus_int32 err_Q24[silk_nlsf_cb1_vectors];
   int tempIndices1[silk_nlsf_max_survivors];
-  opus_int8 tempIndices2[silk_nlsf_max_survivors][silk_nlsf_max_order];
-  silk_NLSF_VQ(err_Q24, pNLSF_Q15.data(), psNLSF_CB->CB1_NLSF_Q8, psNLSF_CB->CB1_Wght_Q9, psNLSF_CB->nVectors, psNLSF_CB->order);
-  silk_insertion_sort_top_k<opus_int32, true>(err_Q24, tempIndices1, psNLSF_CB->nVectors, nSurvivors);
+  opus_int8 tempIndices2[2][silk_nlsf_max_order];
+  silk_NLSF_VQ(err_Q24, pNLSF_Q15.data(), psNLSF_CB->CB1_NLSF_Q8, psNLSF_CB->CB1_Wght_Q9, psNLSF_CB->order);
+  silk_insertion_sort_top_k<opus_int32, true>(err_Q24, tempIndices1, silk_nlsf_cb1_vectors, nSurvivors);
+  const opus_uint8* const iCDF_ptr = silk_nlsf_cb1_icdf(psNLSF_CB, signalType);
   opus_int32 best_RD_Q25 = opus_int32_max;
+  int bestIndex = 0, best_slot = 0;
   for (int s = 0; s < nSurvivors; s++) {
     const int ind1 = tempIndices1[s];
-    const opus_uint8* const iCDF_ptr = silk_nlsf_cb1_icdf(psNLSF_CB, signalType);
     const int prob_Q8 = ind1 == 0 ? 256 - iCDF_ptr[ind1] : iCDF_ptr[ind1 - 1] - iCDF_ptr[ind1];
     const int bits_q7 = (8 << 7) - silk_lin2log(prob_Q8);
     const opus_int32 penalty = static_cast<opus_int16>(bits_q7) * static_cast<opus_int16>(NLSF_mu_Q20 >> 2);
-    RD_Q25[s] = opus_int32_max;
     const auto* minimum_remaining_rate = psNLSF_CB->order == 16
                                              ? silk_nlsf_minimum_rate_wb[ind1].data()
                                              : silk_nlsf_minimum_rate_nb[ind1].data();
     if (best_RD_Q25 - penalty <= static_cast<opus_int16>(NLSF_mu_Q20) * silk_nlsf_minimum_rate_unit * minimum_remaining_rate[psNLSF_CB->order])
       continue;
-    silk_NLSF_unpack_entropy(ec_ix, psNLSF_CB, ind1);
-    silk_NLSF_unpack_prediction(pred_Q8, psNLSF_CB, ind1);
-    const opus_int32 rd = silk_NLSF_del_dec_quant(tempIndices2[s], pNLSF_Q15, psNLSF_CB->CB1_NLSF_Q8 + ind1 * psNLSF_CB->order,
+    silk_NLSF_unpack<true, true>(ec_ix, pred_Q8, psNLSF_CB, ind1);
+    const int slot = s == 0 ? 0 : best_slot ^ 1;
+    const opus_int32 rd = silk_NLSF_del_dec_quant(tempIndices2[slot], pNLSF_Q15, psNLSF_CB->CB1_NLSF_Q8 + ind1 * psNLSF_CB->order,
                                                   psNLSF_CB->CB1_Wght_Q9 + ind1 * psNLSF_CB->order, pW_Q2, best_RD_Q25 - penalty, minimum_remaining_rate, pred_Q8,
                                                   ec_ix, psNLSF_CB->ec_Rates_Q5, psNLSF_CB->quantStepSize_Q16,
                                                   psNLSF_CB->invQuantStepSize_Q6, NLSF_mu_Q20, psNLSF_CB->order);
-    if (rd != opus_int32_max) {
-      RD_Q25[s] = rd + penalty;
-      best_RD_Q25 = std::min(best_RD_Q25, RD_Q25[s]);
+    if (rd != opus_int32_max && rd + penalty < best_RD_Q25) {
+      best_RD_Q25 = rd + penalty;
+      bestIndex = s;
+      best_slot = slot;
     }
   }
-  silk_insertion_sort_top_k<opus_int32, true>(RD_Q25, &bestIndex, nSurvivors, 1);
   NLSFIndices[0] = static_cast<opus_int8>(tempIndices1[bestIndex]);
-  std::memcpy(&NLSFIndices[1], tempIndices2[bestIndex], static_cast<std::size_t>(psNLSF_CB->order * sizeof(opus_int8)));
+  std::memcpy(&NLSFIndices[1], tempIndices2[best_slot], static_cast<std::size_t>(psNLSF_CB->order * sizeof(opus_int8)));
   silk_NLSF_decode(pNLSF_Q15, NLSFIndices, psNLSF_CB);
 }
 
-void silk_NLSF_VQ(opus_int32 err_Q24[], const opus_int16 in_Q15[], const opus_uint8 pCB_Q8[], const opus_int16 pWght_Q9[], const int K, const int LPC_order) {
+void silk_NLSF_VQ(opus_int32 err_Q24[], const opus_int16 in_Q15[], const opus_uint8 pCB_Q8[], const opus_int16 pWght_Q9[], const int LPC_order) {
   auto* cb_Q8_ptr = pCB_Q8;
   auto* w_Q9_ptr = pWght_Q9;
   const auto weighted_value = [&](int m) noexcept {
     const auto diff_Q15 = wrap_subtract(in_Q15[m], wrap_shift_left(cb_Q8_ptr[m], 7));
     return static_cast<opus_int16>(diff_Q15) * static_cast<opus_int16>(w_Q9_ptr[m]);
   };
-  for (int i = 0; i < K; ++i) {
+  for (int i = 0; i < silk_nlsf_cb1_vectors; ++i) {
     auto previous_weighted = weighted_value(0);
     opus_int32 sum_error_Q24 = 0;
     for (int m = 1; m < LPC_order; ++m) {
