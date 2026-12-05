@@ -4802,7 +4802,9 @@ static inline void stereo_split(celt_norm* X, celt_norm* Y, int N) {
 }
 
 static void stereo_merge(celt_norm* X, celt_norm* Y, opus_val32 mid, int N) {
-  opus_val32 xp = mid * celt_inner_prod_c(Y, X, N), side = celt_inner_prod_c(Y, Y, N);
+  opus_val32 xp, side;
+  dual_inner_prod_c(Y, X, Y, N, xp, side);
+  xp = mid * xp;
   opus_val32 El = mid * mid + side - 2 * xp, Er = mid * mid + side + 2 * xp;
   if (Er < 6e-4f || El < 6e-4f) {
     copy_n_items(X, static_cast<std::size_t>(N), Y);
@@ -11872,17 +11874,15 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
 static opus_int32 stereo_itheta(const celt_norm* X, const celt_norm* Y, int stereo, int N) {
   opus_val32 Emid = 0;
   opus_val32 Eside = 0;
-  if (stereo) {
+  const auto accumulate = [&]<bool Stereo>() {
     for (int i = 0; i < N; i++) {
-      const celt_norm m = (((X[i]) + (Y[i])));
-      const celt_norm s = (((X[i]) - (Y[i])));
-      Emid = ((Emid) + static_cast<opus_val32>(m) * static_cast<opus_val32>(m));
-      Eside = ((Eside) + static_cast<opus_val32>(s) * static_cast<opus_val32>(s));
+      const celt_norm m = Stereo ? X[i] + Y[i] : X[i];
+      const celt_norm s = Stereo ? X[i] - Y[i] : Y[i];
+      Emid = Emid + static_cast<opus_val32>(m) * static_cast<opus_val32>(m);
+      Eside = Eside + static_cast<opus_val32>(s) * static_cast<opus_val32>(s);
     }
-  } else {
-    Emid += celt_inner_prod_c(X, X, N);
-    Eside += celt_inner_prod_c(Y, Y, N);
-  }
+  };
+  stereo ? accumulate.template operator()<true>() : accumulate.template operator()<false>();
   const opus_val32 mid = std::sqrt(Emid);
   const opus_val32 side = std::sqrt(Eside);
   const auto angle = side * side + mid * mid < 1e-18f ? 0.0f : side < mid ? celt_atan_norm(side / mid)
