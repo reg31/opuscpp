@@ -235,15 +235,15 @@ int main(int argc, char** argv) {
   }
   for (int order : {0, 2, 4, 6, 8, 10, 12, 16, 24}) {
     std::array<float, 25> correlation;
-    std::array<float, 24> reflection;
+    std::array<float, 24> prediction;
     correlation.fill(std::numeric_limits<float>::quiet_NaN());
-    reflection.fill(1.f);
+    prediction.fill(1.f);
     correlation[0] = .75f;
     std::fill_n(correlation.begin() + 1, order, 0.f);
-    if (silk_schur_FLP(reflection.data(), correlation.data(), order) != .75f)
+    if (silk_schur_k2a_FLP(prediction.data(), correlation.data(), order) != .75f)
       return 1;
     for (int i = 0; i < 24; ++i) {
-      if (reflection[i] != (i < order ? 0.f : 1.f))
+      if (prediction[i] != (i < order ? 0.f : 1.f))
         return 1;
     }
   }
