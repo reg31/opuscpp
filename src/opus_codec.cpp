@@ -858,7 +858,7 @@ static int hybrid_celt_funding_reserve(int LM, int channels, int end, int nomina
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0);
 static void celt_encoder_reset_state(CeltEncoderInternal* st);
 static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec,
-                               opus_int16* pcm16 = nullptr);
+                               opus_int16* pcm16 = nullptr, bool accumulate = false);
 static void celt_decoder_reset_state(CeltDecoderInternal* st);
 template <typename T>
 using numeric_blob_storage_t =
@@ -1451,25 +1451,6 @@ static void smooth_fade(const opus_res* in1, const opus_res* in2, opus_res* out,
   }
 }
 
-template <int Channels>
-static int celt_decode_then_add_workspace(CeltDecoderInternal* celt_dec, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec) {
-  std::array<opus_res, celt_max_frame_samples * Channels> mix;
-  const int ret = celt_decode_with_ec(celt_dec, data, len, mix.data(), frame_size, dec);
-  if (ret >= 0) {
-    const auto mix_samples = static_cast<std::size_t>(ret) * Channels;
-    for (std::size_t i = 0; i < mix_samples; ++i) {
-      pcm[i] += mix[i];
-    }
-  }
-  return ret;
-}
-
-static inline int celt_decode_then_add(CeltDecoderInternal* celt_dec, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, int channels) {
-  if (channels == 1)
-    return celt_decode_then_add_workspace<1>(celt_dec, data, len, pcm, frame_size, dec);
-  return celt_decode_then_add_workspace<celt_max_channels>(celt_dec, data, len, pcm, frame_size, dec);
-}
-
 static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_res* pcm, int frame_size, int decode_fec) {
   ec_dec dec;
   int celt_ret = 0;
@@ -1570,17 +1551,13 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
     if (mode != st->prev_mode && st->prev_mode > 0 && !st->prev_redundancy) {
       celt_decoder_reset_state(celt_dec);
     }
-    if (mode != opus_mode_celt_only) {
-      celt_ret = celt_decode_then_add(celt_dec, decode_fec ? nullptr : data, len, pcm, celt_frame_size, &dec, st->channels);
-    } else {
-      celt_ret = celt_decode_with_ec(celt_dec, decode_fec ? nullptr : data, len, pcm, celt_frame_size, &dec);
-    }
+    celt_ret = celt_decode_with_ec(celt_dec, decode_fec ? nullptr : data, len, pcm, celt_frame_size, &dec, nullptr, mode != opus_mode_celt_only);
     st->rangeFinal = celt_dec->rng;
   } else {
     constexpr unsigned char silence[2] = {0xFF, 0xFF};
     if (st->prev_mode == opus_mode_hybrid && !(redundancy && celt_to_silk && st->prev_redundancy)) {
       celt_dec->start = 0;
-      celt_decode_then_add(celt_dec, silence, 2, pcm, F2_5, nullptr, st->channels);
+      celt_decode_with_ec(celt_dec, silence, 2, pcm, F2_5, nullptr, nullptr, true);
     }
     st->rangeFinal = data != nullptr ? dec.rng : 0;
   }
@@ -8032,14 +8009,17 @@ static void celt_init(State* st, opus_int32 sampling_rate, int channels, std::si
   }
 }
 
-template <typename Sample> [[nodiscard]] static inline auto deemphasis_output(celt_sig sample) noexcept -> Sample {
+template <bool Accumulate, typename Sample> static inline void deemphasis_output(Sample& out, celt_sig sample) noexcept {
   if constexpr (std::same_as<Sample, opus_int16>) {
-    return static_cast<opus_int16>(pcm_float2int(std::clamp(sample, -32768.f, 32767.f)));
+    out = static_cast<opus_int16>(pcm_float2int(std::clamp(sample, -32768.f, 32767.f)));
+  } else if constexpr (Accumulate) {
+    out += signal_to_float_pcm(sample);
+  } else {
+    out = signal_to_float_pcm(sample);
   }
-  return signal_to_float_pcm(sample);
 }
 
-template <typename Sample> static void deemphasis(celt_sig* const* in, Sample* pcm, int N, int C, int downsample, celt_sig* mem) {
+template <typename Sample, bool Accumulate = false> static void deemphasis(celt_sig* const* in, Sample* pcm, int N, int C, int downsample, celt_sig* mem) {
 #if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
   if (C == 2
 #if defined(OPUSCPP_SIMD_NEON)
@@ -8087,8 +8067,8 @@ template <typename Sample> static void deemphasis(celt_sig* const* in, Sample* p
       left_mem = celt_preemphasis[0] * left_sample;
       right_mem = celt_preemphasis[0] * right_sample;
       if (j == next_output) {
-        pcm[output] = deemphasis_output<Sample>(left_sample);
-        pcm[output + 1] = deemphasis_output<Sample>(right_sample);
+        deemphasis_output<Accumulate>(pcm[output], left_sample);
+        deemphasis_output<Accumulate>(pcm[output + 1], right_sample);
         output += 2;
         next_output += downsample;
       }
@@ -8107,12 +8087,23 @@ template <typename Sample> static void deemphasis(celt_sig* const* in, Sample* p
       const celt_sig sample = x[j] + 1e-30f + m;
       m = celt_preemphasis[0] * sample;
       if (j == next_output) {
-        pcm[output] = deemphasis_output<Sample>(sample);
+        deemphasis_output<Accumulate>(pcm[output], sample);
         output += C;
         next_output += downsample;
       }
     }
     mem[c] = zero_tiny_float_mem(m);
+  }
+}
+
+static void deemphasis_add(celt_sig* const* in, opus_res* pcm, opus_res* scratch, int N, int C, int downsample, celt_sig* mem, int samples) {
+  if (FLT_EVAL_METHOD == 0 && samples != 0) {
+    deemphasis<opus_res, true>(in, pcm, N, C, downsample, mem);
+    return;
+  }
+  deemphasis(in, scratch, N, C, downsample, mem);
+  for (int i = 0; i < samples; ++i) {
+    pcm[i] += scratch[i];
   }
 }
 
@@ -8486,7 +8477,7 @@ static void celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_
 #if defined(OPUSCPP_SIMD_AVX2) && (defined(__GNUC__) || defined(__clang__))
 [[gnu::aligned(128)]]
 #endif
-static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16) {
+static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16, bool accumulate) {
   ec_dec _dec;
   const int CC = st->channels;
   const int C = st->stream_channels;
@@ -8503,7 +8494,11 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
   auto *oldBandE = decoder.oldBandE, *oldLogE = decoder.oldLogE, *oldLogE2 = decoder.oldLogE2, *backgroundLogE = decoder.backgroundLogE;
   if (data == nullptr || len <= 1) {
     celt_decode_lost(st, N, LM, decoder, spectrum.data());
-    deemphasis(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
+    if (accumulate) {
+      deemphasis_add(out_syn.data(), pcm, spectrum.data(), N, CC, st->downsample, st->preemph_memD, frame_size * CC);
+    } else {
+      deemphasis(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
+    }
     return frame_size;
   }
   if (st->loss_duration == 0) {
@@ -8605,14 +8600,17 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
     backgroundLogE[index] = std::min(backgroundLogE[index] + max_background_increase, oldBandE[index]);
   }
   st->rng = dec->rng;
+  const int ret = ec_tell(dec) > 8 * len ? -3 : frame_size;
   if (pcm16 != nullptr && st->downsample == 1) {
     deemphasis(out_syn.data(), pcm16, N, CC, st->downsample, st->preemph_memD);
+  } else if (accumulate) {
+    deemphasis_add(out_syn.data(), pcm, spectrum.data(), N, CC, st->downsample, st->preemph_memD, ret < 0 ? 0 : frame_size * CC);
   } else {
     deemphasis(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
   }
   st->loss_duration = 0;
   st->last_frame_type = 1;
-  return ec_tell(dec) > 8 * len ? -3 : frame_size;
+  return ret;
 }
 template <class More> static unsigned ec_laplace_scan(unsigned& fl, int& k, unsigned fs, int decay, More more) {
   fl = fs;
@@ -15297,24 +15295,25 @@ static auto silk_pack_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP
   auto& channel = queued.channels[0];
   if (channel.flags != 7)
     return {};
-  int total_pulse_magnitude = 0;
-  for (const auto& frame : channel.pulses)
-    for (const auto pulse : frame)
-      total_pulse_magnitude += std::abs(static_cast<int>(pulse));
   const int offset_pattern = (channel.indices[0].quantOffsetType << 2) |
                              (channel.indices[1].quantOffsetType << 1) |
                              channel.indices[2].quantOffsetType;
   const int signal_pattern = 100 * channel.indices[0].signalType + 10 * channel.indices[1].signalType +
                              channel.indices[2].signalType;
+  int magnitude = 0;
+  if (offset_pattern == 7 || (offset_pattern == 0 && (signal_pattern == 111 || signal_pattern == 122)))
+    for (const auto& frame : channel.pulses)
+      for (const auto pulse : frame)
+        magnitude += std::abs(static_cast<int>(pulse));
   const bool pad = ((offset_pattern == 5 || offset_pattern == 1) && signal_pattern == 111) ||
                    (offset_pattern == 0 &&
                     (signal_pattern == 112 || signal_pattern == 211 ||
-                     (signal_pattern == 111 && total_pulse_magnitude >= 120) ||
+                     (signal_pattern == 111 && magnitude >= 120) ||
                      (signal_pattern == 222 && channel.indices[0].GainsIndices[0] < 40) ||
-                     (signal_pattern == 122 && total_pulse_magnitude <= 80))) ||
+                     (signal_pattern == 122 && magnitude <= 80))) ||
                    (offset_pattern == 6 &&
                     (channel.indices[0].GainsIndices[0] <= 11 || channel.indices[1].GainsIndices[0] <= 1)) ||
-                   (offset_pattern == 7 && total_pulse_magnitude > 0 && total_pulse_magnitude <= 8);
+                   (offset_pattern == 7 && magnitude - 1u < 8u);
   const bool sparsify = signal_pattern == 111 && channel.indices[0].GainsIndices[0] >= 47 &&
                         channel.indices[1].GainsIndices[0] <= 1;
   if (!sparsify)
@@ -15343,16 +15342,14 @@ static auto silk_pack_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP
   std::copy_n(original[1].begin(), subframe_samples, selected[1].begin());
   copy_first_nonzero(1, subframe_samples, 2 * subframe_samples, 5);
   const auto copy_nearest = [&](int target) {
-    int selected_index = -1;
-    for (int index = subframe_samples; index < 2 * subframe_samples; ++index)
-      if (original[1][index] && (selected_index < 0 || std::pair{std::abs(index - target), index} <
-                                                           std::pair{std::abs(selected_index - target), selected_index}))
-        selected_index = index;
-    if (selected_index >= 0)
-      selected[1][selected_index] = original[1][selected_index];
+    for (int low = target, high = target; low >= subframe_samples; --low, ++high)
+      if (original[1][low])
+        return void(selected[1][low] = original[1][low]);
+      else if (high < 2 * subframe_samples && original[1][high])
+        return void(selected[1][high] = original[1][high]);
   };
-  copy_nearest(subframe_samples + 3 * subframe_samples / 4);
   copy_nearest(subframe_samples + 4 * subframe_samples / 5);
+  copy_nearest(subframe_samples + 3 * subframe_samples / 4);
   copy_first_nonzero(1, 2 * subframe_samples - subframe_samples / 10, 2 * subframe_samples, 1);
   copy_first_nonzero(2, 0, subframe_samples, 1);
   channel.pulses = selected;
