@@ -2768,7 +2768,7 @@ struct frame_activity_metrics {
   int is_silence;
   opus_val32 energy;
   opus_val32 mono_diff_ratio, mono_zero_cross_rate, stereo_coherence;
-  bool stereo_shape_match;
+  bool stereo_shape_match, silent_input;
 };
 
 struct encoder_frame_analysis {
@@ -2854,7 +2854,7 @@ static frame_activity_metrics measure_frame_activity(const opus_res* pcm, int fr
   const auto sample_count = frame_size * channels;
   return {sample_max <= static_cast<opus_val16>(1) / (1 << lsb_depth), energy / sample_count,
           static_cast<opus_val32>(mono_diff_energy / (mono_energy + 1e-12f)),
-          static_cast<opus_val32>(zero_crossings) / std::max(1, frame_size - 1), predictability, shape_match};
+          static_cast<opus_val32>(zero_crossings) / std::max(1, frame_size - 1), predictability, shape_match, sample_max == 0};
 }
 
 static int compute_silk_rate_for_hybrid(int rate, int bandwidth, int vbr, int channels, bool fec) {
@@ -3587,9 +3587,6 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   }
   equiv_rate = stream_equiv_rate(st->mode);
   const int incoming_bandwidth = st->bandwidth;
-  const bool silent_input = frame_metrics.energy == 0 && std::all_of(pcm, pcm + frame_size * st->channels, [](opus_res sample) {
-                              return sample == 0;
-                            });
   const auto select_auto_bandwidth = [&](opus_int32 rate) {
     int bandwidth = 1105;
     for (; bandwidth > 1101; --bandwidth) {
@@ -3624,7 +3621,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   };
   const auto celt_bandwidth = [&](int auto_bandwidth, opus_int32 rate) {
     const int held_bandwidth = st->prev_mode == opus_mode_celt_only && st->prev_framesize == frame_size && celt_enc->overlap_max > 0 &&
-                                       auto_bandwidth > incoming_bandwidth && silent_input
+                                       auto_bandwidth > incoming_bandwidth && frame_metrics.silent_input
                                    ? incoming_bandwidth
                                    : auto_bandwidth;
     const int bandwidth = clamp_detected_bandwidth(std::min(held_bandwidth, sample_rate_bandwidth), rate, true);
@@ -3658,7 +3655,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
         st->bandwidth = 1104;
     }
     st->bandwidth = clamp_detected_bandwidth(st->bandwidth, equiv_rate, false);
-    if (silent_input && st->prev_mode == opus_mode_silk_only && st->mode == opus_mode_silk_only &&
+    if (frame_metrics.silent_input && st->prev_mode == opus_mode_silk_only && st->mode == opus_mode_silk_only &&
         st->prev_framesize == frame_size) {
       st->bandwidth = std::min(st->bandwidth, incoming_bandwidth);
     }
@@ -11138,17 +11135,18 @@ static inline float classifier_mix_sample(const float* frame, int channels, bool
   return channels == 2 ? y * .5f : y;
 }
 
+template <int Repeat>
 static float classical_leak_down2_hp_pcm(float* S, float* out, const float* pcm, int count, int channels, bool bounded, float scale) {
   float state0 = S[0], state1 = S[1], state2 = S[2];
   float hp = 0;
   for (int k = 0; k < count; ++k) {
-    float in32 = classifier_mix_sample(pcm + 2 * k * channels, channels, bounded, scale);
+    float in32 = classifier_mix_sample(pcm + 2 * k / Repeat * channels, channels, bounded, scale);
     float Y = in32 - state0;
     float X = Y * 0.6074371f;
     float out32 = state0 + X;
     state0 = in32 + X;
     float hp32 = out32;
-    in32 = classifier_mix_sample(pcm + (2 * k + 1) * channels, channels, bounded, scale);
+    in32 = classifier_mix_sample(pcm + (2 * k + 1) / Repeat * channels, channels, bounded, scale);
     Y = in32 - state1;
     X = Y * 0.15063f;
     out32 = out32 + state1 + X;
@@ -11172,23 +11170,18 @@ static float classical_leak_downmix_resample(classical_leak_state* s, const opus
   }
   float ret = 0;
   if (Fs == 48000) {
-    ret = classical_leak_down2_hp_pcm(s->downmix_state, out, pcm + static_cast<std::size_t>(offset) * 2 * channels, subframe, channels, s->pcm_bounded, 32768.f);
+    ret = classical_leak_down2_hp_pcm<1>(s->downmix_state, out, pcm + static_cast<std::size_t>(offset) * 2 * channels, subframe, channels, s->pcm_bounded, 32768.f);
   } else {
     if (Fs == 16000) {
       subframe = subframe * 2 / 3;
       offset = offset * 2 / 3;
     }
-    float tmp3x[1440];
+    float* const mixed = Fs == 16000 ? out + subframe / 2 : out;
     for (int j = 0; j < subframe; ++j) {
-      const float sample = classifier_mix_sample(pcm + static_cast<std::size_t>(j + offset) * channels, channels, s->pcm_bounded, 32768.f);
-      if (Fs == 24000) {
-        out[j] = sample;
-      } else if (Fs == 16000) {
-        tmp3x[3 * j] = tmp3x[3 * j + 1] = tmp3x[3 * j + 2] = sample;
-      }
+      mixed[j] = classifier_mix_sample(pcm + static_cast<std::size_t>(j + offset) * channels, channels, s->pcm_bounded, 32768.f);
     }
     if (Fs == 16000) {
-      ret = classical_leak_down2_hp_pcm(s->downmix_state, out, tmp3x, 3 * subframe / 2, 1, true, 1.f);
+      ret = classical_leak_down2_hp_pcm<3>(s->downmix_state, out, mixed, 3 * subframe / 2, 1, true, 1.f);
     }
   }
   return ret * (1.f / 32768.f / 32768.f);
@@ -11678,14 +11671,12 @@ static void classical_leak_ingest_pcm(classical_leak_state* s, const opus_res* p
     s->initialized = 1;
   }
   int pcm_len = frame_size;
-  int offset = 0;
+  int analysis_offset = 0;
   const int step = Fs / 50;
   while (pcm_len > 0) {
     const int chunk = std::min(step, pcm_len);
     const int analysis_len = Fs == 48000 ? chunk / 2 : Fs == 16000 ? 3 * chunk / 2
                                                                    : chunk;
-    const int analysis_offset = Fs == 48000 ? offset / 2 : Fs == 16000 ? 3 * offset / 2
-                                                                       : offset;
     const int fill = s->mem_fill;
     s->hp_ener_accum += classical_leak_downmix_resample(s, pcm, s->inmem + fill,
                                                         std::min(analysis_len, 720 - fill), analysis_offset, channels, Fs);
@@ -11694,7 +11685,7 @@ static void classical_leak_ingest_pcm(classical_leak_state* s, const opus_res* p
     } else {
       classical_leak_analyze(s, pcm, analysis_len, analysis_offset, channels, lsb_depth, Fs);
     }
-    offset += step;
+    analysis_offset += analysis_len;
     pcm_len -= step;
   }
 }
