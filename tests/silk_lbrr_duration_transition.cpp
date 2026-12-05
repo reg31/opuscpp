@@ -31,7 +31,7 @@ int main() {
     if (frame == 43) {
       auto* silk = static_cast<silk_encoder*>(encoder_silk_state(encoder.get()));
       const auto* states = silk_encoder_channel_states(silk);
-      pending = silk->lbrr != nullptr && silk->lbrr->channels[0].flags[0] != 0 && states[0].sCmn.nb_subfr == 4;
+      pending = silk->lbrr != nullptr && (silk->lbrr->channels[0].flags & 1) != 0 && states[0].sCmn.nb_subfr == 4;
     }
   }
   if (!pending)
