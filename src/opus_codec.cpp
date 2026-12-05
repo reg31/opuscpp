@@ -4450,7 +4450,8 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     }
   }
   auto lowpass = std::exchange(state->lowpass, analysis_lowpass);
-  if (!broadband) state->gain = end_gain;
+  if (!broadband)
+    state->gain = end_gain;
   for (auto& band_energy : energy) {
     band_energy *= gain_step;
   }
@@ -4509,7 +4510,8 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     if (!initialized) {
       state->noise_energy[band] = energy[band];
     } else {
-      const auto rate = frame_rate_for(energy[band] < state->noise_energy[band] ? .25f : stable_noise ? .008f : .0005f);
+      const auto rate = frame_rate_for(energy[band] < state->noise_energy[band] ? .25f : stable_noise ? .008f
+                                                                                                      : .0005f);
       state->noise_energy[band] += rate * (energy[band] - state->noise_energy[band]);
     }
   }
