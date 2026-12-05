@@ -4698,11 +4698,8 @@ extern constinit const std::array<opus_val16, celt_default_nb_ebands> celt_noise
 static inline void quant_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes);
 template <bool Encode>
 static int process_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_int32 budget, opus_int32 tell, celt_glog* error, ec_ctx* coder, int C, int LM, int intra, celt_glog max_decay, const bool* empty_channel, const int* fine_quant, bool full_budget);
-template <bool Encode>
-static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* extra_quant, ec_ctx* coder, int C);
-
-template <bool Encode>
-static void process_energy_finalise(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C);
+template <bool Encode, bool Finalise>
+static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C);
 struct celt_band_distortion {
   float weight, spike_square;
   int first_pulse_q3;
@@ -8124,7 +8121,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   }
 
   st->intensity_history = track_stereo_intensity ? requested_intensity : st->intensity;
-  process_fine_energy<true>(start, end, oldBandE, error, fine_quant.data(), enc, C);
+  process_fine_energy<true, false>(start, end, oldBandE, error, fine_quant.data(), nullptr, static_cast<opus_int32>(enc->storage * 8) - ec_tell(enc), enc, C);
 
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
     quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
@@ -8153,8 +8150,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   if (anti_collapse_rsv > 0) {
     ec_enc_bits(enc, st->consec_transient < 2, 1);
   }
-  process_energy_finalise<true>(start, end, oldBandE, error, fine_quant.data(), fine_priority.data(), nbCompressedBytes * 8 - ec_tell(enc),
-                                enc, C);
+  process_fine_energy<true, true>(start, end, oldBandE, error, fine_quant.data(), fine_priority.data(), nbCompressedBytes * 8 - ec_tell(enc), enc, C);
 
   zero_n_items(energyError, static_cast<std::size_t>(nbEBands * CC));
   for (int c = 0; c < C; ++c) {
@@ -8815,14 +8811,14 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
   opus_int32 balance;
   const int codedBands = clt_compute_allocation<false>(start, end, offsets.data(), cap.data(), alloc_trim, &intensity, &dual_stereo, len, isTransient,
                                                        &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, dec, 0, 0);
-  process_fine_energy<false>(start, end, oldBandE, nullptr, fine_quant.data(), dec, C);
+  process_fine_energy<false, false>(start, end, oldBandE, nullptr, fine_quant.data(), nullptr, static_cast<opus_int32>(dec->storage * 8) - ec_tell(dec), dec, C);
   celt_slide_decode_history(decoder, CC, N);
   std::array<unsigned char, celt_max_channels * celt_default_nb_ebands> collapse_masks;
   quant_all_bands(0, start, end, spectrum.data(), C == 2 ? spectrum.data() + N : nullptr, collapse_masks.data(), nullptr, pulses.data(),
                   shortBlocks, spread_decision, dual_stereo, intensity, tf_res.data(), len * (8 << 3) - anti_collapse_rsv, balance, dec, LM,
                   codedBands, &st->rng, st->channels == 1);
   const int anti_collapse_on = anti_collapse_rsv > 0 ? ec_dec_bits(dec, 1) : 0;
-  process_energy_finalise<false>(start, end, oldBandE, nullptr, fine_quant.data(), fine_priority.data(), len * 8 - ec_tell(dec), dec, C);
+  process_fine_energy<false, true>(start, end, oldBandE, nullptr, fine_quant.data(), fine_priority.data(), len * 8 - ec_tell(dec), dec, C);
   if (anti_collapse_on) {
     anti_collapse(spectrum.data(), collapse_masks.data(), LM, C, N, start, end, oldBandE, oldLogE, oldLogE2, pulses.data(), st->rng);
   }
@@ -12162,92 +12158,59 @@ static void quant_coarse_energy(int start, int end, const celt_glog* eBands, cel
     max_decay = std::min(max_decay, .125f * nbAvailableBytes);
   }
   const ec_enc enc_start = *enc;
-  const opus_uint32 nstart_bytes = enc->offs;
+  const bool trial_intra = two_pass && !intra;
   std::array<celt_glog, celt_max_channels * celt_default_nb_ebands> old_intra;
   std::array<celt_glog, celt_max_channels * celt_default_nb_ebands> err_intra{};
-  int badness1;
-  if (two_pass || intra) {
+  int badness1 = 0;
+  if (trial_intra) {
     std::copy_n(oldEBands, C * celt_default_nb_ebands, old_intra.data());
     badness1 = process_coarse_energy<true>(start, end, eBands, old_intra.data(), budget, tell, err_intra.data(), enc, C, LM, 1,
                                            max_decay, empty_channel, fine_quant, full_budget);
-    if (const auto count = enc->offs - nstart_bytes; !intra && count != 0)
-      std::memcpy(intra_bytes.data(), enc->buf + nstart_bytes, count);
+    std::memcpy(intra_bytes.data(), enc->buf + enc_start.offs, enc->offs - enc_start.offs);
   }
-  if (!intra) {
-    const ec_enc enc_intra = *enc;
-    const int tell_intra = static_cast<int>(ec_tell_frac(enc));
-    *enc = enc_start;
-    const int badness2 = process_coarse_energy<true>(start, end, eBands, oldEBands, budget, tell, error, enc, C, LM, 0,
-                                                     max_decay, empty_channel, fine_quant, full_budget);
-    if (two_pass && (badness1 < badness2 || (badness1 == badness2 && static_cast<int>(ec_tell_frac(enc)) + intra_bias > tell_intra))) {
-      *enc = enc_intra;
-      if (const auto count = enc_intra.offs - nstart_bytes; count != 0)
-        std::memcpy(enc->buf + nstart_bytes, intra_bytes.data(), count);
-      intra = 1;
-    }
-  }
-  if (intra) {
+  const ec_enc enc_intra = *enc;
+  const int tell_intra = static_cast<int>(ec_tell_frac(enc));
+  *enc = enc_start;
+  const int badness2 = process_coarse_energy<true>(start, end, eBands, oldEBands, budget, tell, error, enc, C, LM, intra,
+                                                   max_decay, empty_channel, fine_quant, full_budget);
+  if (trial_intra && (badness1 < badness2 || (badness1 == badness2 && static_cast<int>(ec_tell_frac(enc)) + intra_bias > tell_intra))) {
+    *enc = enc_intra;
+    std::memcpy(enc->buf + enc_start.offs, intra_bytes.data(), enc_intra.offs - enc_start.offs);
     std::copy_n(old_intra.data(), C * celt_default_nb_ebands, oldEBands);
     std::copy_n(err_intra.data(), C * celt_default_nb_ebands, error);
-    *delayedIntra = new_distortion;
-  } else {
-    *delayedIntra = pred_coef[LM] * pred_coef[LM] * *delayedIntra + new_distortion;
+    intra = 1;
   }
+  *delayedIntra = intra ? new_distortion : pred_coef[LM] * pred_coef[LM] * *delayedIntra + new_distortion;
 }
 
 constexpr std::array<float, 9> fine_power_decision_bias{0.f, 0.084962502121925354f, 0.043106608092784882f, 0.021633801981806755f, 0.010827038437128067f, 0.0054147890768945217f, 0.0027075533289462328f, 0.001353796455077827f, 0.00067690073046833277f};
 
-template <bool Encode>
-static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* extra_quant, ec_ctx* coder, int C) {
-  int fine_bits_left = static_cast<opus_int32>(coder->storage * 8) - ec_tell(coder);
-  for (int i = start; i < end; ++i) {
-    const auto extra_bits = extra_quant[i];
-    if (extra_bits <= 0 || C * extra_bits > fine_bits_left) {
-      continue;
-    }
-    const auto bins = 1 << extra_bits;
-    for (int c = 0; c < C; ++c) {
-      int q2 = 0;
-      if constexpr (Encode) {
-        q2 = floor_to_int_reference<true>((error[i + c * celt_default_nb_ebands] + .5f) * bins - fine_power_decision_bias[extra_bits], extra_bits);
-        ec_enc_bits(coder, q2, extra_bits);
-      } else {
-        q2 = ec_dec_bits(coder, extra_bits);
-      }
-      const auto offset = (q2 + .5f) * (1 << (14 - extra_bits)) * (1.f / 16384) - .5f;
-      oldEBands[i + c * celt_default_nb_ebands] += offset;
-      if constexpr (Encode) {
-        error[i + c * celt_default_nb_ebands] -= offset;
-      }
-    }
-    fine_bits_left -= C * extra_bits;
-  }
-}
-
-template <bool Encode>
-static void process_energy_finalise(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C) {
-  for (int prio = 0; prio < 2; ++prio) {
-    for (int i = start; i < end && bits_left >= C; ++i) {
-      if (fine_quant[i] >= 8 || fine_priority[i] != prio) {
+template <bool Encode, bool Finalise>
+static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C) {
+  for (int prio = 0; prio <= static_cast<int>(Finalise); ++prio) {
+    for (int i = start; i < end && (!Finalise || bits_left >= C); ++i) {
+      const int bits = Finalise ? 1 : fine_quant[i];
+      if (Finalise ? fine_quant[i] >= 8 || fine_priority[i] != prio : bits <= 0 || C * bits > bits_left)
         continue;
-      }
+      const int scale = 1 << (14 - fine_quant[i] - Finalise);
       for (int c = 0; c < C; ++c) {
-        const auto q2 = [&]() {
-          if constexpr (Encode) {
-            const auto threshold = fine_power_decision_bias[fine_quant[i] + 1] * (1 << (14 - fine_quant[i] - 1)) * (1.f / 16384);
-            const auto encoded = error[i + c * celt_default_nb_ebands] < threshold ? 0 : 1;
-            ec_enc_bits(coder, encoded, 1);
-            return encoded;
-          }
-          return static_cast<int>(ec_dec_bits(coder, 1));
-        }();
-        const auto offset = (q2 - .5f) * (1 << (14 - fine_quant[i] - 1)) * (1.f / 16384);
-        oldEBands[i + c * celt_default_nb_ebands] += offset;
-        if constexpr (Encode) {
-          error[i + c * celt_default_nb_ebands] -= offset;
+        const int index = i + c * celt_default_nb_ebands;
+        int q2;
+        if constexpr (!Encode) {
+          q2 = ec_dec_bits(coder, bits);
+        } else {
+          if constexpr (Finalise)
+            q2 = error[index] < fine_power_decision_bias[fine_quant[i] + 1] * scale * (1.f / 16384) ? 0 : 1;
+          else
+            q2 = floor_to_int_reference<true>((error[index] + .5f) * (1 << bits) - fine_power_decision_bias[bits], bits);
+          ec_enc_bits(coder, q2, bits);
         }
-        bits_left--;
+        const auto offset = Finalise ? (q2 - .5f) * scale * (1.f / 16384) : (q2 + .5f) * scale * (1.f / 16384) - .5f;
+        oldEBands[index] += offset;
+        if constexpr (Encode)
+          error[index] -= offset;
       }
+      bits_left -= C * bits;
     }
   }
 }
