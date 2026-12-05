@@ -9029,7 +9029,9 @@ static void ec_laplace_encode(ec_enc* enc, int* value, unsigned fs, int decay) {
     const int s = -(val < 0);
     val = (val + s) ^ s;
     int i;
-    fs = ec_laplace_scan(fl, i, fs, decay, [val](unsigned, unsigned, int step) { return step < val; });
+    fs = ec_laplace_scan(fl, i, fs, decay, [val](unsigned, unsigned, int step) {
+      return step < val;
+    });
     if (fs <= 1) {
       int ndi_max = (32768 - fl + (1 << (0)) - 1) >> (0);
       ndi_max = (ndi_max - s) >> 1;
@@ -9050,7 +9052,9 @@ static int ec_laplace_decode(ec_dec* dec, unsigned fs, int decay) {
   const unsigned fm = (1U << 15) - ((scaled + 1U) + (((1U << 15) - (scaled + 1U)) & -((1U << 15) < (scaled + 1U))));
   unsigned fl = 0;
   if (fm >= fs) {
-    fs = ec_laplace_scan(fl, val, fs, decay, [fm](unsigned low, unsigned freq, int) { return fm >= low + 2 * freq; });
+    fs = ec_laplace_scan(fl, val, fs, decay, [fm](unsigned low, unsigned freq, int) {
+      return fm >= low + 2 * freq;
+    });
     if (fs <= (1 << (0))) {
       const int di = (fm - fl) >> ((0) + 1);
       val += di;
