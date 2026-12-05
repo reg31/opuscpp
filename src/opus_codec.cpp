@@ -1693,7 +1693,7 @@ static bool pitch_fine_correlation_lookup(const pitch_fine_correlations* fine, i
 }
 
 static opus_val16 refine_pitch(const opus_val16*, int, int*, int, opus_val16, pitch_window_power&, const pitch_fine_correlations&);
-static void pitch_downsample(celt_sig* const* x, int channels, opus_val16* x_lp, int len, celt_sig* const* tail = nullptr, int split = 0);
+static void pitch_downsample(celt_sig* const* x, int channels, opus_val16* x_lp, int len, celt_sig* const* tail, int split);
 static void xcorr_kernel_c(const opus_val16* x, const opus_val16* y, std::span<opus_val32, 4> sum, int len) {
   if (len <= 0)
     return;
@@ -7043,17 +7043,20 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
   const int can_signal = st->start == 0 && tell + 16 <= total_bits;
   const int enabled = nbAvailableBytes > 12 * st->stream_channels && can_signal && !silence && !st->prediction_disabled;
   const std::array<celt_sig*, celt_max_channels> pre{prefilter_scratch, prefilter_scratch + N + max_period};
+  std::array<celt_sig*, celt_max_channels> history, samples;
+  for (int c = 0; c < CC; ++c) {
+    history[c] = prefilter_mem + c * max_period;
+    samples[c] = in + c * (N + overlap) + overlap;
+  }
   int pitch_index = 15, pf_on = 0, qg = 0;
   opus_val16 gain1 = 0;
-  const auto collect = [&] {
-    for (int c = 0; c < CC; ++c) {
-      copy_n_items(prefilter_mem + c * max_period, static_cast<std::size_t>(max_period), pre[c]);
-      copy_n_items(in + c * (N + overlap) + overlap, static_cast<std::size_t>(N), pre[c] + max_period);
-    }
-  };
   if (!(st->prefilter_gain == 0 && (!enabled || (st->complexity < 5 && toneishness <= (.99f))))) {
-    if constexpr (FLT_EVAL_METHOD != 0)
-      collect();
+    if constexpr (FLT_EVAL_METHOD != 0) {
+      for (int c = 0; c < CC; ++c) {
+        copy_n_items(history[c], static_cast<std::size_t>(max_period), pre[c]);
+        copy_n_items(samples[c], static_cast<std::size_t>(N), pre[c] + max_period);
+      }
+    }
     if (enabled && toneishness > (.99f)) {
       int multiple = 1;
       if ((tone_freq) >= (3.1416f)) {
@@ -7061,30 +7064,17 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
       }
       for (; (tone_freq) >= multiple * (0.39f); ++multiple) {}
       if ((tone_freq) > (0.006148f)) {
-        const int tone_pitch = static_cast<int>(std::floor(.5 + 2.f * 3.141592653 * multiple / (tone_freq)));
-        pitch_index = std::min(tone_pitch, max_period - 2);
+        pitch_index = static_cast<int>(std::floor(.5 + 2.f * 3.141592653 * multiple / (tone_freq)));
       }
       gain1 = (.75f);
     } else if (enabled && st->complexity >= 5) {
       std::array<opus_val16, (celt_max_pitch_period + celt_max_frame_samples) / 2> pitch_storage;
       auto* pitch_buf = pitch_storage.data();
-      if constexpr (FLT_EVAL_METHOD == 0) {
-        std::array<celt_sig*, celt_max_channels> history, samples;
-        for (int c = 0; c < CC; ++c) {
-          history[c] = prefilter_mem + c * max_period;
-          samples[c] = in + c * (N + overlap) + overlap;
-        }
-        pitch_downsample(history.data(), CC, pitch_buf, (max_period + N) >> 1, samples.data(), max_period >> 1);
-      } else {
-        pitch_downsample(pre.data(), CC, pitch_buf, (max_period + N) >> 1);
-      }
+      pitch_downsample(FLT_EVAL_METHOD != 0 ? pre.data() : history.data(), CC, pitch_buf, (max_period + N) >> 1, samples.data(), max_period >> 1);
       pitch_window_power shared_power;
       pitch_fine_correlations fine_correlations;
       pitch_index = max_period - pitch_search(pitch_buf, max_period / 2, N, max_period - 3 * min_period, &shared_power, &fine_correlations);
       gain1 = refine_pitch(pitch_buf, N, &pitch_index, st->prefilter_period, st->prefilter_gain, shared_power, fine_correlations);
-      if (pitch_index > max_period - (2)) {
-        pitch_index = max_period - (2);
-      }
       gain1 = (((.7f)) * (gain1));
       if (st->loss_rate > 2)
         gain1 *= .5f;
@@ -7093,6 +7083,7 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
       if (st->loss_rate > 8)
         gain1 = 0;
     }
+    pitch_index = std::min(pitch_index, max_period - 2);
     opus_val16 pf_threshold = (.2f);
     if (std::abs(pitch_index - st->prefilter_period) * 10 > pitch_index) {
       pf_threshold += (.2f);
@@ -7129,13 +7120,15 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
   if (filtered) {
     std::array<opus_val32, celt_max_channels> output_abs_sum{};
     bool cancel_pitch = false;
-    if constexpr (FLT_EVAL_METHOD == 0)
-      collect();
     for (int c = 0; c < CC; ++c) {
-      comb_filter(in + c * (N + overlap) + overlap, pre[c] + max_period, st->prefilter_period, pitch_index, N, -st->prefilter_gain, -gain1, 0,
+      if constexpr (FLT_EVAL_METHOD == 0) {
+        copy_n_items(history[c], static_cast<std::size_t>(max_period), pre[c]);
+        copy_n_items(samples[c], static_cast<std::size_t>(N), pre[c] + max_period);
+      }
+      comb_filter(samples[c], pre[c] + max_period, st->prefilter_period, pitch_index, N, -st->prefilter_gain, -gain1, 0,
                   0, overlap);
       for (int i = 0; i < N; ++i) {
-        output_abs_sum[c] += std::abs(in[c * (N + overlap) + overlap + i]);
+        output_abs_sum[c] += std::abs(samples[c][i]);
       }
     }
     if (CC == 2) {
@@ -7153,7 +7146,7 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
     }
     if (cancel_pitch) {
       for (int c = 0; c < CC; ++c)
-        comb_filter(in + c * (N + overlap) + overlap, pre[c] + max_period, st->prefilter_period, pitch_index, N, -st->prefilter_gain, 0,
+        comb_filter(samples[c], pre[c] + max_period, st->prefilter_period, pitch_index, N, -st->prefilter_gain, 0,
                     0, 0, overlap);
       gain1 = 0;
       pf_on = 0;
@@ -7162,13 +7155,11 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
   }
   static_assert(celt_max_frame_samples < celt_max_pitch_period);
   for (int c = 0; c < CC; ++c) {
-    auto* channel = in + c * (N + overlap);
     auto* overlap_mem = celt_storage(st) + c * overlap;
-    auto* history = prefilter_mem + c * max_period;
-    copy_n_items(overlap_mem, static_cast<std::size_t>(overlap), channel);
-    copy_n_items(channel + N, static_cast<std::size_t>(overlap), overlap_mem);
-    move_n_items(history + N, static_cast<std::size_t>(max_period - N), history);
-    copy_n_items(filtered ? pre[c] + max_period : channel + overlap, static_cast<std::size_t>(N), history + max_period - N);
+    copy_n_items(overlap_mem, static_cast<std::size_t>(overlap), samples[c] - overlap);
+    copy_n_items(samples[c] + N - overlap, static_cast<std::size_t>(overlap), overlap_mem);
+    move_n_items(history[c] + N, static_cast<std::size_t>(max_period - N), history[c]);
+    copy_n_items(filtered ? pre[c] + max_period : samples[c], static_cast<std::size_t>(N), history[c] + max_period - N);
   }
   if (can_signal || pf_on != 0)
     ec_enc_bit_logp(enc, pf_on != 0, 1);
@@ -11545,7 +11536,6 @@ static void pitch_downsample(celt_sig* const* x, int channels, opus_val16* x_lp,
 
     return;
   }
-  const int head_len = tail ? split : len;
   const auto lowpass_channel = [&](int channel, auto store) {
     const auto* head = x[channel];
     const auto segment = [&](const celt_sig* data, int first, int last, int base, opus_val16 previous_odd) {
@@ -11556,16 +11546,14 @@ static void pitch_downsample(celt_sig* const* x, int channels, opus_val16* x_lp,
       }
       return previous_odd;
     };
-    const auto previous_odd = segment(head, 1, head_len, 0, .25f * head[1]);
-    if (tail)
-      segment(tail[channel], 0, len - head_len, head_len, previous_odd);
+    segment(tail[channel], 0, len - split, split, segment(head, 1, split, 0, .25f * head[1]));
     store(x_lp[0], .25f * head[1] + .5f * head[0]);
   };
-  lowpass_channel(0, [](float& out, float value) {
+  lowpass_channel(0, [](opus_val16& out, opus_val16 value) {
     out = value;
   });
   if (channels == 2)
-    lowpass_channel(1, [](float& out, float value) {
+    lowpass_channel(1, [](opus_val16& out, opus_val16 value) {
       out += value;
     });
   pitch_whiten(x_lp, len);
