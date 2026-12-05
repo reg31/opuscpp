@@ -9,7 +9,7 @@ int main() try {
   if (std::fesetround(FE_TONEAREST) != 0)
     throw std::runtime_error("round");
   constexpr int N = 12, LM = 1, band = 15, initial_budget = 167;
-  const int cap = celt_mode()->logN[band] + LM * 8;
+  const int cap = logN400[band] + LM * 8;
   const int qn = compute_qn(N, initial_budget, (cap >> 1) - 4, cap, 1);
   if (qn != 4)
     throw std::runtime_error("retained5ms-tail qn/domain mismatch");
