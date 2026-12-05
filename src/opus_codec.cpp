@@ -13134,10 +13134,9 @@ silk_decode_symbols(silk_symbol_state* psDec, ec_dec* psRangeDec, int FrameIndex
   const int block_count = (psDec->frame_length + 15) >> 4;
   std::array<int, silk_max_frame_length / 16> pulse_sums;
   std::array<int, silk_max_frame_length / 16> shifts;
-  const auto decoded_pulses = pulses.first(static_cast<std::size_t>(block_count * 16));
   auto sums = std::span{pulse_sums}.first(static_cast<std::size_t>(block_count));
-  silk_process_pulse_magnitudes<false>(psRangeDec, decoded_pulses.data(), nullptr, {}, sums.data(), shifts.data(), block_count, signal_type, 0);
-  silk_process_signs<false>(psRangeDec, decoded_pulses, signal_type, quant_offset_type, sums, reconstruct_signs);
+  silk_process_pulse_magnitudes<false>(psRangeDec, pulses.data(), nullptr, {}, sums.data(), shifts.data(), block_count, signal_type, 0);
+  silk_process_signs<false>(psRangeDec, pulses, signal_type, quant_offset_type, sums, reconstruct_signs);
 }
 
 static void silk_decode_frame(silk_decoder_state* psDec, ec_dec* psRangeDec, opus_int16 pOut[], int lostFlag, int condCoding) {
