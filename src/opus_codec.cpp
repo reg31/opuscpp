@@ -9011,9 +9011,15 @@ void ec_enc_done(ec_enc* _this) {
   }
 }
 
-static unsigned ec_laplace_get_freq1(unsigned fs0, int decay) {
-  const auto ft = 32768 - 2 * 16 - fs0;
-  return ft * static_cast<opus_int32>(16384 - decay) >> 15;
+template <class More> static unsigned ec_laplace_scan(unsigned& fl, int& k, unsigned fs, int decay, More more) {
+  fl = fs;
+  fs = ((32768 - 2 * 16 - fs) * static_cast<opus_int32>(16384 - decay) >> 15) + 1;
+  for (k = 1; fs > 1 && more(fl, fs, k); ++k) {
+    fs *= 2;
+    fl += fs;
+    fs = (((fs - 2) * static_cast<opus_int32>(decay)) >> 15) + 1;
+  }
+  return fs;
 }
 
 static void ec_laplace_encode(ec_enc* enc, int* value, unsigned fs, int decay) {
@@ -9022,25 +9028,17 @@ static void ec_laplace_encode(ec_enc* enc, int* value, unsigned fs, int decay) {
   if (val) {
     const int s = -(val < 0);
     val = (val + s) ^ s;
-    fl = fs;
-    fs = ec_laplace_get_freq1(fs, decay);
-    int i = 1;
-    for (; fs > 0 && i < val; i++) {
-      fs *= 2;
-      fl += fs + 2 * (1 << (0));
-      fs = (fs * static_cast<opus_int32>(decay)) >> 15;
-    }
-    if (!fs) {
+    int i;
+    fs = ec_laplace_scan(fl, i, fs, decay, [val](unsigned, unsigned, int step) { return step < val; });
+    if (fs <= 1) {
       int ndi_max = (32768 - fl + (1 << (0)) - 1) >> (0);
       ndi_max = (ndi_max - s) >> 1;
       const int di = std::min(val - i, ndi_max - 1);
       fl += (2 * di + 1 + s) * (1 << (0));
       fs = (((1 << (0))) < (32768 - fl) ? ((1 << (0))) : (32768 - fl));
       *value = (i + di + s) ^ s;
-    } else {
-      fs += (1 << (0));
+    } else
       fl += fs & ~s;
-    }
   }
   ec_enc_scaled(enc, enc->rng >> 15, fl > 0, (1U << 15) - fl, (1U << 15) - fl - fs);
 }
@@ -9052,16 +9050,7 @@ static int ec_laplace_decode(ec_dec* dec, unsigned fs, int decay) {
   const unsigned fm = (1U << 15) - ((scaled + 1U) + (((1U << 15) - (scaled + 1U)) & -((1U << 15) < (scaled + 1U))));
   unsigned fl = 0;
   if (fm >= fs) {
-    val++;
-    fl = fs;
-    fs = ec_laplace_get_freq1(fs, decay) + (1 << (0));
-    for (; fs > (1 << (0)) && fm >= fl + 2 * fs;) {
-      fs *= 2;
-      fl += fs;
-      fs = ((fs - 2 * (1 << (0))) * static_cast<opus_int32>(decay)) >> 15;
-      fs += (1 << (0));
-      val++;
-    }
+    fs = ec_laplace_scan(fl, val, fs, decay, [fm](unsigned low, unsigned freq, int) { return fm >= low + 2 * freq; });
     if (fs <= (1 << (0))) {
       const int di = (fm - fl) >> ((0) + 1);
       val += di;
