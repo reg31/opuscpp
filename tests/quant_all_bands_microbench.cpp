@@ -66,18 +66,17 @@ void check_cwrs_roundtrip() {
     const auto row = static_cast<unsigned>(std::min(dimensions, pulses));
     return row < celt_pvq_table_row_count && std::max(dimensions, pulses) <= celt_pvq_fast_row_max_columns[row];
   };
-  const auto* mode = celt_mode();
   std::array<opus_int16, celt_max_band_samples> decoded{};
   for (int lm = -1; lm <= celt_max_lm; ++lm) {
     for (int band = 0; band < celt_default_nb_ebands; ++band) {
-      const int n = ((mode->eBands[band + 1] - mode->eBands[band]) << (lm + 1)) >> 1;
+      const int n = ((eband5ms[band + 1] - eband5ms[band]) << (lm + 1)) >> 1;
       if (n < 2)
         continue;
 
-      const int cache_index = mode->cache_index[(lm + 1) * celt_default_nb_ebands + band];
+      const int cache_index = cache_index50[(lm + 1) * celt_default_nb_ebands + band];
       if (cache_index < 0 || n > celt_max_band_samples)
         throw std::runtime_error("CWRS invalid cached dimension: n=" + std::to_string(n));
-      const int max_q = mode->cache_bits[cache_index];
+      const int max_q = cache_bits50[cache_index];
       for (int q = 1; q <= max_q; ++q) {
         const int k = q < 8 ? q : (8 + (q & 7)) << ((q >> 3) - 1);
         if (!has_entry(n, k) || !has_entry(n, k + 1))
@@ -104,7 +103,7 @@ void check_cwrs_roundtrip() {
   }
 }
 
-void prepare_case(const CeltModeInternal* mode, const QuantCase& test, int LM, std::vector<celt_norm>& source,
+void prepare_case(const QuantCase& test, int LM, std::vector<celt_norm>& source,
                   std::vector<celt_ener>& band_energy, std::vector<int>& pulses, std::vector<int>& tf_res) {
   const int N = (1 << LM) * celt_default_overlap;
   source.assign(static_cast<std::size_t>(test.channels * N), 0.0f);
@@ -124,7 +123,7 @@ void prepare_case(const CeltModeInternal* mode, const QuantCase& test, int LM, s
 
   pulses.assign(static_cast<std::size_t>(celt_default_nb_ebands), 0);
   for (int b = 0; b < celt_default_nb_ebands; ++b) {
-    const int width = (mode->eBands[b + 1] - mode->eBands[b]) << LM;
+    const int width = (eband5ms[b + 1] - eband5ms[b]) << LM;
     pulses[static_cast<std::size_t>(b)] = std::min(760, 24 + width * test.channels * test.bits_per_bin_q3);
   }
   tf_res.assign(static_cast<std::size_t>(celt_default_nb_ebands), 0);
@@ -160,13 +159,12 @@ void prepare_case(const CeltModeInternal* mode, const QuantCase& test, int LM, s
 }
 
 [[nodiscard]] auto run_case(const QuantCase& test) -> BenchResult {
-  const auto* mode = celt_mode();
   constexpr int LM = 3;
   std::vector<celt_norm> source;
   std::vector<celt_ener> band_energy;
   std::vector<int> pulses;
   std::vector<int> tf_res;
-  prepare_case(mode, test, LM, source, band_energy, pulses, tf_res);
+  prepare_case(test, LM, source, band_energy, pulses, tf_res);
 
   std::array<unsigned char, 1275> packet{};
   const int packet_bytes = static_cast<int>(packet.size());
