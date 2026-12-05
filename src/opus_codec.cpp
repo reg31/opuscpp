@@ -1074,9 +1074,6 @@ static void silk_nsq_transfer(Target& target, const Source& source, std::size_t 
 
 static void silk_nsq_load(silk_nsq_state& state, const silk_nsq_history& history) noexcept {
   silk_nsq_transfer(state, history);
-  zero_n_items(state.xq + 320, 320);
-  zero_n_items(state.sLTP_shp_Q14 + 320, 320);
-  zero_n_items(state.sLPC_Q14 + 16, 80);
 }
 
 static void silk_nsq_store(silk_nsq_history& history, const silk_nsq_state& state, bool keep_ar = true) noexcept {
@@ -14039,7 +14036,7 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
   }
 }
 
-static auto silk_nsq_scale_common(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, const opus_int16* x16, opus_int32* x_sc_Q10, opus_int32* sLTP_Q15, const opus_int32 inv_gain_Q31, int subfr, const opus_int32* Gains_Q16, const int* pitchL, const int signal_type, const int ltp_scale_end, bool scale_global, bool scale_ar) noexcept -> opus_int32 {
+static auto silk_nsq_scale_common(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, const opus_int16* x16, opus_int32* x_sc_Q10, opus_int32* sLTP_Q15, const opus_int32 inv_gain_Q31, int subfr, const opus_int32* Gains_Q16, const int* pitchL, const int signal_type, const int pending, bool scale_global, bool scale_ar) noexcept -> opus_int32 {
   const auto lag = pitchL[subfr];
   const auto inv_gain_Q26 = rounded_rshift(inv_gain_Q31, 5);
   for (int index = 0; index < psEncC->subfr_length; ++index)
@@ -14047,10 +14044,10 @@ static auto silk_nsq_scale_common(const silk_encoder_state* psEncC, silk_nsq_sta
   if (Gains_Q16[subfr] == NSQ->prev_gain_Q16)
     return static_cast<opus_int32>(1) << 16;
   const auto gain_adj_Q16 = silk_DIV32_varQ(NSQ->prev_gain_Q16, Gains_Q16[subfr], 16);
-  scale_q16_buffer(NSQ->sLTP_shp_Q14 + (NSQ->sLTP_shp_buf_idx - psEncC->ltp_mem_length), psEncC->ltp_mem_length, gain_adj_Q16);
+  scale_q16_buffer(NSQ->sLTP_shp_Q14 + (NSQ->sLTP_shp_buf_idx - psEncC->ltp_mem_length), psEncC->ltp_mem_length - pending, gain_adj_Q16);
   if (signal_type == 2 && NSQ->rewhite_flag == 0) {
     const auto ltp_start = NSQ->sLTP_buf_idx - lag - 5 / 2;
-    scale_q16_buffer(sLTP_Q15 + ltp_start, ltp_scale_end - ltp_start, gain_adj_Q16);
+    scale_q16_buffer(sLTP_Q15 + ltp_start, NSQ->sLTP_buf_idx - pending - ltp_start, gain_adj_Q16);
   }
   if (scale_global) {
     NSQ->sLF_AR_shp_Q14 = multiply_q16(gain_adj_Q16, NSQ->sLF_AR_shp_Q14);
@@ -14136,10 +14133,9 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
         NSQ->rewhite_flag = 1;
       }
     }
-    const auto gain_adj_Q16 = silk_nsq_scale_common(psEncC, NSQ, x16, x_sc_Q10, sLTP_Q15.data(), inv_gain_Q31, k, Gains_Q16, pitchL,
-                                                    psIndices->signalType, delayed ? NSQ->sLTP_buf_idx - decisionDelay : NSQ->sLTP_buf_idx,
-                                                    !delayed || k == 0, keep_ar);
     const int prefix = delayed && subfr > 0 ? decisionDelay : 0;
+    const auto gain_adj_Q16 = silk_nsq_scale_common(psEncC, NSQ, x16, x_sc_Q10, sLTP_Q15.data(), inv_gain_Q31, k, Gains_Q16, pitchL,
+                                                    psIndices->signalType, prefix, !delayed || k == 0, keep_ar);
     if (delayed && k == 0) {
       // Subframe zero seeds every state from the history already scaled above.
       for (int s = 0; s < N; ++s) {
@@ -16483,13 +16479,19 @@ static double silk_inner_product_FLP_c(const float* data1, const float* data2, i
   return silk_ordered_inner_product(0.0, data1, data2, dataSize);
 }
 
-#if defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
-static auto silk_finite_lags(const float* samples, int length, int lag) -> std::array<double, 2> {
+#if (defined(OPUSCPP_SIMD_NEON) || (defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FAST_MATH__))) && FLT_EVAL_METHOD == 0
+static auto silk_finite_lags(const float* samples, int length, int lag) {
+#if defined(OPUSCPP_SIMD_NEON)
+  auto result = vdupq_n_f64(0.0);
+#else
+  auto result = _mm256_setzero_pd();
+#endif
+  std::array<double, sizeof(result) / sizeof(double)> dots;
   const float* const shifted = samples + lag;
   const int count = length - lag;
-  const int common = (count - 1) & ~3;
-  auto result = vdupq_n_f64(0.0);
+  const int common = (count + 1 - static_cast<int>(dots.size())) & ~3;
   for (int i = 0; i < common; i += 4) {
+#if defined(OPUSCPP_SIMD_NEON)
     // Each lane keeps the scalar group-of-four addition order. Products of
     // finite binary32 values are exact in binary64, even with contraction off.
     auto group = vmulq_n_f64(vcvt_f64_f32(vld1_f32(shifted + i)), samples[i]);
@@ -16498,16 +16500,9 @@ static auto silk_finite_lags(const float* samples, int length, int lag) -> std::
     group = vfmaq_n_f64(group, vcvt_f64_f32(vld1_f32(shifted + i + 3)), samples[i + 3]);
     result = vaddq_f64(result, group);
   }
-  return {silk_ordered_inner_product(vgetq_lane_f64(result, 0), samples + common, shifted + common, count - common),
+  dots = {silk_ordered_inner_product(vgetq_lane_f64(result, 0), samples + common, shifted + common, count - common),
           silk_ordered_inner_product(vgetq_lane_f64(result, 1), samples + common, shifted + common + 1, count - common - 1)};
-}
-#elif defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-static auto silk_finite_lags(const float* samples, int length, int lag) -> std::array<double, 4> {
-  const float* shifted = samples + lag;
-  const int count = length - lag;
-  const int common = (count - 3) & ~3;
-  auto result = _mm256_setzero_pd();
-  for (int i = 0; i < common; i += 4) {
+#else
     const auto product = [&](int at) {
       return _mm256_mul_pd(_mm256_set1_pd(static_cast<double>(samples[at])),
                            _mm256_cvtps_pd(_mm_loadu_ps(shifted + at)));
@@ -16518,10 +16513,10 @@ static auto silk_finite_lags(const float* samples, int length, int lag) -> std::
     group = _mm256_add_pd(group, product(i + 3));
     result = _mm256_add_pd(result, group);
   }
-  std::array<double, 4> dots;
   _mm256_storeu_pd(dots.data(), result);
   for (int lane = 0; lane < 4; ++lane)
     dots[lane] = silk_ordered_inner_product(dots[lane], samples + common, shifted + common + lane, count - common - lane);
+#endif
   return dots;
 }
 #endif
@@ -17515,6 +17510,10 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   const auto lower_tuple = std::as_writable_bytes(std::span{x_buffer});
   static_assert(decltype(lower_tuple)::extent >= sizeof(SideInfoIndices) + silk_max_frame_length);
   const int bits_margin = useCBR ? 5 : maxBits / 4;
+  const auto replay = [&](SideInfoIndices& indices, opus_int8* pulses, const opus_int32* gains, silk_nsq_role nsq_role) {
+    silk_nsq_load(nsq_working, psEnc->sCmn.sNSQ);
+    silk_NSQ_wrapper_FLP(psEnc, &sEncCtrl, &indices, &nsq_working, pulses, nsq_samples.data(), prepared, gains, nsq_role);
+  };
   for (int iter = 0;; ++iter) {
     opus_int32 nBits;
     if (gainsID == lower.id) {
@@ -17528,9 +17527,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
         psEnc->sCmn.ec_prevLagIndex = entry_context.ec_prevLagIndex;
         psEnc->sCmn.ec_prevSignalType = entry_context.ec_prevSignalType;
       }
-      silk_nsq_load(nsq_working, psEnc->sCmn.sNSQ);
-      const auto role = iter > 0 && lower.id < 0 ? silk_nsq_role::cap_retry : silk_nsq_role::ordinary;
-      silk_NSQ_wrapper_FLP(psEnc, &sEncCtrl, &psEnc->sCmn.indices, &nsq_working, frame_pulses.data(), nsq_samples.data(), prepared, pGains_Q16, role);
+      replay(psEnc->sCmn.indices, frame_pulses.data(), pGains_Q16, iter > 0 && lower.id < 0 ? silk_nsq_role::cap_retry : silk_nsq_role::ordinary);
       silk_encode_indices_and_pulses(&psEnc->sCmn, psEnc->sCmn.indices, psRangeEnc, condCoding, frame_pulses.data(), false);
       nBits = ec_tell(psRangeEnc);
       if (iter == max_iterations && lower.id < 0 && nBits > maxBits) {
@@ -17551,10 +17548,6 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
         std::array<opus_int32, 4> zero_gains{};
         auto previous_gain = gain_index;
         silk_gains_dequant(zero_gains.data(), gain_indices, &previous_gain, condCoding == 2, common.nb_subfr);
-        const auto replay = [&](SideInfoIndices& indices, opus_int8* pulses, const opus_int32* gains, silk_nsq_role nsq_role) {
-          silk_nsq_load(nsq_working, common.sNSQ);
-          silk_NSQ_wrapper_FLP(psEnc, &sEncCtrl, &indices, &nsq_working, pulses, nsq_samples.data(), prepared, gains, nsq_role);
-        };
         use_reconstructed_lbrr_target = false;
         if (!lbrr_deferred_generate || (lbrr->enabled & 8)) {
           replay(common.indices, frame_pulses.data(), zero_gains.data(), silk_nsq_role::fixed);
@@ -17575,7 +17568,6 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
           silk_decoder_replay decoder{common, sEncCtrl, common.sNSQ, innovation_indices, prepared, zero_gains.data()};
 
           unsigned char probe_bytes[1276 * 6];
-          std::memcpy(probe_bytes, psRangeEnc->buf, static_cast<std::size_t>(psRangeEnc->offs));
           int selected_peak = -1;
           std::array<opus_int8, silk_max_frame_length> probe_pulses{};
           for (int peak = 0; peak < samples; ++peak) {
@@ -17595,7 +17587,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
                 auto* output = psRangeEnc->buf;
                 *psRangeEnc = probe_range;
                 psRangeEnc->buf = output;
-                std::memcpy(output, probe_bytes, static_cast<std::size_t>(probe_range.offs));
+                std::memcpy(output + sRangeEnc_copy.offs, probe_bytes + sRangeEnc_copy.offs, static_cast<std::size_t>(probe_range.offs - sRangeEnc_copy.offs));
               }
             }
             probe_pulses[peak] = 0;
@@ -17614,7 +17606,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
     if (iter == max_iterations) {
       if (lower.id >= 0 && (gainsID == lower.id || nBits > maxBits)) {
         *psRangeEnc = sRangeEnc_copy2;
-        std::memcpy(psRangeEnc->buf, ec_buf_copy, static_cast<std::size_t>(sRangeEnc_copy2.offs));
+        std::memcpy(psRangeEnc->buf + sRangeEnc_copy.offs, ec_buf_copy, static_cast<std::size_t>(sRangeEnc_copy2.offs - sRangeEnc_copy.offs));
         silk_nsq_load(nsq_working, sNSQ_best);
         std::memcpy(&psEnc->sCmn.indices, lower_tuple.data(), sizeof(SideInfoIndices));
         std::memcpy(frame_pulses.data(), lower_tuple.data() + sizeof(SideInfoIndices), frame);
@@ -17634,7 +17626,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
     } else if (nBits < maxBits - bits_margin) {
       if (gainsID != lower.id) {
         sRangeEnc_copy2 = *psRangeEnc;
-        std::memcpy(ec_buf_copy, psRangeEnc->buf, static_cast<std::size_t>(psRangeEnc->offs));
+        std::memcpy(ec_buf_copy, psRangeEnc->buf + sRangeEnc_copy.offs, static_cast<std::size_t>(psRangeEnc->offs - sRangeEnc_copy.offs));
         silk_nsq_store(sNSQ_best, nsq_working);
         std::memcpy(lower_tuple.data(), &psEnc->sCmn.indices, sizeof(SideInfoIndices));
         std::memcpy(lower_tuple.data() + sizeof(SideInfoIndices), frame_pulses.data(), frame);
