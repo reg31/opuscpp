@@ -5639,17 +5639,10 @@ static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B
     const int extra = quant_rebalance_budget(mbits, sbits, start_bits - ctx->remaining_bits, split.itheta != 16384);
     return cm | quant_partition(ctx, X, N, extra, B, lowband, LM, gain * split.mid, fill, child_cache);
   }
-  const auto pulse_cost = [cache](int pulses) {
-    return pulses == 0 ? 0 : cache[pulses] + 1;
-  };
   int q = ctx->encode ? celt_pulse_index_for_bits(cache, b - 1) : celt_decode_pulse_index(cache, b);
-  int curr_bits = pulse_cost(q);
-  ctx->remaining_bits -= curr_bits;
-  while (ctx->remaining_bits < 0 && q > 0) {
-    ctx->remaining_bits += curr_bits;
-    curr_bits = pulse_cost(--q);
-    ctx->remaining_bits -= curr_bits;
-  }
+  while (q > 0 && cache[q] >= ctx->remaining_bits)
+    --q;
+  ctx->remaining_bits -= q == 0 ? 0 : cache[q] + 1;
   if (ctx->mono_plan != nullptr && q == 0 && gain != 0)
     ctx->mono_plan->used_mask |= ctx->mono_plan->fold_mask;
   if (q != 0) {
