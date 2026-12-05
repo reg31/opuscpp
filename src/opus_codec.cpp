@@ -411,10 +411,10 @@ static void ec_dec_init(ec_dec* _this, unsigned char* _buf, opus_uint32 _storage
   ec_dec_normalize_if_needed(_this);
 }
 
-static unsigned ec_decode(ec_dec* _this, unsigned _ft) {
-  _this->ext = celt_udiv(_this->rng, _ft);
-  const unsigned s = static_cast<unsigned>(_this->val / _this->ext);
-  return _ft - std::min(s + 1, _ft);
+template <unsigned Shift = 0> static unsigned ec_decode(ec_dec* _this, unsigned _ft) {
+  _this->ext = Shift > 0 ? _this->rng >> Shift : celt_udiv(_this->rng, _ft);
+  const unsigned s = static_cast<unsigned>(_this->val / _this->ext) + 1U;
+  return _ft - (s + ((_ft - s) & -(_ft < s)));
 }
 
 static inline void ec_dec_update(ec_dec* _this, unsigned _fl, unsigned _fh, unsigned _ft) {
@@ -9016,9 +9016,7 @@ static void ec_laplace_encode(ec_enc* enc, int* value, unsigned fs, int decay) {
 
 static int ec_laplace_decode(ec_dec* dec, unsigned fs, int decay) {
   int val = 0;
-  dec->ext = dec->rng >> 15;
-  const unsigned scaled = static_cast<unsigned>(dec->val / dec->ext);
-  const unsigned fm = (1U << 15) - ((scaled + 1U) + (((1U << 15) - (scaled + 1U)) & -((1U << 15) < (scaled + 1U))));
+  const unsigned fm = ec_decode<15>(dec, 1U << 15);
   unsigned fl = 0;
   if (fm >= fs) {
     fs = ec_laplace_scan(fl, val, fs, decay, [fm](unsigned low, unsigned freq, int) {
@@ -16319,7 +16317,7 @@ static void silk_NSQ_wrapper_FLP(silk_encoder_state_FLP* psEnc, const silk_encod
 }
 
 struct silk_lpc_model_context {
-  SideInfoIndices indices;
+  SideInfoIndices& indices;
   decltype(silk_encoder_state::prev_NLSFq_Q15) prev_NLSFq_Q15;
   decltype(silk_encoder_state::subfr_length) subfr_length;
   decltype(silk_encoder_state::predictLPCOrder) predictLPCOrder;
@@ -16330,7 +16328,7 @@ struct silk_lpc_model_context {
   decltype(silk_encoder_state::speech_activity_Q8) speech_activity_Q8;
   decltype(silk_encoder_state::NLSF_MSVQ_Survivors) NLSF_MSVQ_Survivors;
   decltype(silk_encoder_state::psNLSF_CB) psNLSF_CB;
-  explicit silk_lpc_model_context(const silk_encoder_state& common, const SideInfoIndices& model_indices) noexcept
+  explicit silk_lpc_model_context(const silk_encoder_state& common, SideInfoIndices& model_indices) noexcept
       : indices(model_indices), subfr_length(common.subfr_length), predictLPCOrder(common.predictLPCOrder), Complexity(common.Complexity), first_frame_after_reset(common.first_frame_after_reset), nb_subfr(common.nb_subfr), ltp_mem_length(common.ltp_mem_length), speech_activity_Q8(common.speech_activity_Q8), NLSF_MSVQ_Survivors(common.NLSF_MSVQ_Survivors), psNLSF_CB(common.psNLSF_CB) {}
 };
 
@@ -16441,8 +16439,6 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
         silk_FLP_to_Q<12>(prediction_Q12, rounded, order);
       }
     }
-    std::copy_n(model_state.indices.NLSFIndices, 17, indices.NLSFIndices);
-    indices.NLSFInterpCoef_Q2 = model_state.indices.NLSFInterpCoef_Q2;
     lbrr_prepared = &fitted_prepared;
   }
   silk_nsq_state lbrr_nsq;
