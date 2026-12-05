@@ -1981,6 +1981,13 @@ static void silk_LPC_analysis_filter(opus_int16* out, const opus_int16* in, cons
   zero_n_items(out, static_cast<std::size_t>(d));
 }
 
+static void silk_rewhiten_ltp_history(opus_int32* history_end, opus_int16* filtered_end, const opus_int16* input_end, const opus_int16* A_Q12, const int lag, const int order, const opus_int32 inv_gain) {
+  const int length = lag + order + 5 / 2;
+  silk_LPC_analysis_filter(filtered_end - length, input_end - length, A_Q12, length, order);
+  for (int i = 1; i <= lag + 5 / 2; ++i)
+    history_end[-i] = silk_mul_wb(inv_gain, filtered_end[-i]);
+}
+
 static inline opus_int32 LPC_inverse_pred_gain_QA_c(std::span<opus_int32> A_QA) {
   int k, n, mult2Q;
   opus_int32 invGain_Q30, rc_Q31, rc_mult1_Q30, rc_mult2, tmp1, tmp2;
@@ -12623,12 +12630,8 @@ static void silk_PLC_conceal(silk_decoder_state* psDec, silk_decoder_control* ps
   const bool has_harmonic = psPLC->LTPCoef_Q14 != 0;
   if (has_harmonic) {
     std::array<opus_int16, silk_max_ltp_mem_length> sLTP;
-    const int idx = psDec->ltp_mem_length - lag - psDec->LPC_order - 5 / 2;
-    silk_LPC_analysis_filter(&sLTP[idx], &psDec->outBuf[idx], A_Q12, psDec->ltp_mem_length - idx, psDec->LPC_order);
-    const opus_int32 inv_gain_Q30 = std::min(silk_INVERSE32_varQ(psPLC->prevGain_Q16[1], 46), std::numeric_limits<opus_int32>::max() >> 1);
-    for (int i = idx + psDec->LPC_order; i < psDec->ltp_mem_length; i++) {
-      sLTP_Q14[i] = silk_mul_wb(inv_gain_Q30, sLTP[i]);
-    }
+    silk_rewhiten_ltp_history(sLTP_Q14.data() + psDec->ltp_mem_length, sLTP.data() + psDec->ltp_mem_length, psDec->outBuf + psDec->ltp_mem_length, A_Q12, lag, psDec->LPC_order,
+                              std::min(silk_INVERSE32_varQ(psPLC->prevGain_Q16[1], 46), std::numeric_limits<opus_int32>::max() >> 1));
   }
   for (int k = 0; k < psDec->nb_subfr; k++) {
     auto* pred_lag_ptr = &sLTP_Q14[sLTP_buf_idx - lag + 5 / 2];
@@ -12767,26 +12770,21 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
       const int lag = control.pitchL[k];
       if (k == 0 || (k == 2 && NLSF_interpolation_flag)) {
         auto inv_gain_Q31 = silk_INVERSE32_varQ(control.Gains_Q16[k], 47);
-        const int start_idx = state.ltp_mem_length - lag - state.LPC_order - 5 / 2;
-        const int length = state.ltp_mem_length - start_idx;
-        auto* filtered = sLTP + start_idx;
-        const auto* input = state.outBuf + start_idx;
+        auto* filtered_end = sLTP + state.ltp_mem_length;
+        const auto* input_end = state.outBuf + state.ltp_mem_length;
         if (k == 2) {
           const int current_length = 2 * state.subfr_length;
-          const int history_length = std::max(0, length - current_length);
-          input = xq + std::max(0, current_length - length);
-          if (history_length != 0) {
-            copy_n_items(state.outBuf + state.ltp_mem_length - history_length, static_cast<std::size_t>(history_length), filtered);
-            copy_n_items(input, static_cast<std::size_t>(length - history_length), filtered + history_length);
-            input = filtered;
+          const int history_length = lag + state.LPC_order + 5 / 2 - current_length;
+          input_end = xq + current_length;
+          if (history_length > 0) {
+            copy_n_items(state.outBuf + state.ltp_mem_length - history_length, static_cast<std::size_t>(history_length), filtered_end - current_length - history_length);
+            copy_n_items(xq, static_cast<std::size_t>(current_length), filtered_end - current_length);
+            input_end = filtered_end;
           }
         } else {
           inv_gain_Q31 = wrap_shift_left(silk_mul_wb(inv_gain_Q31, control.LTP_scale_Q14), 2);
         }
-        silk_LPC_analysis_filter(filtered, input, A_Q12, length, state.LPC_order);
-        for (int i = 0; i < lag + 5 / 2; ++i) {
-          sLTP_Q15[sLTP_buf_idx - i - 1] = silk_mul_wb(inv_gain_Q31, sLTP[state.ltp_mem_length - i - 1]);
-        }
+        silk_rewhiten_ltp_history(sLTP_Q15 + sLTP_buf_idx, filtered_end, input_end, A_Q12, lag, state.LPC_order, inv_gain_Q31);
       } else if (gain_adj_Q16 != opus_int32{1} << 16) {
         scale_q16_buffer(sLTP_Q15 + sLTP_buf_idx - lag - 5 / 2, lag + 5 / 2, gain_adj_Q16);
       }
@@ -14103,18 +14101,11 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
   }
 }
 
-static auto silk_nsq_scale_common(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, const opus_int16* x16, opus_int32* x_sc_Q10, const opus_int16* sLTP, opus_int32* sLTP_Q15, int subfr, const int LTP_scale_Q14, const opus_int32* Gains_Q16, const int* pitchL, const int signal_type, const int ltp_scale_end, bool scale_global, bool scale_ar) noexcept -> opus_int32 {
+static auto silk_nsq_scale_common(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, const opus_int16* x16, opus_int32* x_sc_Q10, opus_int32* sLTP_Q15, const opus_int32 inv_gain_Q31, int subfr, const opus_int32* Gains_Q16, const int* pitchL, const int signal_type, const int ltp_scale_end, bool scale_global, bool scale_ar) noexcept -> opus_int32 {
   const auto lag = pitchL[subfr];
-  auto inv_gain_Q31 = silk_INVERSE32_varQ(std::max(Gains_Q16[subfr], 1), 47);
   const auto inv_gain_Q26 = rounded_rshift(inv_gain_Q31, 5);
   for (int index = 0; index < psEncC->subfr_length; ++index)
     x_sc_Q10[index] = multiply_q16(x16[index], inv_gain_Q26);
-  if (NSQ->rewhite_flag) {
-    if (subfr == 0)
-      inv_gain_Q31 = wrap_shift_left(static_cast<opus_int32>((inv_gain_Q31 * static_cast<opus_int64>(static_cast<opus_int16>(LTP_scale_Q14))) >> 16), 2);
-    for (auto i = NSQ->sLTP_buf_idx - lag - 5 / 2; i < NSQ->sLTP_buf_idx; i++)
-      sLTP_Q15[i] = static_cast<opus_int32>((inv_gain_Q31 * static_cast<opus_int64>(static_cast<opus_int16>(sLTP[i]))) >> 16);
-  }
   if (Gains_Q16[subfr] == NSQ->prev_gain_Q16)
     return static_cast<opus_int32>(1) << 16;
   const auto gain_adj_Q16 = silk_DIV32_varQ(NSQ->prev_gain_Q16, Gains_Q16[subfr], 16);
@@ -14189,6 +14180,7 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
   };
   for (int k = 0; k < psEncC->nb_subfr; ++k) {
     const auto* A_Q12 = &prepared.prediction[((k >> 1) | (1 - LSF_interpolation_flag)) * 16];
+    const auto inv_gain_Q31 = silk_INVERSE32_varQ(std::max(Gains_Q16[k], 1), 47);
     NSQ->rewhite_flag = 0;
     if (psIndices->signalType == 2) {
       lag = pitchL[k];
@@ -14200,13 +14192,13 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
               state.RD_Q10 += (0x7FFFFFFF >> 4);
           subfr = 0;
         }
-        const int start_idx = ltp_mem_length - lag - psEncC->predictLPCOrder - 5 / 2;
-        silk_LPC_analysis_filter(&sLTP[start_idx], &NSQ->xq[start_idx + k * subfr_length], A_Q12, ltp_mem_length - start_idx, psEncC->predictLPCOrder);
+        silk_rewhiten_ltp_history(sLTP_Q15.data() + ltp_mem_length, sLTP.data() + ltp_mem_length, &NSQ->xq[ltp_mem_length + k * subfr_length], A_Q12, lag, psEncC->predictLPCOrder,
+                                  k == 0 ? wrap_shift_left(silk_mul_wb(inv_gain_Q31, prepared.ltp_scale), 2) : inv_gain_Q31);
         NSQ->sLTP_buf_idx = ltp_mem_length;
         NSQ->rewhite_flag = 1;
       }
     }
-    const auto gain_adj_Q16 = silk_nsq_scale_common(psEncC, NSQ, x16, x_sc_Q10, sLTP.data(), sLTP_Q15.data(), k, prepared.ltp_scale, Gains_Q16, pitchL,
+    const auto gain_adj_Q16 = silk_nsq_scale_common(psEncC, NSQ, x16, x_sc_Q10, sLTP_Q15.data(), inv_gain_Q31, k, Gains_Q16, pitchL,
                                                     psIndices->signalType, delayed ? NSQ->sLTP_buf_idx - decisionDelay : NSQ->sLTP_buf_idx,
                                                     !delayed || k == 0, keep_ar);
     const int prefix = delayed && subfr > 0 ? decisionDelay : 0;
