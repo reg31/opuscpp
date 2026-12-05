@@ -15764,8 +15764,9 @@ static inline auto limit_coefs(std::span<float> coefs, float limit, float lambda
   }
 }
 
-static void silk_prepare_pitch_frames(const float* frame, int frame_length, int Fs_kHz, std::span<float> frame_8kHz, std::span<float> frame_4kHz, std::span<opus_int16> resample_workspace) {
+static void silk_prepare_pitch_frames(const float* frame, int Fs_kHz, std::span<float> frame_8kHz, std::span<float> frame_4kHz, std::span<opus_int16> resample_workspace) {
   std::array<opus_int32, 6> filter_state;
+  const int frame_length = static_cast<int>(frame_8kHz.size()) * Fs_kHz / 8;
   silk_float2short_array(resample_workspace.data(), frame, frame_length);
   if (Fs_kHz != 8) {
     zero_n_items(filter_state.data(), Fs_kHz == 16 ? 2 : 6);
@@ -15778,7 +15779,10 @@ static void silk_prepare_pitch_frames(const float* frame, int frame_length, int 
   }
   zero_n_items(filter_state.data(), 2);
   silk_downsample_by2<false>(resample_workspace.data(), filter_state.data(), resample_workspace.data(), nullptr, static_cast<int>(frame_8kHz.size()));
-  silk_short2float_array(frame_4kHz.data(), resample_workspace.data(), static_cast<int>(frame_4kHz.size()));
+  frame_4kHz[0] = resample_workspace[0];
+  for (std::size_t i = 1; i < frame_4kHz.size(); ++i) {
+    frame_4kHz[i] = saturate_int16_from_int32(resample_workspace[i] + resample_workspace[i - 1]);
+  }
 }
 
 static void silk_init_encoder(silk_encoder_state_FLP* psEnc) {
@@ -16490,11 +16494,11 @@ static auto silk_pitch_search_stage3(const float frame[], const int lag, const i
   const auto codebook = silk_stage3_pitch_codebook_view(nb_subfr, complexity);
   std::array<std::array<double, lag_span>, 34> correlation_sums{};
   std::array<std::array<double, lag_span>, 34> energy_sums;
-  const double target_energy = silk_energy_FLP(frame + 4 * sf_length, nb_subfr * sf_length) + 1.0;
+  const float* target_ptr = frame + 4 * sf_length;
+  const double target_energy = silk_energy_FLP(target_ptr, nb_subfr * sf_length) + 1.0;
   for (auto& energies : energy_sums) {
     energies.fill(target_energy);
   }
-  const float* target_ptr = &frame[wrap_shift_left(sf_length, 2)];
   for (int k = 0; k < nb_subfr; k++) {
     const int lag_low = lag_ranges.low(k);
     const int lag_high = lag_ranges.high(k);
@@ -16554,20 +16558,15 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
   {
     constexpr int pitch_stage2_cols = ((18 * 16) >> 1) + 5;
     std::array<opus_val32, 18 * 4 - 2 * 4 + 1> coarse_cross_correlations;
-    std::array<int, 24> lag_candidates;
-    const int frame_length = (20 + 5 * nb_subfr) * Fs_kHz;
-    const int frame_length_4kHz = (20 + 5 * nb_subfr) * 4;
+    std::array<int, 4 + 2 * 2> lag_candidates;
     const int frame_length_8kHz = (20 + 5 * nb_subfr) * 8;
     constexpr int sf_length_4kHz = 20, sf_length_8kHz = 5 * 8;
     std::array<float, 40 * 8> frame_8kHz;
     std::array<opus_int16, 40 * silk_max_fs_kHz> resample_workspace;
-    auto* candidate_map = resample_workspace.data();
+    auto* const lag_flags = resample_workspace.data();
     std::array<float, 4 * pitch_stage2_cols> lag_correlations;
-    const auto frame_4kHz = std::span{lag_correlations}.subspan(pitch_stage2_cols, frame_length_4kHz);
-    silk_prepare_pitch_frames(frame, frame_length, Fs_kHz, std::span{frame_8kHz}.first(frame_length_8kHz), frame_4kHz, resample_workspace);
-    for (int i = frame_length_4kHz - 1; i > 0; --i) {
-      frame_4kHz[i] = saturate_int16_from_int32(static_cast<opus_int32>(frame_4kHz[i]) + frame_4kHz[i - 1]);
-    }
+    const auto frame_4kHz = std::span{lag_correlations}.subspan(pitch_stage2_cols, frame_length_8kHz / 2);
+    silk_prepare_pitch_frames(frame, Fs_kHz, std::span{frame_8kHz}.first(frame_length_8kHz), frame_4kHz, resample_workspace);
     zero_n_items(lag_correlations.data(), pitch_stage2_cols);
     auto* target_4k = &frame_4kHz[wrap_shift_left(sf_length_4kHz, 2)];
     for (int k = 0; k < nb_subfr >> 1; ++k) {
@@ -16604,23 +16603,17 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
         break;
       }
     }
-    auto* const expanded_map = candidate_map + pitch_stage2_cols;
-    zero_n_items(candidate_map, static_cast<std::size_t>(2 * pitch_stage2_cols));
+    auto* const expanded_lags = lag_flags + pitch_stage2_cols;
+    zero_n_items(lag_flags, pitch_stage2_cols);
     for (int i = 0; i < candidate_count; ++i) {
-      const int center = lag_candidates[i];
-      std::fill_n(candidate_map + center - 1, 3, static_cast<opus_int16>(1));
-      std::fill_n(expanded_map + center - 2, 6, static_cast<opus_int16>(1));
-    }
-    candidate_count = 0;
-    for (int i = min_lag_8kHz; i <= max_lag_8kHz; ++i) {
-      if (candidate_map[i] != 0) {
-        lag_candidates[candidate_count++] = i;
+      for (int offset = -2; offset <= 3; ++offset) {
+        lag_flags[lag_candidates[i] + offset] |= static_cast<opus_int16>(offset * offset <= 1 ? 3 : 1);
       }
     }
     int expanded_count = 0;
     for (int i = min_lag_8kHz - 2; i <= max_lag_8kHz + 1; ++i) {
-      if (expanded_map[i] != 0) {
-        candidate_map[expanded_count++] = static_cast<opus_int16>(i);
+      if (lag_flags[i] != 0) {
+        expanded_lags[expanded_count++] = static_cast<opus_int16>(i);
       }
     }
     zero_n_items(lag_correlations.data(), lag_correlations.size());
@@ -16628,7 +16621,7 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
     for (int k = 0; k < nb_subfr; ++k) {
       const double target_energy = silk_energy_FLP(target_8k, sf_length_8kHz) + 1.0;
       for (int j = 0; j < expanded_count; ++j) {
-        const int d = candidate_map[j];
+        const int d = expanded_lags[j];
         const auto* basis = target_8k - d;
         const double cross_corr = silk_inner_product_FLP_c(basis, target_8k, sf_length_8kHz);
         if (cross_corr > 0.0f) {
@@ -16648,8 +16641,9 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
       }
       previous_lag_log2 = silk_log2(static_cast<float>(prevLag));
     }
-    for (int k = 0; k < candidate_count; ++k) {
-      const int d = lag_candidates[k];
+    for (int d = min_lag_8kHz; d <= max_lag_8kHz; ++d) {
+      if ((lag_flags[d] & 2) == 0)
+        continue;
       float candidate_correlation = -1000.0f;
       int candidate_contour = 0;
       for (int j = 0; j < stage2_codebook.nb_cbk_search; ++j) {
