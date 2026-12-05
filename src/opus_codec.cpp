@@ -617,7 +617,7 @@ struct CeltEncoderInternal {
   opus_uint8 stereo_coherence_Q8;
   opus_uint32 rng;
   opus_uint16 prefilter_period;
-  opus_uint8 high_z_tonal_Q7, input_diff_Q10, consec_transient, lastCodedBands;
+  opus_uint8 high_z_tonal_Q7, consec_transient, lastCodedBands;
   bool lowrate_refinement, content_vbr;
   opus_val32 delayedIntra, prefilter_gain;
   SILKInfo silk_info;
@@ -849,29 +849,54 @@ static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift,
   return ((value + alignment - 1) / alignment) * alignment;
 }
 
-static unsigned char* write_packet_header(unsigned char* data, unsigned char toc, int code, int count, bool vbr, int padding) noexcept {
-  *data++ = static_cast<unsigned char>((toc & 0xFC) | code);
+static opus_int32 write_packet_frames(const unsigned char* packet, std::span<const opus_int16> frame_lengths, unsigned char* data, opus_int32 maxlen, int pad) noexcept {
+  const int count = static_cast<int>(frame_lengths.size());
+  if (count < 1 || count > 48) {
+    return OPUS_BAD_ARG;
+  }
+  const bool vbr = std::ranges::count(frame_lengths, frame_lengths.front()) != count;
+  opus_int32 payload_size = frame_lengths.back();
+  opus_int32 size_bytes = 0;
+  for (const auto length : frame_lengths.first(frame_lengths.size() - 1)) {
+    payload_size += length;
+    size_bytes += vbr ? 1 + (length >= 252) : 0;
+  }
+  const int code = count > 2 || (pad && maxlen != payload_size + 1 + size_bytes) ? 3 : count - 1 + vbr;
+  const opus_int32 total_size = payload_size + size_bytes + (code == 3 ? 2 : 1);
+  if (total_size > maxlen) {
+    return -2;
+  }
+  const int padding = pad ? maxlen - total_size : 0;
+  auto* ptr = data + (total_size - payload_size) + (padding + 254) / 255;
+  for (const auto* frame = packet; const auto length : frame_lengths) {
+    move_n_items(frame + 1, static_cast<std::size_t>(length), ptr);
+    ptr += length;
+    frame += length + 1;
+  }
+  if (pad) {
+    zero_n_items(ptr, static_cast<std::size_t>(data + maxlen - ptr));
+  }
+  ptr = data;
+  *ptr++ = static_cast<unsigned char>((packet[0] & 0xFC) | code);
   if (code == 3) {
-    *data++ = static_cast<unsigned char>(count | (vbr ? 0x80 : 0) | (padding > 0 ? 0x40 : 0));
+    *ptr++ = static_cast<unsigned char>(count | (vbr ? 0x80 : 0) | (padding > 0 ? 0x40 : 0));
     for (int remaining = padding; remaining > 255; remaining -= 255) {
-      *data++ = 255;
+      *ptr++ = 255;
     }
     if (padding > 0) {
-      *data++ = static_cast<unsigned char>((padding - 1) % 255);
+      *ptr++ = static_cast<unsigned char>((padding - 1) % 255);
     }
   }
-  return data;
+  for (const auto length : frame_lengths.first(vbr ? frame_lengths.size() - 1 : 0)) {
+    const int low = length < 252 ? length : 252 + (length & 0x3);
+    *ptr++ = static_cast<unsigned char>(low);
+    if (length >= 252) {
+      *ptr++ = static_cast<unsigned char>((length - low) >> 2);
+    }
+  }
+  return pad ? maxlen : total_size;
 }
 
-static opus_int32 write_packet_frames(const unsigned char* packet, std::span<const opus_int16> frame_lengths, unsigned char* data, opus_int32 maxlen, int pad);
-static opus_int32 write_cbr_packet(unsigned char* data, unsigned char toc, int count, int payload_bytes, opus_int32 maxlen) noexcept {
-  const int padding = maxlen - payload_bytes - 2;
-  if (payload_bytes > 0)
-    move_n_items(data + 1, static_cast<std::size_t>(payload_bytes), data + 1 + (padding >= 0) + (padding + 254) / 255);
-  if (auto* const tail = write_packet_header(data, toc, padding >= 0 ? 3 : count - 1, count, false, padding) + payload_bytes; tail != data + maxlen)
-    zero_n_items(tail, static_cast<std::size_t>(data + maxlen - tail));
-  return maxlen;
-}
 static int ref_opus_packet_get_samples_per_frame(const unsigned char* data, opus_int32 Fs) {
   const int frame_shift = (data[0] >> 3) & 0x3;
   const int quarter_centiseconds = (data[0] & 0x80)           ? 1 << frame_shift
@@ -3215,7 +3240,7 @@ static inline void apply_voice_denoise_companion(VoiceDenoiseState& state, opus_
   encoder_celt_state(st)->prefilter_history_valid = false;
   int tocmode = st->mode;
   int frame_rate = st->Fs / frame_size;
-  int bw = st->bandwidth == 0 ? 1101 : st->bandwidth, packet_code = 0, num_multiframes = 0;
+  int bw = st->bandwidth == 0 ? 1101 : st->bandwidth, count = 1;
   if (tocmode == 0) {
     tocmode = opus_mode_silk_only;
   }
@@ -3224,17 +3249,16 @@ static inline void apply_voice_denoise_companion(VoiceDenoiseState& state, opus_
   }
   if (frame_rate == 25 && tocmode != opus_mode_silk_only) {
     frame_rate = 50;
-    packet_code = 1;
+    count = 2;
   }
   if (frame_rate <= 16) {
     if (out_data_bytes == 1 || (tocmode == opus_mode_silk_only && frame_rate != 10)) {
       tocmode = opus_mode_silk_only;
-      packet_code = frame_rate <= 12;
+      count = 1 + (frame_rate <= 12);
       frame_rate = frame_rate == 12 ? 25 : 16;
     } else {
-      num_multiframes = 50 / frame_rate;
+      count = 50 / frame_rate;
       frame_rate = 50;
-      packet_code = 3;
     }
   }
   if (tocmode == opus_mode_silk_only && bw > 1103) {
@@ -3243,12 +3267,9 @@ static inline void apply_voice_denoise_companion(VoiceDenoiseState& state, opus_
     bw = 1101;
   else if (tocmode == opus_mode_hybrid && bw <= 1104)
     bw = 1104;
-  const unsigned char toc = gen_toc(tocmode, frame_rate, bw, st->stream_channels);
-  const int count = packet_code == 3 ? num_multiframes : packet_code + 1;
-  if (st->use_vbr) {
-    return static_cast<opus_int32>(write_packet_header(data, toc, packet_code, count, false, 0) - data);
-  }
-  return write_cbr_packet(data, toc, count, 0, std::max(max_data_bytes, packet_code <= 1 ? 1 : 2));
+  const std::array<unsigned char, 49> empty_packet{gen_toc(tocmode, frame_rate, bw, st->stream_channels)};
+  const std::array<opus_int16, 48> empty_frames{};
+  return write_packet_frames(empty_packet.data(), std::span{empty_frames}.first(static_cast<std::size_t>(count)), data, std::max(max_data_bytes, count > 2 ? 2 : 1), !st->use_vbr);
 }
 
 static void commit_packet_budget(OpusEncoder* st, bool governed_vbr, opus_int32 packet_bytes, opus_int32 target_bits) noexcept {
@@ -3468,7 +3489,6 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   const auto voice_est = classifier_voice_estimate(st);
   const auto voice_weight = voice_est * voice_est;
   celt_enc->high_z_tonal_Q7 = static_cast<opus_uint8>(st->lightweight_high_z_tonal_Q7);
-  celt_enc->input_diff_Q10 = static_cast<opus_uint8>(std::clamp(static_cast<int>(1024.f * frame_metrics.mono_diff_ratio + .5f), 0, 255));
   const bool sparse_tonal_frame = is_sparse_high_z_tonal_frame(frame_metrics);
   const bool sparse_high_z_tonal = st->lightweight_high_z_tonal_Q7 > 0 || sparse_tonal_frame;
   const bool preserve_stereo = st->application == OPUS_APPLICATION_AUDIO && st->channels == 2 &&
@@ -3833,9 +3853,6 @@ static void update_voice_conditioning(voice_conditioning_channel& state, const o
               (strict_clean && state.cue_strict_run >= fallback_need))) {
     state.cue_dirty = 0;
     state.cue_released = 1;
-    state.cue_lf_ref = 0.f;
-    state.cue_floor_hold = 0;
-    state.cue_adapt_run = 0;
     state.cue_strict_run = 0;
   }
   opus_val32 target = state.cond_score;
@@ -4330,7 +4347,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       if (ret > orig_max_data_bytes || ret > 1276)
         return -3;
       if (body_bytes == nullptr)
-        write_cbr_packet(data, data[0], 1, ret - 1, orig_max_data_bytes);
+        write_packet_frames(data, std::array{static_cast<opus_int16>(ret - 1)}, data, orig_max_data_bytes, true);
     }
     ret = orig_max_data_bytes;
   }
@@ -4438,16 +4455,14 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
   };
   if (broadband) {
     const auto fractions = voice_denoise_noise_weights(coefficients);
-    const float high = fractions[2];
-    const float observed = energy[2] / high;
+    const float observed = energy[2] / fractions[2];
     if (const bool below = observed < state->noise_variance; below || stable_noise) {
       const float rate = frame_rate_for(below ? .25f : .008f);
       state->noise_variance += rate * (observed - state->noise_variance);
     }
-    for (int band = 0; band < 3; ++band)
-      state->target_gain[band] = std::sqrt(std::clamp(1.f - state->noise_variance * fractions[band] / (energy[band] + 1e-20f), 0.f, 1.f));
     std::array<opus_val16, 3> gain_base, gain_delta;
     for (int band = 0; band < 3; ++band) {
+      state->target_gain[band] = std::sqrt(std::clamp(1.f - state->noise_variance * fractions[band] / (energy[band] + 1e-20f), 0.f, 1.f));
       const auto delta = state->target_gain[band] - start_gain[band];
       const bool restoring = state->target_gain[band] > start_gain[band];
       gain_base[band] = restoring ? start_gain[band] + delta : start_gain[band];
@@ -4586,47 +4601,6 @@ static void reset_ref_encoder_state(OpusEncoder* st, CeltEncoderInternal* celt_e
   }
   st->stream_channels = st->channels;
   set_ref_encoder_defaults(st);
-}
-
-static opus_int32 write_packet_frames(const unsigned char* packet, std::span<const opus_int16> frame_lengths, unsigned char* data, opus_int32 maxlen, int pad) {
-  const int count = static_cast<int>(frame_lengths.size());
-  if (count < 1 || count > 48) {
-    return OPUS_BAD_ARG;
-  }
-  const auto frame_count = frame_lengths.size();
-  const bool vbr = std::ranges::any_of(frame_lengths, [first = frame_lengths.front()](auto length) {
-    return length != first;
-  });
-  opus_int32 payload_size = frame_lengths.back();
-  opus_int32 size_bytes = 0;
-  for (const auto length : frame_lengths.first(frame_count - 1)) {
-    payload_size += length;
-    size_bytes += vbr ? 1 + (length >= 252) : 0;
-  }
-  const int code = count > 2 || (pad && maxlen != payload_size + 1 + size_bytes) ? 3 : count - 1 + vbr;
-  const opus_int32 total_size = payload_size + size_bytes + (code == 3 ? 2 : 1);
-  if (total_size > maxlen) {
-    return -2;
-  }
-  const int padding = pad ? maxlen - total_size : 0;
-  auto* ptr = data + (total_size - payload_size) + (padding + 254) / 255;
-  for (const auto* frame = packet; const auto length : frame_lengths) {
-    move_n_items(frame + 1, static_cast<std::size_t>(length), ptr);
-    ptr += length;
-    frame += length + 1;
-  }
-  if (pad) {
-    zero_n_items(ptr, static_cast<std::size_t>(data + maxlen - ptr));
-  }
-  ptr = write_packet_header(data, packet[0], code, count, vbr, padding);
-  for (const auto length : frame_lengths.first(vbr ? frame_count - 1 : 0)) {
-    const int low = length < 252 ? length : 252 + (length & 0x3);
-    *ptr++ = static_cast<unsigned char>(low);
-    if (length >= 252) {
-      *ptr++ = static_cast<unsigned char>((length - low) >> 2);
-    }
-  }
-  return pad ? maxlen : total_size;
 }
 
 namespace {
@@ -12769,7 +12743,7 @@ static void silk_shell_code_tree(ec_ctx* coder, Magnitude* magnitudes, const sil
 
 template <bool Encode, typename Magnitude>
 static void silk_process_pulse_magnitudes(ec_ctx* coder, Magnitude* magnitudes, const silk_shell_tree* trees, std::span<const opus_int8> pulses,
-                                          int* pulse_sums, int* shifts, int block_count, int signal_type, int rate_level) {
+                                          int* pulse_sums, int block_count, int signal_type, int rate_level) {
   silk_process_icdf8<Encode>(coder, rate_level, silk_rate_levels_iCDF[signal_type >> 1].data());
   const auto* block_icdf = silk_pulses_per_block_iCDF[rate_level].data();
   for (int block_index = 0; block_index < block_count; ++block_index) {
@@ -12778,24 +12752,20 @@ static void silk_process_pulse_magnitudes(ec_ctx* coder, Magnitude* magnitudes, 
     int symbol = 0;
     do {
       if constexpr (Encode)
-        symbol = shift < shifts[block_index] ? 17 : pulse_sums[block_index];
+        symbol = shift < (pulse_sums[block_index] >> 5) ? 17 : pulse_sums[block_index] & 0x1F;
       silk_process_icdf8<Encode>(coder, symbol, count_icdf);
       count_icdf = silk_pulses_per_block_iCDF[9].data() + (++shift == 10);
     } while (symbol == 17);
-    if constexpr (!Encode) {
-      shifts[block_index] = shift - 1;
-      pulse_sums[block_index] = symbol;
-    }
+    if constexpr (!Encode)
+      pulse_sums[block_index] = symbol | ((shift - 1) << 5);
   }
   for (int block_index = 0; block_index < block_count; ++block_index)
-    silk_shell_code_tree<Encode, 16>(coder, magnitudes + block_index * 16, Encode ? trees + block_index : nullptr, 0, pulse_sums[block_index]);
+    silk_shell_code_tree<Encode, 16>(coder, magnitudes + block_index * 16, Encode ? trees + block_index : nullptr, 0, pulse_sums[block_index] & 0x1F);
   for (int block_index = 0; block_index < block_count; ++block_index) {
-    if (shifts[block_index] == 0) {
-      continue;
-    }
-    for (int index = block_index * 16; index < block_index * 16 + 16; ++index) {
+    const int block_shift = pulse_sums[block_index] >> 5;
+    for (int index = block_index * 16; block_shift > 0 && index < block_index * 16 + 16; ++index) {
       int magnitude = Encode ? (index < static_cast<int>(pulses.size()) ? std::abs(static_cast<int>(pulses[index])) : 0) : magnitudes[index];
-      for (int shift = shifts[block_index] - 1; shift >= 0; --shift) {
+      for (int shift = block_shift - 1; shift >= 0; --shift) {
         if constexpr (Encode)
           ec_enc_binary_icdf8(coder, (magnitude >> shift) & 1, silk_lsb_iCDF[0]);
         else
@@ -12804,8 +12774,6 @@ static void silk_process_pulse_magnitudes(ec_ctx* coder, Magnitude* magnitudes, 
       if constexpr (!Encode)
         magnitudes[index] = static_cast<Magnitude>(magnitude);
     }
-    if constexpr (!Encode)
-      pulse_sums[block_index] |= shifts[block_index] << 5;
   }
 }
 
@@ -12813,58 +12781,42 @@ static void silk_process_pulses(ec_ctx* coder, std::span<const opus_int8> pulses
   const auto frame_length = static_cast<int>(pulses.size());
   const int block_count = (frame_length + 15) >> 4;
   std::array<int, silk_max_frame_length / 16> pulse_sums;
-  std::array<int, silk_max_frame_length / 16> shifts;
-  std::array<opus_uint8, silk_max_frame_length / 16> rate_symbols;
   std::array<opus_uint8, silk_max_frame_length> magnitudes;
   std::array<silk_shell_tree, silk_max_frame_length / 16> shell_trees;
-  int rate_level = 0;
-
-  {
-    for (int index = 0; index < frame_length; ++index)
-      magnitudes[index] = static_cast<opus_uint8>(std::abs(static_cast<int>(pulses[index])));
-    std::fill(magnitudes.begin() + frame_length, magnitudes.begin() + block_count * 16, opus_uint8{0});
-    for (int block_index = 0; block_index < block_count; ++block_index) {
-      auto& tree = shell_trees[block_index];
-      shifts[block_index] = 0;
-      auto block_magnitudes = std::span<opus_uint8, 16>{magnitudes.data() + block_index * 16, 16};
-      bool scale_down;
-      do {
-        scale_down = silk_combine_pulses<opus_uint8>(tree.pairs, block_magnitudes, silk_max_pulses_table[0]) ||
-                     silk_combine_pulses<opus_uint8>(tree.quads, tree.pairs, silk_max_pulses_table[1]) ||
-                     silk_combine_pulses<opus_uint8>(tree.octets, tree.quads, silk_max_pulses_table[2]) ||
-                     silk_combine_pulses(std::span<int>{pulse_sums.data() + block_index, 1}, tree.octets, silk_max_pulses_table[3]);
-        if (scale_down) {
-          ++shifts[block_index];
-          for (auto& magnitude : block_magnitudes) {
-            magnitude >>= 1;
-          }
-        }
-      } while (scale_down);
-      rate_symbols[block_index] = static_cast<opus_uint8>(shifts[block_index] > 0 ? 17 : pulse_sums[block_index]);
+  for (int index = 0; index < frame_length; ++index)
+    magnitudes[index] = static_cast<opus_uint8>(std::abs(static_cast<int>(pulses[index])));
+  std::fill(magnitudes.begin() + frame_length, magnitudes.begin() + block_count * 16, opus_uint8{0});
+  for (int block_index = block_count - 1; block_index >= 0; --block_index) {
+    auto& tree = shell_trees[block_index];
+    auto block_magnitudes = std::span<opus_uint8, 16>{magnitudes.data() + block_index * 16, 16};
+    int shift = 0;
+    while (silk_combine_pulses<opus_uint8>(tree.pairs, block_magnitudes, silk_max_pulses_table[0]) ||
+           silk_combine_pulses<opus_uint8>(tree.quads, tree.pairs, silk_max_pulses_table[1]) ||
+           silk_combine_pulses<opus_uint8>(tree.octets, tree.quads, silk_max_pulses_table[2]) ||
+           silk_combine_pulses(std::span<int>{pulse_sums.data() + block_index, 1}, tree.octets, silk_max_pulses_table[3])) {
+      ++shift;
+      for (auto& magnitude : block_magnitudes)
+        magnitude >>= 1;
     }
-    for (int block_index = block_count - 1; block_index >= 0 && zero_padding_blocks > 0; --block_index) {
-      if (pulse_sums[block_index] == 0 && shifts[block_index] == 0) {
-        shifts[block_index] = 1;
-        rate_symbols[block_index] = 17;
-        --zero_padding_blocks;
-      }
-    }
-    auto minimum_bits = opus_int32_max;
-    for (int candidate = 0; candidate < 9; ++candidate) {
-      const auto* bit_cost = silk_pulses_per_block_BITS_Q5[candidate].data();
-      auto bits = static_cast<opus_int32>(silk_rate_levels_BITS_Q5[signal_type >> 1][candidate]);
-      for (int block_index = 0; block_index < block_count && bits < minimum_bits; ++block_index) {
-        bits += bit_cost[rate_symbols[block_index]];
-      }
-      if (bits < minimum_bits) {
-        minimum_bits = bits;
-        rate_level = candidate;
-      }
+    pulse_sums[block_index] |= shift << 5;
+    if (pulse_sums[block_index] == 0 && zero_padding_blocks > 0) {
+      pulse_sums[block_index] = 1 << 5;
+      --zero_padding_blocks;
     }
   }
-
-  silk_process_pulse_magnitudes<true>(coder, magnitudes.data(), shell_trees.data(), pulses, pulse_sums.data(), shifts.data(), block_count, signal_type,
-                                      rate_level);
+  int rate_level = 0;
+  auto minimum_bits = opus_int32_max;
+  for (int candidate = 0; candidate < 9; ++candidate) {
+    const auto* bit_cost = silk_pulses_per_block_BITS_Q5[candidate].data();
+    auto bits = static_cast<opus_int32>(silk_rate_levels_BITS_Q5[signal_type >> 1][candidate]);
+    for (int block_index = 0; block_index < block_count && bits < minimum_bits; ++block_index)
+      bits += bit_cost[std::min(pulse_sums[block_index], 17)];
+    if (bits < minimum_bits) {
+      minimum_bits = bits;
+      rate_level = candidate;
+    }
+  }
+  silk_process_pulse_magnitudes<true>(coder, magnitudes.data(), shell_trees.data(), pulses, pulse_sums.data(), block_count, signal_type, rate_level);
   const auto sums = std::span<const int>{pulse_sums.data(), static_cast<std::size_t>(block_count)};
   silk_process_signs<true>(coder, pulses, signal_type, quant_offset_type, sums);
 }
@@ -12878,9 +12830,8 @@ silk_decode_symbols(silk_symbol_state* psDec, ec_dec* psRangeDec, int FrameIndex
   const int quant_offset_type = psDec->indices.quantOffsetType;
   const int block_count = (psDec->frame_length + 15) >> 4;
   std::array<int, silk_max_frame_length / 16> pulse_sums;
-  std::array<int, silk_max_frame_length / 16> shifts;
   auto sums = std::span{pulse_sums}.first(static_cast<std::size_t>(block_count));
-  silk_process_pulse_magnitudes<false>(psRangeDec, pulses.data(), nullptr, {}, sums.data(), shifts.data(), block_count, signal_type, 0);
+  silk_process_pulse_magnitudes<false>(psRangeDec, pulses.data(), nullptr, {}, sums.data(), block_count, signal_type, 0);
   silk_process_signs<false>(psRangeDec, pulses, signal_type, quant_offset_type, sums, reconstruct_signs);
 }
 
