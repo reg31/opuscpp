@@ -8494,21 +8494,20 @@ static void celt_slide_decode_history(const celt_decoder_views& decoder, int cha
 
 static void celt_apply_postfilter(CeltDecoderInternal* st, celt_sig* const* out_syn, int N, int LM, int target_period, opus_val16 target_gain, int target_tapset) {
   const bool zero_gains = st->postfilter_gain_old == 0 && st->postfilter_gain == 0 && target_gain == 0;
+  const int period = std::max<int>(st->postfilter_period, 15);
   if (!zero_gains) {
-    st->postfilter_period = std::max<int>(st->postfilter_period, 15);
-    st->postfilter_period_old = std::max<int>(st->postfilter_period_old, 15);
     for (int channel = 0; channel < st->channels; ++channel) {
-      comb_filter(out_syn[channel], out_syn[channel], st->postfilter_period_old, st->postfilter_period, celt_short_mdct_size,
+      comb_filter(out_syn[channel], out_syn[channel], st->postfilter_period_old, period, celt_short_mdct_size,
                   st->postfilter_gain_old, st->postfilter_gain, st->postfilter_tapset_old, st->postfilter_tapset,
                   celt_default_overlap);
       if (LM != 0)
-        comb_filter(out_syn[channel] + celt_short_mdct_size, out_syn[channel] + celt_short_mdct_size, st->postfilter_period, target_period,
+        comb_filter(out_syn[channel] + celt_short_mdct_size, out_syn[channel] + celt_short_mdct_size, period, target_period,
                     N - celt_short_mdct_size, st->postfilter_gain, target_gain, st->postfilter_tapset, target_tapset,
                     celt_default_overlap);
     }
   }
   const bool retain_previous = !zero_gains && LM == 0;
-  st->postfilter_period_old = retain_previous ? st->postfilter_period : target_period;
+  st->postfilter_period_old = retain_previous ? period : target_period;
   st->postfilter_gain_old = retain_previous ? st->postfilter_gain : target_gain;
   st->postfilter_tapset_old = retain_previous ? st->postfilter_tapset : target_tapset;
   st->postfilter_period = target_period;
@@ -8619,6 +8618,8 @@ static void celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_
   const int start = st->start;
   const bool use_noise_fill = loss_duration >= 40 || start != 0 || st->skip_plc;
   if (use_noise_fill) {
+    if (st->last_frame_type == 3)
+      celt_consume_pending_fold(st);
     const int end = st->end;
     const int effEnd = std::max(start, std::min(end, celt_default_nb_ebands));
     celt_slide_decode_history(decoder, C, N);
@@ -8682,8 +8683,6 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
   auto& out_syn = decoder.out_syn;
   auto *oldBandE = decoder.oldBandE, *oldLogE = decoder.oldLogE, *oldLogE2 = decoder.oldLogE2, *backgroundLogE = decoder.backgroundLogE;
   if (data == nullptr || len <= 1) {
-    if (st->last_frame_type == 3 && (st->loss_duration >= 40 || st->start != 0 || st->skip_plc))
-      celt_consume_pending_fold(st);
     celt_decode_lost(st, N, LM, decoder, spectrum.data());
     deemphasis(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
     return frame_size;
