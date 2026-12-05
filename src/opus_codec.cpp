@@ -1123,12 +1123,25 @@ struct SideInfoIndices {
   opus_uint8 contourIndex, signalType, quantOffsetType, NLSFInterpCoef_Q2, PERIndex, LTP_scaleIndex, Seed;
 };
 
+struct silk_sealed_packet {
+  opus_uint8 vad_code;
+  std::array<SideInfoIndices, 3> indices;
+  std::array<std::array<opus_int8, (5 * 4) * 16>, 3> pulses;
+  opus_uint32 range;
+  int bits;
+};
+
+static_assert(sizeof(silk_sealed_packet) <= sizeof(silk_nsq_history));
+
 struct silk_lbrr_channel_state {
   std::array<SideInfoIndices, 3> indices;
   std::array<std::array<opus_int8, (5 * 4) * 16>, 3> pulses;
   std::array<opus_int8, 3> flags;
   opus_int8 previous_gain_index;
-  silk_nsq_history nsq;
+  union {
+    silk_nsq_history nsq;
+    silk_sealed_packet sealed;
+  };
   int enabled, gain_increase;
 };
 
@@ -15867,43 +15880,16 @@ static void silk_encode_indices_and_pulses(State* psEncC, Indices& indices, ec_e
                       indices.quantOffsetType, zero_padding_blocks);
 }
 
-struct silk_sealed_frame {
-  SideInfoIndices indices;
-  std::array<opus_int8, silk_max_frame_length> pulses;
-};
+constexpr opus_uint8 silk_sealed_omitted = 0xf8;
 
-struct silk_sealed_packet {
-  opus_uint8 vad_code;
-  std::array<silk_sealed_frame, 3> primary;
-};
-
-static_assert(std::is_trivially_copyable_v<silk_sealed_packet>);
-static_assert(offsetof(silk_sealed_packet, vad_code) == 0);
-constexpr auto silk_sealed_omitted = std::byte{0xf8};
-struct silk_sealed_range {
-  opus_uint32 range;
-  int bits;
-};
-
-static_assert(sizeof(silk_sealed_packet) + sizeof(silk_sealed_range) <= sizeof(silk_nsq_history));
-
-static auto sealed_silk_storage(silk_lbrr_channel_state& side) noexcept {
-  return std::as_writable_bytes(std::span{&side.nsq, 1});
-}
-
-[[nodiscard]] static constexpr auto sealed_frame_offset(int frame) noexcept -> std::size_t {
-  return offsetof(silk_sealed_packet, primary) + static_cast<std::size_t>(frame) * sizeof(silk_sealed_frame);
-}
-
-static void store_sealed_silk_frames(std::span<std::byte> storage, const silk_lbrr_channel_state& source, int mask, std::byte vad_code) noexcept {
+static void store_sealed_silk_frames(silk_sealed_packet& sealed, const silk_lbrr_channel_state& source, int mask, opus_uint8 vad_code) noexcept {
   for (int frame = 0; frame < 3; ++frame) {
     if (!(mask & (1 << frame)))
       continue;
-    auto* entry = storage.data() + sealed_frame_offset(frame);
-    std::memcpy(entry + offsetof(silk_sealed_frame, indices), &source.indices[frame], sizeof(source.indices[frame]));
-    std::memcpy(entry + offsetof(silk_sealed_frame, pulses), &source.pulses[frame], sizeof(source.pulses[frame]));
+    sealed.indices[frame] = source.indices[frame];
+    sealed.pulses[frame] = source.pulses[frame];
   }
-  storage[0] = vad_code;
+  sealed.vad_code = vad_code;
 }
 
 static void capture_sealed_silk_frame(silk_lbrr_channel_state& side, int frame, const SideInfoIndices& indices,
@@ -15914,13 +15900,13 @@ static void capture_sealed_silk_frame(silk_lbrr_channel_state& side, int frame, 
   std::copy_n(pulses, silk_max_frame_length, side.pulses[frame].data());
   side.flags[frame] = 1;
   if (frame == 2) {
-    const silk_sealed_range sealed{encoder.rng, ec_tell(&encoder)};
-    std::memcpy(sealed_silk_storage(side).data() + sizeof(silk_sealed_packet), &sealed, sizeof(sealed));
+    side.sealed.range = encoder.rng;
+    side.sealed.bits = ec_tell(&encoder);
   }
 }
 
-[[nodiscard]] static int stage_sealed_silk_payload(std::span<unsigned char> staged, std::span<const std::byte> backup, int mask,
-                                                   const silk_lbrr_channel_state& current, unsigned vad_code, bool offer, opus_uint32& range) noexcept {
+[[nodiscard]] static int stage_sealed_silk_payload(std::span<unsigned char> staged, const silk_lbrr_channel_state& side, int mask,
+                                                   unsigned vad_code, bool offer, opus_uint32& range) noexcept {
   ec_enc encoder;
   ec_enc_init(&encoder, staged.data(), static_cast<opus_uint32>(staged.size()));
   constexpr std::array<opus_uint8, 2> placeholder{240, 0};
@@ -15931,18 +15917,17 @@ static void capture_sealed_silk_frame(silk_lbrr_channel_state& side, int frame, 
   for (int frame = 0; frame < 3; ++frame) {
     if (!(mask & (1 << frame)))
       continue;
-    silk_sealed_frame entry;
-    std::memcpy(&entry, backup.data() + sealed_frame_offset(frame), sizeof(entry));
+    auto indices = side.sealed.indices[frame];
     if (offer)
-      entry.indices.signalType = std::max<opus_uint8>(entry.indices.signalType, 1);
+      indices.signalType = std::max<opus_uint8>(indices.signalType, 1);
     const int conditional = frame > 0 && (mask & (1 << (frame - 1))) ? 2 : 0;
-    silk_encode_indices_and_pulses(&context, std::as_const(entry.indices), &encoder, conditional, entry.pulses.data(), true);
+    silk_encode_indices_and_pulses(&context, std::as_const(indices), &encoder, conditional, side.sealed.pulses[frame].data(), true);
   }
   const int cap_bits = static_cast<int>(staged.size()) * 8;
   if (encoder.error || ec_tell(&encoder) > cap_bits)
     return 0;
   for (int frame = 0; frame < 3; ++frame) {
-    silk_encode_indices_and_pulses(&context, current.indices[frame], &encoder, frame == 0 ? 0 : 2, current.pulses[frame].data(), false);
+    silk_encode_indices_and_pulses(&context, side.indices[frame], &encoder, frame == 0 ? 0 : 2, side.pulses[frame].data(), false);
     if (encoder.error || ec_tell(&encoder) > cap_bits)
       return 0;
   }
@@ -15964,41 +15949,38 @@ static int replace_sealed_silk_backup(OpusEncoder* st, unsigned char* data, int 
   if (encoder->lbrr == nullptr)
     return bytes;
   auto& side = encoder->lbrr->channels[1];
-  auto saved = sealed_silk_storage(side);
+  auto& saved = side.sealed;
   const bool fec = st->use_vbr && st->silk_mode.useInBandFEC && st->silk_mode.packetLossPercentage > 0;
   const bool compatible = bytes > 2 && bytes <= 1276 && data[0] == (11 << 3) && st->rangeFinal &&
                           fec;
   const bool retain = compatible && (data[1] & 0xe0) != 0xe0;
   const bool backup_present = compatible && (data[1] & 0x10) != 0;
-  const bool omit = backup_present && (saved[0] & silk_sealed_omitted) == silk_sealed_omitted;
-  const bool offer = backup_present && !omit && saved[0] != std::byte{};
+  const bool omit = backup_present && (saved.vad_code & silk_sealed_omitted) == silk_sealed_omitted;
+  const bool offer = backup_present && !omit && saved.vad_code != 0;
   if (!retain && !offer && !omit) {
     const bool empty_packet = fec && bytes == 2 && st->rangeFinal == 0 && data[0] == (11 << 3) && data[1] == 0 &&
                               encoder->lbrr->frames_per_packet == 3 && encoder->lbrr->channels_in_packet == 1;
-    saved[0] = empty_packet ? silk_sealed_omitted : std::byte{};
+    saved.vad_code = empty_packet ? silk_sealed_omitted : opus_uint8{};
     side.flags.fill(0);
     return bytes;
   }
-  silk_sealed_range captured_range;
-  std::memcpy(&captured_range, saved.data() + sizeof(silk_sealed_packet), sizeof(captured_range));
-  const bool captured = side.flags[0] && side.flags[1] && side.flags[2] && captured_range.range == st->rangeFinal &&
-                        captured_range.bits + 17 > (bytes - 1) * 8;
+  const bool captured = side.flags[0] && side.flags[1] && side.flags[2] && saved.range == st->rangeFinal &&
+                        saved.bits + 17 > (bytes - 1) * 8;
   side.flags.fill(0);
   if (!captured) {
-    saved[0] = std::byte{};
+    saved.vad_code = 0;
     return bytes;
   }
   const unsigned vad_code = (data[1] >> 5) + 1U;
-  const int mask = omit ? std::to_integer<int>(saved[0]) & 7 : offer ? 7
-                                                                     : 0;
+  const int mask = omit ? saved.vad_code & 7 : offer ? 7 : 0;
   int body = 0;
   if (mask) {
     std::array<unsigned char, 1275> scratch;
     const auto staged = std::span{scratch}.first(static_cast<std::size_t>(bytes - 1));
     opus_uint32 range;
-    if (!omit || (stage_sealed_silk_payload(staged, saved, mask, side, vad_code, false, range) == bytes - 1 &&
+    if (!omit || (stage_sealed_silk_payload(staged, side, mask, vad_code, false, range) == bytes - 1 &&
                   range == st->rangeFinal && std::memcmp(staged.data(), data + 1, bytes - 1) == 0)) {
-      body = stage_sealed_silk_payload(staged, saved, omit ? 0 : mask, side, vad_code, offer, range);
+      body = stage_sealed_silk_payload(staged, side, omit ? 0 : mask, vad_code, offer, range);
       if (body) {
         std::copy_n(staged.data(), body, data + 1);
         st->rangeFinal = range;
@@ -16006,9 +15988,9 @@ static int replace_sealed_silk_backup(OpusEncoder* st, unsigned char* data, int 
     }
   }
   if (retain && vad_code < 8)
-    store_sealed_silk_frames(saved, side, 7, static_cast<std::byte>(vad_code));
+    store_sealed_silk_frames(saved, side, 7, static_cast<opus_uint8>(vad_code));
   else
-    saved[0] = std::byte{};
+    saved.vad_code = 0;
   return body ? body + 1 : bytes;
 }
 
@@ -16275,14 +16257,14 @@ static int silk_encode_previous_lbrr(silk_encoder* encoder, silk_encoder_state_F
   const auto packed_lbrr = silk_pack_pending_lbrr(encoder, states, control);
   const int start_bits = ec_tell(range_encoder);
   silk_encode_pending_lbrr(encoder, states, control, range_encoder, packet_has_lbrr, false, packed_lbrr.pad);
-  auto saved = sealed_silk_storage(lbrr.channels[1]);
+  auto& saved = lbrr.channels[1].sealed;
   const auto& common = states[0].sCmn;
   if (encoder->nChannelsAPI == 1 && control.nChannelsInternal == 1 && frames == 3 && common.fs_kHz == 16 &&
       common.frame_length == silk_max_frame_length && common.nb_subfr == 4 && packet_has_lbrr[0] && !range_encoder->error &&
-      (saved[0] & silk_sealed_omitted) == silk_sealed_omitted) {
+      (saved.vad_code & silk_sealed_omitted) == silk_sealed_omitted) {
     const auto& channel = lbrr.channels[0];
     const int mask = channel.flags[0] | channel.flags[1] << 1 | channel.flags[2] << 2;
-    store_sealed_silk_frames(saved, channel, mask, silk_sealed_omitted | static_cast<std::byte>(mask));
+    store_sealed_silk_frames(saved, channel, mask, static_cast<opus_uint8>(silk_sealed_omitted | mask));
   }
   for (auto& channel : lbrr.channels) {
     channel.flags.fill(0);
