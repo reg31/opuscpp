@@ -15125,31 +15125,27 @@ constexpr std::array<std::array<opus_uint8, 6>, 3> delay_matrix_dec =
   return std::min(5, (((hz >> 12) - (hz > 16000)) >> (hz > 24000)) - 1);
 }
 
+[[nodiscard]] static constexpr auto silk_resampler_exact_third(const silk_resampler_state_struct& S) noexcept -> bool {
+  return S.resampler_function == 3 && S.FIR_Order == 36 && S.invRatio_Q16 == (3 << 16);
+}
+
 void silk_resampler_init(silk_resampler_state_struct* S, opus_int32 Fs_Hz_in, opus_int32 Fs_Hz_out, int forEnc) {
-  int up2x;
   zero_object(*S);
   const int in_index = silk_resampler_rate_index(Fs_Hz_in);
   const int out_index = silk_resampler_rate_index(Fs_Hz_out);
   S->inputDelay = forEnc ? delay_matrix_enc[in_index][out_index] : delay_matrix_dec[in_index][out_index];
   S->Fs_in_kHz = (static_cast<opus_int32>((Fs_Hz_in) / (1000)));
   S->Fs_out_kHz = (static_cast<opus_int32>((Fs_Hz_out) / (1000)));
-  up2x = 0;
   if (Fs_Hz_out > Fs_Hz_in) {
-    if (Fs_Hz_out == ((Fs_Hz_in) * (2))) {
-      S->resampler_function = (1);
-    } else {
-      S->resampler_function = (2);
-      up2x = 1;
-    }
+    S->resampler_function = Fs_Hz_out == Fs_Hz_in * 2 ? 1 : 2;
   } else if (Fs_Hz_out < Fs_Hz_in) {
     S->resampler_function = (3);
     const auto config = silk_select_resampler_config(Fs_Hz_in, Fs_Hz_out);
     S->FIR_Fracs = config.fir_fracs;
     S->FIR_Order = config.fir_order;
     S->Coefs = config.coefs.data();
-  } else {
-    S->resampler_function = (0);
   }
+  const int up2x = S->resampler_function == 2;
   S->invRatio_Q16 = wrap_shift_left(wrap_shift_left(Fs_Hz_in, 14 + up2x) / Fs_Hz_out, 2);
   for (; multiply_q16(S->invRatio_Q16, Fs_Hz_out) < wrap_shift_left(Fs_Hz_in, up2x); ++S->invRatio_Q16) {}
 }
@@ -15170,7 +15166,7 @@ void silk_resampler(silk_resampler_state_struct* S, opus_int16 out[], const opus
         silk_resampler_private_IIR_FIR(S, o, i, n, S->Fs_in_kHz * 10);
       });
     case (3):
-      if (S->FIR_Order == 36 && S->invRatio_Q16 == (3 << 16))
+      if (silk_resampler_exact_third(*S))
         return both([&](opus_int16* o, const opus_int16* i, opus_int32 n) {
           silk_resampler_private_down_FIR<true>(S, o, i, n);
         });
@@ -15187,19 +15183,14 @@ void silk_resampler(silk_resampler_state_struct* S, opus_int16 out[], const opus
 
 template <std::size_t Capacity, int Stride = 1, opus_int32 Remainder = 0, typename T, typename Process>
 static void silk_resampler_batches(T* history, int order, const opus_int16* in, opus_int32 inLen, opus_int32 batch, Process&& process) {
-  opus_int32 nSamplesIn = 0;
   std::array<T, Capacity> buf;
   std::memcpy(buf.data(), history, static_cast<std::size_t>(order * sizeof(T)));
-  for (; inLen > Remainder;) {
+  for (opus_int32 nSamplesIn = 0; inLen > Remainder; in += nSamplesIn) {
     nSamplesIn = std::min(inLen, batch);
     process(buf.data(), in, nSamplesIn);
-    in += nSamplesIn;
     inLen -= nSamplesIn;
-    if (inLen > Remainder) {
-      std::memcpy(buf.data(), buf.data() + Stride * nSamplesIn, static_cast<std::size_t>(order * sizeof(T)));
-    }
+    std::memcpy(inLen > Remainder ? buf.data() : history, buf.data() + Stride * nSamplesIn, static_cast<std::size_t>(order * sizeof(T)));
   }
-  std::memcpy(history, buf.data() + Stride * nSamplesIn, static_cast<std::size_t>(order * sizeof(T)));
 }
 
 static void silk_resampler_down2_3(opus_int32* S, opus_int16* out, const opus_int16* in, opus_int32 inLen) {
@@ -15345,18 +15336,18 @@ static void silk_resampler_private_down_FIR(silk_resampler_state_struct* S, opus
 
 static void silk_resampler_joint(silk_resampler_state_struct& left, silk_resampler_state_struct& right, opus_int16* left_out,
                                  opus_int16* right_out, const opus_int16* in, opus_int32 samples) {
-  silk_fir_joint_scratch scratch;
   const auto* right_in = in + samples;
-  std::memcpy(left.delayBuf + left.inputDelay, in, static_cast<std::size_t>(left.Fs_in_kHz - left.inputDelay) * sizeof(opus_int16));
-  std::memcpy(right.delayBuf + right.inputDelay, right_in, static_cast<std::size_t>(right.Fs_in_kHz - right.inputDelay) * sizeof(opus_int16));
-  for (opus_int32 done = 0, chunk = left.Fs_in_kHz; done < samples; done += chunk, chunk = std::min<opus_int32>(left.Fs_in_kHz * 10, samples - done)) {
-    scratch.left = left_out + done / 3;
-    scratch.right = right_out + done / 3;
-    silk_resampler_private_down_FIR<true, silk_fir_projection::left>(&left, scratch.left, done ? in + done - left.inputDelay : left.delayBuf, chunk, &scratch);
-    silk_resampler_private_down_FIR<true, silk_fir_projection::right>(&right, scratch.right, done ? right_in + done - right.inputDelay : right.delayBuf, chunk, &scratch);
-  }
-  std::memcpy(left.delayBuf, in + samples - left.inputDelay, static_cast<std::size_t>(left.inputDelay) * sizeof(opus_int16));
-  std::memcpy(right.delayBuf, right_in + samples - right.inputDelay, static_cast<std::size_t>(right.inputDelay) * sizeof(opus_int16));
+  silk_resampler_segments(left, in, samples, [&](const opus_int16* left_head, const opus_int16*) {
+    silk_resampler_segments(right, right_in, samples, [&](const opus_int16* right_head, const opus_int16*) {
+      silk_fir_joint_scratch scratch;
+      for (opus_int32 done = 0, chunk = left.Fs_in_kHz; done < samples; done += chunk, chunk = std::min<opus_int32>(left.Fs_in_kHz * 10, samples - done)) {
+        scratch.left = left_out + done / 3;
+        scratch.right = right_out + done / 3;
+        silk_resampler_private_down_FIR<true, silk_fir_projection::left>(&left, scratch.left, done ? in + done - left.inputDelay : left_head, chunk, &scratch);
+        silk_resampler_private_down_FIR<true, silk_fir_projection::right>(&right, scratch.right, done ? right_in + done - right.inputDelay : right_head, chunk, &scratch);
+      }
+    });
+  });
 }
 
 #if defined(OPUSCPP_SIMD_NEON)
@@ -17985,8 +17976,7 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
     const int nSamplesFromInput =
         static_cast<opus_int32>(nSamplesToBuffer * state_Fxx[0].sCmn.API_fs_Hz / (state_Fxx[0].sCmn.fs_kHz * 1000));
     auto resample_input = [&](int channel, const opus_int16* input) {
-      auto& state = state_Fxx[channel].sCmn;
-      silk_resampler(&state.resampler_state, &input_buffers[channel].data()[2], input, nSamplesFromInput);
+      silk_resampler(&state_Fxx[channel].sCmn.resampler_state, &input_buffers[channel].data()[2], input, nSamplesFromInput);
     };
     if (stereo_coding) {
       const int id = state_Fxx[0].sCmn.nFramesEncoded;
@@ -18018,11 +18008,8 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
     } else {
       celt_float2int16_c(samplesIn, buf, static_cast<std::size_t>(nSamplesFromInput));
     }
-    const auto exact_third = [](const silk_resampler_state_struct& state) noexcept {
-      return state.resampler_function == 3 && state.FIR_Order == 36 && state.invRatio_Q16 == (3 << 16);
-    };
     const bool projected = stereo_coding && nSamplesToBuffer == state_Fxx[0].sCmn.frame_length &&
-                           exact_third(state_Fxx[0].sCmn.resampler_state) && exact_third(state_Fxx[1].sCmn.resampler_state);
+                           silk_resampler_exact_third(state_Fxx[0].sCmn.resampler_state) && silk_resampler_exact_third(state_Fxx[1].sCmn.resampler_state);
     if (projected) {
       silk_resampler_joint(state_Fxx[0].sCmn.resampler_state, state_Fxx[1].sCmn.resampler_state, input_buffers[0].data() + 2,
                            input_buffers[1].data() + 2, buf, nSamplesFromInput);
