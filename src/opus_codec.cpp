@@ -7902,8 +7902,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const auto energy_stage_coder = energy_checkpoint.subspan<sizeof(CeltEncoderInternal), sizeof(ec_enc)>();
   std::memcpy(energy_stage_state.data(), st, energy_stage_state.size());
   std::memcpy(energy_stage_coder.data(), enc, energy_stage_coder.size());
-  const int energy_stage_bytes = nbCompressedBytes;
-  const int energy_stage_available = nbAvailableBytes;
+  const int vbr_frame_bytes = std::min(nbCompressedBytes, 1275 >> (3 - LM));
   constexpr auto live_band_floats = 3 * celt_max_channels * celt_default_nb_ebands;
   auto energy_stage_buffer = std::as_writable_bytes(std::span{input_storage}.subspan<live_band_floats>()).first<1275>();
   constexpr auto rollback_floats = (1275 + sizeof(celt_sig) - 1) / sizeof(celt_sig);
@@ -7921,8 +7920,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     std::copy_n(energy_stage_old.data(), C * nbEBands, oldBandE);
     std::copy_n(energy_stage_tf.data(), end, tf_res.data());
     std::copy_n(energy_stage_offsets.data(), end, offsets.data());
-    nbCompressedBytes = energy_stage_bytes;
-    nbAvailableBytes = energy_stage_available;
   };
   int spread_decision, dual_stereo, anti_collapse_rsv, codedBands;
   opus_int32 balance;
@@ -7979,10 +7976,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
     opus_int32 total_boost;
     tell = process_celt_dynalloc<true>(enc, {eBands, static_cast<std::size_t>(nbEBands + 1)}, offsets, cap, start, end, C, LM, total_bits, total_boost);
-    dual_stereo = 0;
+    dual_stereo = tf_basis_dual_stereo;
     if (C == 2) {
       if (LM != 0) {
-        dual_stereo = tf_basis_dual_stereo;
         if (tf_basis_dual_stereo == analyzed_dual_stereo && enable_tf_analysis && std::any_of(tf_res.data(), tf_res.data() + std::min(celt_stereo_analysis_bands, analyzed_intensity), [](int tf) {
               return tf != 0;
             }))
@@ -8018,7 +8014,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
     if (vbr_rate > 0) {
       const int lm_diff = celt_max_lm - LM;
-      nbCompressedBytes = std::min(nbCompressedBytes, 1275 >> (3 - LM));
       opus_int32 base_target = !hybrid ? vbr_rate - ((40 * C + 20) << 3) : std::max(0, vbr_rate - ((9 * C + 4) << 3));
       if (st->constrained_vbr) {
         base_target += (st->vbr_offset >> lm_diff);
@@ -8054,15 +8049,15 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       if (stereo_music && isTransient && tf_estimate > .9f) {
         target += target >> 1;
       }
-      nbAvailableBytes = std::min(nbCompressedBytes, std::max(min_allowed, (target + (1 << (3 + 2))) >> (3 + 3)));
+      int available_bytes = std::min(vbr_frame_bytes, std::max(min_allowed, (target + (1 << (3 + 2))) >> (3 + 3)));
       opus_int32 delta = raw_target - vbr_rate;
       if (silence) {
-        nbAvailableBytes = 2;
+        available_bytes = 2;
         delta = 0;
       }
       const opus_val16 alpha = st->vbr_count < 970 ? 1.f / (++st->vbr_count + 20) : .001f;
       if (st->constrained_vbr) {
-        st->vbr_reservoir += (nbAvailableBytes << (3 + 3)) - vbr_rate;
+        st->vbr_reservoir += (available_bytes << (3 + 3)) - vbr_rate;
         const float drift_step = alpha * static_cast<float>((delta * (1 << lm_diff)) - st->vbr_offset - st->vbr_drift) + st->vbr_drift_resid;
         const auto drift_whole = static_cast<opus_int32>(drift_step);
         st->vbr_drift += drift_whole;
@@ -8070,11 +8065,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         st->vbr_offset = -st->vbr_drift;
         if (st->vbr_reservoir < 0) {
           const int adjust = (-st->vbr_reservoir) / (8 << 3);
-          nbAvailableBytes += silence ? 0 : adjust;
+          available_bytes += silence ? 0 : adjust;
           st->vbr_reservoir = 0;
         }
       }
-      nbCompressedBytes = std::min(nbCompressedBytes, nbAvailableBytes);
+      nbCompressedBytes = std::min(vbr_frame_bytes, available_bytes);
       shrink_budget(enc, nbCompressedBytes);
     }
     codedBands = clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), alloc_trim, &st->intensity, &dual_stereo, nbCompressedBytes, isTransient, &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, enc, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr, error);
@@ -16143,7 +16138,7 @@ static void silk_encode_do_VAD(silk_encoder_state* psEncC, const opus_int16* inp
   const auto* pIn = input_buffer + 1;
   const int decimated_framelength1 = ((psEncC->frame_length) >> (1));
   const int decimated_framelength2 = ((psEncC->frame_length) >> (2));
-  int decimated_framelength = ((psEncC->frame_length) >> (3));
+  const int decimated_framelength = ((psEncC->frame_length) >> (3));
   const std::array<int, 4> X_offset{0, decimated_framelength + decimated_framelength2, 2 * decimated_framelength + decimated_framelength2,
                                     2 * (decimated_framelength + decimated_framelength2)};
   std::array<opus_int16, silk_vad_max_work_samples> X_storage;
@@ -16162,18 +16157,15 @@ static void silk_encode_do_VAD(silk_encoder_state* psEncC, const opus_int16* inp
   std::array<opus_int32, 4> Xnrg;
   opus_int32 sumSquared;
   for (int b = 0; b < 4; b++) {
-    decimated_framelength = ((psEncC->frame_length) >> (std::min(4 - b, 4 - 1)));
-    const int dec_subframe_length = ((decimated_framelength) >> (2));
-    int dec_subframe_offset = 0;
+    const int dec_subframe_length = ((psEncC->frame_length) >> (std::min(4 - b, 4 - 1) + 2));
     Xnrg[b] = psSilk_VAD->XnrgSubfr[b];
     for (int s = 0; s < (1 << 2); s++) {
       sumSquared = 0;
       for (int i = 0; i < dec_subframe_length; i++) {
-        const opus_int32 x_tmp = ((X[X_offset[b] + i + dec_subframe_offset]) >> (3));
+        const opus_int32 x_tmp = ((X[X_offset[b] + i + s * dec_subframe_length]) >> (3));
         sumSquared = wrap_add(sumSquared, static_cast<opus_int16>(x_tmp) * static_cast<opus_int16>(x_tmp));
       }
       Xnrg[b] = saturating_add_int32(Xnrg[b], s < 3 ? sumSquared : sumSquared >> 1);
-      dec_subframe_offset += dec_subframe_length;
     }
     psSilk_VAD->XnrgSubfr[b] = sumSquared;
   }
@@ -16905,26 +16897,21 @@ static void silk_find_pitch_lags_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
   silk_k2a_FLP(A, refl_coef, psEnc->sCmn.pitchEstimationLPCOrder);
   silk_bwexpander_FLP(std::span<float>{A, static_cast<std::size_t>(psEnc->sCmn.pitchEstimationLPCOrder)}, 0.99f);
   silk_LPC_analysis_filter_FLP(res, A, x_buf, buf_len, psEnc->sCmn.pitchEstimationLPCOrder);
+  silk_pitch_analysis_result pitch;
   if (psEnc->sCmn.indices.signalType != 0 && psEnc->sCmn.first_frame_after_reset == 0) {
     thrhld = 0.6f;
     thrhld -= 0.004f * psEnc->sCmn.pitchEstimationLPCOrder;
     thrhld -= 0.1f * psEnc->sCmn.speech_activity_Q8 * (1.0f / 256.0f);
     thrhld -= 0.15f * (psEnc->sCmn.prevSignalType >> 1);
     thrhld -= 0.1f * psEnc->sCmn.input_tilt_Q15 * (1.0f / 32768.0f);
-    const auto pitch =
-        silk_pitch_analysis_core_FLP(res, psEnc->LTPCorr, psEnc->sCmn.prevLag, psEnc->sCmn.pitchEstimationThreshold_Q16 / 65536.0f, thrhld,
-                                     psEnc->sCmn.fs_kHz, psEnc->sCmn.pitchEstimationComplexity, psEnc->sCmn.nb_subfr);
-    copy_n_items(pitch.lags.data(), static_cast<std::size_t>(psEnc->sCmn.nb_subfr), psEncCtrl->pitchL);
-    psEnc->sCmn.indices.lagIndex = pitch.lag_index;
-    psEnc->sCmn.indices.contourIndex = pitch.contour_index;
-    psEnc->LTPCorr = pitch.correlation;
+    pitch = silk_pitch_analysis_core_FLP(res, psEnc->LTPCorr, psEnc->sCmn.prevLag, psEnc->sCmn.pitchEstimationThreshold_Q16 / 65536.0f, thrhld,
+                                         psEnc->sCmn.fs_kHz, psEnc->sCmn.pitchEstimationComplexity, psEnc->sCmn.nb_subfr);
     psEnc->sCmn.indices.signalType = pitch.voiced ? 2 : 1;
-  } else {
-    zero_object(psEncCtrl->pitchL);
-    psEnc->sCmn.indices.lagIndex = 0;
-    psEnc->sCmn.indices.contourIndex = 0;
-    psEnc->LTPCorr = 0;
   }
+  copy_n_items(pitch.lags.data(), pitch.lags.size(), psEncCtrl->pitchL);
+  psEnc->sCmn.indices.lagIndex = pitch.lag_index;
+  psEnc->sCmn.indices.contourIndex = pitch.contour_index;
+  psEnc->LTPCorr = pitch.correlation;
 }
 
 static void silk_A2NLSF_FLP(opus_int16* NLSF_Q15, const float* pAR, const int LPC_order) {
