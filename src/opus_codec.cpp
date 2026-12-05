@@ -14656,8 +14656,8 @@ opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<c
   std::array<std::array<opus_int8, 16>, state_count> ind;
   std::array<opus_int16, 2 * state_count> prev_out_Q10;
   std::array<opus_int32, 2 * state_count> RD_Q25;
-  std::array<opus_int32, state_count> RD_min_Q25;
-  std::array<opus_int32, state_count> RD_max_Q25;
+  const auto RD_min_Q25 = std::span{RD_Q25}.first<state_count>();
+  const auto RD_max_Q25 = std::span{RD_Q25}.last<state_count>();
   const auto* levels_Q10 = silk_nlsf_levels(quant_step_size_Q16);
   int nStates = 1;
   RD_Q25[0] = 0;
@@ -14696,16 +14696,11 @@ opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<c
       }
     } else {
       for (int j = 0; j < state_count; ++j) {
+        ind_sort[j] = j;
         if (RD_Q25[j] > RD_Q25[j + state_count]) {
-          RD_max_Q25[j] = RD_Q25[j];
-          RD_min_Q25[j] = RD_Q25[j + state_count];
           std::swap(RD_Q25[j], RD_Q25[j + state_count]);
           std::swap(prev_out_Q10[j], prev_out_Q10[j + state_count]);
           ind_sort[j] = j + state_count;
-        } else {
-          RD_min_Q25[j] = RD_Q25[j];
-          RD_max_Q25[j] = RD_Q25[j + state_count];
-          ind_sort[j] = j;
         }
       }
       if (*std::ranges::min_element(RD_min_Q25) >=
@@ -14721,10 +14716,8 @@ opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<c
         const auto ind_min_max = static_cast<int>(min_max - RD_max_Q25.begin());
         const auto ind_max_min = static_cast<int>(max_min - RD_min_Q25.begin());
         ind_sort[ind_max_min] = ind_sort[ind_min_max] ^ state_count;
-        RD_Q25[ind_max_min] = RD_Q25[ind_min_max + state_count];
+        *max_min = std::exchange(*min_max, opus_int32_max);
         prev_out_Q10[ind_max_min] = prev_out_Q10[ind_min_max + state_count];
-        RD_min_Q25[ind_max_min] = 0;
-        RD_max_Q25[ind_min_max] = opus_int32_max;
         ind[ind_max_min] = ind[ind_min_max];
       }
       for (int j = 0; j < state_count; ++j) {
@@ -14732,11 +14725,8 @@ opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std::span<c
       }
     }
   }
-  const auto best = std::ranges::min_element(RD_Q25);
-  const auto best_state = static_cast<int>(best - RD_Q25.begin());
-  const auto best_path = best_state & (state_count - 1);
-  copy_n_items(ind[best_path].data(), static_cast<std::size_t>(order), indices.data());
-  indices[0] += best_state >> 2;
+  const auto best = std::ranges::min_element(RD_min_Q25);
+  copy_n_items(ind[static_cast<int>(best - RD_min_Q25.begin())].data(), static_cast<std::size_t>(order), indices.data());
   return *best;
 }
 
