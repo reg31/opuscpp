@@ -198,7 +198,6 @@ void prepare_case(const QuantCase& test, int LM, std::vector<celt_norm>& source,
 
 int main() {
   try {
-    fill_celt_pvq_u_fast_rows();
     check_cwrs_roundtrip();
     const std::array cases{
         QuantCase{"mono-mid", 1, 6},
