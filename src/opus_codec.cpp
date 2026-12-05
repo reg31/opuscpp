@@ -13804,52 +13804,41 @@ static_assert(sizeof(silk_nsq_quant_levels) == 248);
   return static_cast<opus_int32>(value);
 }
 
-static auto silk_nsq_noise_shape_feedback(opus_int32 diff, opus_int32* state, const opus_int16* coefficients, int order, int warping_Q16 = 0) noexcept -> opus_int32 {
-  const auto warp = [&](opus_int32 delta) noexcept {
-    return silk_mul_wb(delta, static_cast<opus_int16>(warping_Q16));
-  };
-  auto even = wrap_add(diff, warp(state[0]));
-  auto odd = wrap_add(state[0], warp(wrap_subtract(state[1], even)));
-  state[0] = even;
-  auto out = order >> 1;
-  out = wrap_add(out, silk_mul_wb(even, coefficients[0]));
-  for (int index = 2; index < order; index += 2) {
-    even = wrap_add(state[index - 1], warp(wrap_subtract(state[index], odd)));
-    state[index - 1] = odd;
-    out = wrap_add(out, silk_mul_wb(odd, coefficients[index - 1]));
-    odd = wrap_add(state[index], warp(wrap_subtract(state[index + 1], even)));
-    state[index] = even;
-    out = wrap_add(out, silk_mul_wb(even, coefficients[index]));
-  }
-  state[order - 1] = odd;
-  out = wrap_add(out, silk_mul_wb(odd, coefficients[order - 1]));
-  return wrap_shift_left(out, 1);
-}
-
-static void silk_nsq_advance_warped_history(const opus_int32* diff, opus_int32* state, int order, opus_int16 warping) noexcept {
-  const auto warp = [warping](opus_int32 delta) {
+template <int lanes>
+static auto silk_nsq_noise_shape_feedback(const opus_int32* diff, opus_int32* state, const opus_int16* coefficients, int order, opus_int16 warping) noexcept {
+  const auto warp = [warping](opus_int32 delta) noexcept -> opus_int32 {
+    if constexpr (lanes == 1)
+      return silk_mul_wb(delta, warping);
     const auto low = static_cast<opus_int32>(static_cast<opus_uint16>(delta));
     return (delta >> 16) * warping + ((low * warping) >> 16);
   };
-  opus_int32 odd[4], even[4];
-  for (int lane = 0; lane < 4; ++lane) {
+  opus_int32 odd[lanes], even[lanes], out = order >> 1;
+  for (int lane = 0; lane < lanes; ++lane) {
     const auto old = state[lane];
     even[lane] = wrap_add(diff[lane], warp(old));
-    odd[lane] = wrap_add(old, warp(wrap_subtract(state[4 + lane], even[lane])));
+    odd[lane] = wrap_add(old, warp(wrap_subtract(state[lanes + lane], even[lane])));
     state[lane] = even[lane];
   }
+  if constexpr (lanes == 1)
+    out = silk_mla_wb(out, even[0], coefficients[0]);
   for (int index = 2; index < order; index += 2) {
-    for (int lane = 0; lane < 4; ++lane) {
-      even[lane] = wrap_add(state[(index - 1) * 4 + lane], warp(wrap_subtract(state[index * 4 + lane], odd[lane])));
-      state[(index - 1) * 4 + lane] = odd[lane];
+    for (int lane = 0; lane < lanes; ++lane) {
+      even[lane] = wrap_add(state[(index - 1) * lanes + lane], warp(wrap_subtract(state[index * lanes + lane], odd[lane])));
+      state[(index - 1) * lanes + lane] = odd[lane];
     }
-    for (int lane = 0; lane < 4; ++lane) {
-      odd[lane] = wrap_add(state[index * 4 + lane], warp(wrap_subtract(state[(index + 1) * 4 + lane], even[lane])));
-      state[index * 4 + lane] = even[lane];
+    if constexpr (lanes == 1)
+      out = silk_mla_wb(out, odd[0], coefficients[index - 1]);
+    for (int lane = 0; lane < lanes; ++lane) {
+      odd[lane] = wrap_add(state[index * lanes + lane], warp(wrap_subtract(state[(index + 1) * lanes + lane], even[lane])));
+      state[index * lanes + lane] = even[lane];
     }
+    if constexpr (lanes == 1)
+      out = silk_mla_wb(out, even[0], coefficients[index]);
   }
-  for (int lane = 0; lane < 4; ++lane)
-    state[(order - 1) * 4 + lane] = odd[lane];
+  for (int lane = 0; lane < lanes; ++lane)
+    state[(order - 1) * lanes + lane] = odd[lane];
+  if constexpr (lanes == 1)
+    return wrap_shift_left(silk_mla_wb(out, odd[0], coefficients[order - 1]), 1);
 }
 
 static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, const float* coefficients, int order, float warping) noexcept {
@@ -13981,7 +13970,7 @@ static void silk_nsq_plain_block(const silk_nsq_block& b) {
     opus_int32 LTP_pred_Q13 = 0;
     if (b.signalType == 2)
       LTP_pred_Q13 = silk_ltp_prediction_5tap(pred_lag_ptr++, b.b_Q14);
-    opus_int32 n_AR_Q12 = silk_nsq_noise_shape_feedback(NSQ->sDiff_shp_Q14, NSQ->sAR2_Q14, b.AR_Q13, b.ar_order);
+    opus_int32 n_AR_Q12 = silk_nsq_noise_shape_feedback<1>(&NSQ->sDiff_shp_Q14, NSQ->sAR2_Q14, b.AR_Q13, b.ar_order, 0);
     n_AR_Q12 = static_cast<opus_int32>(n_AR_Q12 + ((NSQ->sLF_AR_shp_Q14 * static_cast<opus_int64>(tilt_i16)) >> 16));
     opus_int32 n_LF_Q12 = static_cast<opus_int32>((NSQ->sLTP_shp_Q14[NSQ->sLTP_shp_buf_idx - 1] * static_cast<opus_int64>(lf_i16)) >> 16);
     n_LF_Q12 = static_cast<opus_int32>(n_LF_Q12 + ((NSQ->sLF_AR_shp_Q14 * lf_high) >> 16));
@@ -14084,7 +14073,7 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
       n_AR_lane = silk_nsq_noise_shape_float(differences, float_ar, float_coefficients, ar_order, float_warping);
     } else if (advance_only) {
       const opus_int32 differences[4]{psDelDec[0].Diff_Q14, psDelDec[1].Diff_Q14, psDelDec[2].Diff_Q14, psDelDec[3].Diff_Q14};
-      silk_nsq_advance_warped_history(differences, integer_ar, ar_order, warping);
+      silk_nsq_noise_shape_feedback<4>(differences, integer_ar, nullptr, ar_order, warping);
     }
     for (int k = 0; k < N; k++) {
       auto* psDD = &psDelDec[k];
@@ -14094,7 +14083,7 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
           wrap_add(wrap_add(b.order >> 1, silk_mul_wb(newest_xq[k], b.a_Q12[0])), silk_nsq_lpc_prediction(psDD->lpc_high.data() + i, psDD->lpc_low.data() + i, lpc_taps)));
       opus_int32 n_AR_Q14 = use_float                  ? n_AR_lane[k]
                             : !keep_ar || advance_only ? (ar_order >> 1) << 1
-                                                       : silk_nsq_noise_shape_feedback(psDD->Diff_Q14, psDD->sAR2_Q14, b.AR_Q13, ar_order, warping_Q16);
+                                                       : silk_nsq_noise_shape_feedback<1>(&psDD->Diff_Q14, psDD->sAR2_Q14, b.AR_Q13, ar_order, warping);
       n_AR_Q14 = static_cast<opus_int32>(n_AR_Q14 + ((psDD->LF_AR_Q14 * static_cast<opus_int64>(tilt_i16)) >> 16));
       n_AR_Q14 = wrap_shift_left(n_AR_Q14, 2);
       opus_int32 n_LF_Q14 = static_cast<opus_int32>((psDD->Shape_Q14[*smpl_buf_idx] * static_cast<opus_int64>(lf_i16)) >> 16);
