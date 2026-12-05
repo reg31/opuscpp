@@ -991,7 +991,7 @@ struct silk_resampler_state_struct {
     opus_int16 i16[36];
   } sFIR;
   opus_int16 delayBuf[48];
-  opus_int16 resampler_function, FIR_Order, FIR_Fracs, Fs_in_kHz, Fs_out_kHz, inputDelay;
+  opus_int16 resampler_function, FIR_Order, Fs_in_kHz, Fs_out_kHz, inputDelay;
   const opus_int16* Coefs;
 };
 
@@ -14665,7 +14665,6 @@ struct silk_lag_range_view {
 }
 
 struct silk_resampler_ratio_config {
-  int fir_fracs;
   int fir_order;
   std::span<const opus_int16> coefs;
 };
@@ -14728,22 +14727,19 @@ constexpr std::array<std::array<opus_int16, 8 / 2>, 12> silk_resampler_frac_FIR_
 }
 
 [[nodiscard]] static constexpr auto silk_select_resampler_config(const int input_hz, const int output_hz) noexcept -> silk_resampler_ratio_config {
-  if (output_hz * 4 == input_hz * 3) {
-    return {3, 18, silk_Resampler_3_4_COEFS};
+  struct ratio {
+    int out, in;
+    silk_resampler_ratio_config config;
+  };
+  const std::array<ratio, 6> ratios{{{3, 4, {18, silk_Resampler_3_4_COEFS}}, {2, 3, {18, silk_Resampler_2_3_COEFS}},
+                                     {1, 2, {24, silk_Resampler_1_2_COEFS}}, {1, 3, {36, silk_Resampler_1_3_COEFS}},
+                                     {1, 4, {36, silk_Resampler_1_4_COEFS}}, {1, 6, {36, silk_Resampler_1_6_COEFS}}}};
+  for (const auto& [out, in, config] : ratios) {
+    if (output_hz * in == input_hz * out) {
+      return config;
+    }
   }
-  if (output_hz * 3 == input_hz * 2) {
-    return {2, 18, silk_Resampler_2_3_COEFS};
-  }
-  if (output_hz * 2 == input_hz) {
-    return {1, 24, silk_Resampler_1_2_COEFS};
-  }
-  if (output_hz * 3 == input_hz) {
-    return {1, 36, silk_Resampler_1_3_COEFS};
-  }
-  if (output_hz * 4 == input_hz) {
-    return {1, 36, silk_Resampler_1_4_COEFS};
-  }
-  return output_hz * 6 == input_hz ? silk_resampler_ratio_config{1, 36, silk_Resampler_1_6_COEFS} : silk_resampler_ratio_config{0, 0, {}};
+  return {0, {}};
 }
 
 enum class silk_fir_projection {
@@ -14819,7 +14815,6 @@ void silk_resampler_init(silk_resampler_state_struct* S, opus_int32 Fs_Hz_in, op
   } else if (Fs_Hz_out < Fs_Hz_in) {
     S->resampler_function = (3);
     const auto config = silk_select_resampler_config(Fs_Hz_in, Fs_Hz_out);
-    S->FIR_Fracs = config.fir_fracs;
     S->FIR_Order = config.fir_order;
     S->Coefs = config.coefs.data();
   }
@@ -14953,10 +14948,10 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
   };
   for (opus_int32 index_Q16 = 0; index_Q16 < max_index_Q16; index_Q16 += index_increment_Q16) {
     const auto* buf_ptr = buf + (index_Q16 >> 16);
-    const opus_int32 interpol_ind = static_cast<opus_int32>(((index_Q16 & 0xFFFF) * static_cast<opus_int64>(FIR_Fracs)) >> 16);
-    const auto* leading = FIR_Coefs + half * interpol_ind;
     accumulator res_Q6 = 0;
     if constexpr (Order == 18) {
+      const opus_int32 interpol_ind = static_cast<opus_int32>(((index_Q16 & 0xFFFF) * static_cast<opus_int64>(FIR_Fracs)) >> 16);
+      const auto* leading = FIR_Coefs + half * interpol_ind;
       const auto* trailing = FIR_Coefs + half * (FIR_Fracs - 1 - interpol_ind);
       for (int tap = 0; tap < half; ++tap) {
         res_Q6 = silk_mla_wb(res_Q6, buf_ptr[tap], leading[tap]);
@@ -14968,8 +14963,8 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
         const auto* next_ptr = buf + (next_index_Q16 >> 16);
         accumulator res2_Q6 = 0;
         for (int tap = 0; tap < half; ++tap) {
-          res_Q6 = add_pair(res_Q6, buf_ptr[tap] + buf_ptr[Order - 1 - tap], leading[tap]);
-          res2_Q6 = add_pair(res2_Q6, next_ptr[tap] + next_ptr[Order - 1 - tap], leading[tap]);
+          res_Q6 = add_pair(res_Q6, buf_ptr[tap] + buf_ptr[Order - 1 - tap], FIR_Coefs[tap]);
+          res2_Q6 = add_pair(res2_Q6, next_ptr[tap] + next_ptr[Order - 1 - tap], FIR_Coefs[tap]);
         }
         emit(res_Q6, buf_ptr);
         emit(res2_Q6, next_ptr);
@@ -14977,7 +14972,7 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
         continue;
       }
       for (int tap = 0; tap < half; ++tap) {
-        res_Q6 = add_pair(res_Q6, buf_ptr[tap] + buf_ptr[Order - 1 - tap], leading[tap]);
+        res_Q6 = add_pair(res_Q6, buf_ptr[tap] + buf_ptr[Order - 1 - tap], FIR_Coefs[tap]);
       }
     }
     emit(res_Q6, buf_ptr);
@@ -14993,17 +14988,17 @@ static void silk_resampler_private_down_FIR(silk_resampler_state_struct* S, opus
   silk_resampler_batches<capacity, 1, 1>(S->sFIR.i32, S->FIR_Order, in, inLen, S->Fs_in_kHz * 10, [&](opus_int32* buf, const opus_int16* batch, opus_int32 nSamplesIn) {
     silk_resampler_private_AR2(S->sIIR, buf + S->FIR_Order, batch, S->Coefs, nSamplesIn);
     const opus_int32 max_index_Q16 = wrap_shift_left(nSamplesIn, 16);
-    const auto kernel = [&]<int Order, bool Third = false>(const int FIR_Fracs, const opus_int32 increment_Q16) noexcept {
-      out = silk_resampler_down_FIR_kernel<Order, Third, Projection>(out, buf, FIR_Coefs, FIR_Fracs, max_index_Q16, increment_Q16, joint);
+    const auto kernel = [&]<int Order, bool Third = false>(const opus_int32 increment_Q16, const int fir_fracs = 1) noexcept {
+      out = silk_resampler_down_FIR_kernel<Order, Third, Projection>(out, buf, FIR_Coefs, fir_fracs, max_index_Q16, increment_Q16, joint);
     };
     if constexpr (CorrectThird) {
-      kernel.template operator()<36, true>(1, 3 << 16);
+      kernel.template operator()<36, true>(3 << 16);
     } else if (S->FIR_Order == 18) {
-      kernel.template operator()<18>(S->FIR_Fracs, index_increment_Q16);
+      kernel.template operator()<18>(index_increment_Q16, S->Coefs == silk_Resampler_3_4_COEFS.data() ? 3 : 2);
     } else if (S->FIR_Order == 24) {
-      kernel.template operator()<24>(S->FIR_Fracs, index_increment_Q16);
+      kernel.template operator()<24>(index_increment_Q16);
     } else {
-      kernel.template operator()<36>(S->FIR_Fracs, index_increment_Q16);
+      kernel.template operator()<36>(index_increment_Q16);
     }
   });
 }
