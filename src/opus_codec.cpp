@@ -11165,58 +11165,44 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
                                     const float* tonality, const float* noisiness, int lsb_depth, int Fs, float hp_ener, bool nearest) {
   const bool reuse_history = nearest && tonal->nearest_history_valid;
   tonal->nearest_history_valid = false;
-  int i, b;
   const int N = 480;
   float band_tonality[18];
   std::array<float, 18> raw_band_energy;
   float logE[18];
   float BFCC[4];
   float features[25];
-  float frame_tonality;
-  float max_frame_tonality;
-  float frame_noisiness;
   float slope = 0;
-  float frame_stationarity;
-  float relativeE;
   float frame_probs[2];
-  float alpha, alphaE;
-  float frame_loudness;
-  float bandwidth_mask;
   int is_masked[19];
-  float noise_floor;
   float midE[4];
   float spec_variability = 0;
   float layer_out[32];
 
-  alpha = 1.f / std::min(10, 1 + tonal->count);
-  alphaE = 1.f / std::min(25, 1 + tonal->count);
+  const float alpha = 1.f / std::min(10, 1 + tonal->count);
+  const float alphaE = 1.f / std::min(25, 1 + tonal->count);
   const float alphaE2 = tonal->count <= 1 ? 1.f : 1.f / std::min(100, 1 + tonal->count);
 
-  frame_tonality = 0;
-  max_frame_tonality = 0;
-  frame_noisiness = 0;
-  frame_stationarity = 0;
-  relativeE = 0;
-  frame_loudness = 0;
+  float frame_tonality = 0;
+  float max_frame_tonality = 0;
+  float frame_noisiness = 0;
+  float frame_stationarity = 0;
+  float relativeE = 0;
+  float frame_loudness = 0;
   {
-    float E;
-    float X1r, X2r;
-    X1r = 2 * out[(0)];
-    X2r = 2 * out[N + (0)];
-    E = X1r * X1r + X2r * X2r;
-    for (i = 1; i < 4; ++i) {
+    const float X1r = 2 * out[0];
+    const float X2r = 2 * out[N];
+    float E = X1r * X1r + X2r * X2r;
+    for (int i = 1; i < 4; ++i) {
       float binE = out[(i)] * out[(i)] + out[(N - i)] * out[(N - i)] + out[N + (i)] * out[N + (i)] + out[N + (N - i)] * out[N + (N - i)];
       E += binE;
     }
     E = (1.f / 32768.f / 32768.f) * E;
     [[maybe_unused]] const volatile float scaled_log = .5f * 1.442695f * static_cast<float>(std::log(static_cast<double>(E + 1e-10f)));
   }
-  for (b = 0; b < 18; ++b) {
+  for (int b = 0; b < 18; ++b) {
     float E = 0, tE = 0, nE = 0;
     raw_band_energy[b] = 0;
-    float L1, L2;
-    float stationarity;
-    for (i = classical_tbands[b]; i < classical_tbands[b + 1]; ++i) {
+    for (int i = classical_tbands[b]; i < classical_tbands[b + 1]; ++i) {
       float binE = out[(i)] * out[(i)] + out[(N - i)] * out[(N - i)] + out[N + (i)] * out[N + (i)] + out[N + (N - i)] * out[N + (N - i)];
       raw_band_energy[b] += binE;
       binE = (1.f / 32768.f / 32768.f) * binE;
@@ -11255,8 +11241,9 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     }
     relativeE += (logE[b] - tonal->lowE[b]) / (1e-5f + (tonal->highE[b] - tonal->lowE[b]));
 
-    L1 = L2 = 0;
-    for (i = 0; i < 8; ++i) {
+    float L1 = 0;
+    float L2 = 0;
+    for (int i = 0; i < 8; ++i) {
       if (nearest && (!reuse_history || i == tonal->E_count)) {
         tonal->E_root[i][b] = classifier_sqrt_d(tonal->E[i][b]);
       }
@@ -11264,7 +11251,7 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
       L2 += tonal->E[i][b];
     }
 
-    stationarity = std::min(0.99f, L1 / classifier_sqrt_d(1e-15 + 8 * L2));
+    float stationarity = std::min(0.99f, L1 / classifier_sqrt_d(1e-15 + 8 * L2));
     stationarity *= stationarity;
     stationarity *= stationarity;
     frame_stationarity += stationarity;
@@ -11286,7 +11273,7 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     }
     return distance;
   };
-  for (i = 0; i < 8; ++i) {
+  for (int i = 0; i < 8; ++i) {
     float minimum = 1e15f;
     for (int j = 0; j < 8; ++j) {
       const int lo = std::min(i, j), pair = lo * (13 - lo) / 2 + std::max(i, j) - 1;
@@ -11301,20 +11288,18 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
   }
   tonal->nearest_history_valid = nearest;
   spec_variability = classifier_sqrt_d(spec_variability / 8 / 18);
-  bandwidth_mask = 0;
+  float bandwidth_mask = 0;
   int bandwidth = 0;
   float maxE = 0;
-  noise_floor = 5.7e-4f / (1 << (std::max(0, lsb_depth - 8)));
+  float noise_floor = 5.7e-4f / (1 << (std::max(0, lsb_depth - 8)));
   noise_floor *= noise_floor;
-  for (b = 0; b < 18; ++b) {
+  for (int b = 0; b < 18; ++b) {
     float E = (1.f / 32768.f / 32768.f) * raw_band_energy[b];
-    float Em;
-    int band_start, band_end;
-    band_start = classical_tbands[b];
-    band_end = classical_tbands[b + 1];
+    const int band_start = classical_tbands[b];
+    const int band_end = classical_tbands[b + 1];
     maxE = std::max(maxE, E);
     tonal->meanE[b] = std::max((1 - alphaE2) * tonal->meanE[b], E);
-    Em = std::max(E, tonal->meanE[b]);
+    const float Em = std::max(E, tonal->meanE[b]);
     if (E * 1e9f > maxE && (Em > 3 * noise_floor * (band_end - band_start) || E > noise_floor * (band_end - band_start))) {
       bandwidth = b + 1;
     }
@@ -11322,16 +11307,14 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     bandwidth_mask = std::max(.05f * bandwidth_mask, E);
   }
   if (Fs == 48000) {
-    float noise_ratio;
-    float Em;
-    float E = hp_ener * (1.f / (60 * 60));
-    noise_ratio = tonal->prev_bandwidth == 20 ? 10.f : 30.f;
-    tonal->meanE[b] = std::max((1 - alphaE2) * tonal->meanE[b], E);
-    Em = std::max(E, tonal->meanE[b]);
+    const float E = hp_ener * (1.f / (60 * 60));
+    const float noise_ratio = tonal->prev_bandwidth == 20 ? 10.f : 30.f;
+    tonal->meanE[18] = std::max((1 - alphaE2) * tonal->meanE[18], E);
+    const float Em = std::max(E, tonal->meanE[18]);
     if (Em > 3 * noise_ratio * noise_floor * 160 || E > noise_ratio * noise_floor * 160) {
       bandwidth = 20;
     }
-    is_masked[b] = E < (tonal->prev_bandwidth == 20 ? .01f : .05f) * bandwidth_mask;
+    is_masked[18] = E < (tonal->prev_bandwidth == 20 ? .01f : .05f) * bandwidth_mask;
   }
   if (bandwidth == 20 && is_masked[18]) {
     bandwidth -= 2;
@@ -11348,9 +11331,9 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     tonal->lowECount += alphaE;
   }
 
-  for (i = 0; i < 4; ++i) {
+  for (int i = 0; i < 4; ++i) {
     float sum = 0, mid = 0;
-    for (b = 0; b < 16; ++b) {
+    for (int b = 0; b < 16; ++b) {
       sum += classifier_dct_table[i * 16 + b] * logE[b];
       mid += classifier_dct_table[i * 16 + b] * .5f * (tonal->highE[b] + tonal->lowE[b]);
     }
@@ -11374,32 +11357,32 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
   tonal->E_count = (tonal->E_count + 1) % 8;
   tonal->count = std::min(tonal->count + 1, 10000);
 
-  for (i = 0; i < 4; ++i) {
+  for (int i = 0; i < 4; ++i) {
     features[i] = -0.12299f * (BFCC[i] + tonal->bfcc_history[3][i]) + 0.49195f * (tonal->bfcc_history[0][i] + tonal->bfcc_history[2][i]) + 0.69693f * tonal->bfcc_history[1][i] - 1.4349f * tonal->cmean[i];
   }
-  for (i = 0; i < 4; ++i) {
+  for (int i = 0; i < 4; ++i) {
     tonal->cmean[i] = (1 - alpha) * tonal->cmean[i] + alpha * BFCC[i];
   }
-  for (i = 0; i < 4; ++i) {
+  for (int i = 0; i < 4; ++i) {
     features[4 + i] = 0.63246f * (BFCC[i] - tonal->bfcc_history[3][i]) + 0.31623f * (tonal->bfcc_history[0][i] - tonal->bfcc_history[2][i]);
   }
-  for (i = 0; i < 3; ++i) {
+  for (int i = 0; i < 3; ++i) {
     features[8 + i] = 0.53452f * (BFCC[i] + tonal->bfcc_history[3][i]) - 0.26726f * (tonal->bfcc_history[0][i] + tonal->bfcc_history[2][i]) - 0.53452f * tonal->bfcc_history[1][i];
   }
 
   if (tonal->count > 5) {
-    for (i = 0; i < 9; ++i) {
+    for (int i = 0; i < 9; ++i) {
       tonal->std[i] = (1 - alpha) * tonal->std[i] + alpha * features[i] * features[i];
     }
   }
-  for (i = 0; i < 4; ++i) {
+  for (int i = 0; i < 4; ++i) {
     features[i] = BFCC[i] - midE[i];
     tonal->bfcc_history[3][i] = tonal->bfcc_history[2][i];
     tonal->bfcc_history[2][i] = tonal->bfcc_history[1][i];
     tonal->bfcc_history[1][i] = tonal->bfcc_history[0][i];
     tonal->bfcc_history[0][i] = BFCC[i];
   }
-  for (i = 0; i < 7; ++i) {
+  for (int i = 0; i < 7; ++i) {
     features[11 + i] = classifier_sqrt_d(tonal->std[i]) - classifier_std_feature_bias[i];
   }
   features[19] = classifier_sqrt_d(tonal->std[8]) - classifier_std_feature_bias[8];
@@ -18000,7 +17983,6 @@ template <int Maximum, typename... Commit> [[nodiscard]] static inline auto ctl_
 }
 
 [[nodiscard]] auto dispatch_encoder_control(OpusEncoder* st, int request, va_list& ap) noexcept -> int {
-  opus_int32 value;
   switch (request) {
   case OPUS_SET_BITRATE_REQUEST:
   case OPUS_SET_VBR_REQUEST:
@@ -18021,19 +18003,16 @@ template <int Maximum, typename... Commit> [[nodiscard]] static inline auto ctl_
     return OPUS_OK;
   }
   case OPUS_GET_BITRATE_REQUEST:
-    value = user_bitrate_to_bitrate(st, st->prev_framesize ? st->Fs / st->prev_framesize : 400, 1276);
-    break;
+    return ctl_write_value(ap, user_bitrate_to_bitrate(st, st->prev_framesize ? st->Fs / st->prev_framesize : 400, 1276));
   case OPUS_GET_VBR_REQUEST:
-    value = static_cast<opus_int32>(st->use_vbr);
-    break;
+    return ctl_write_value(ap, static_cast<opus_int32>(st->use_vbr));
   case OPUS_SET_DTX_REQUEST:
     return ctl_read_bounded<1>(ap, st->use_dtx, [&] {
       st->nb_no_activity_ms_Q1 = 0;
       st->dtx_smoothed_energy = 0;
     });
   case OPUS_GET_DTX_REQUEST:
-    value = static_cast<opus_int32>(st->use_dtx);
-    break;
+    return ctl_write_value(ap, static_cast<opus_int32>(st->use_dtx));
   case OPUSCPP_SET_VOICE_DENOISE_REQUEST:
     return ctl_apply_bounded<1>(ap, [&](opus_int32 value) {
       if (value != 0 && (st->application != OPUS_APPLICATION_VOIP || st->channels != 1)) {
@@ -18055,15 +18034,13 @@ template <int Maximum, typename... Commit> [[nodiscard]] static inline auto ctl_
   case OPUSCPP_GET_VOICE_DENOISE_REQUEST:
     return ctl_write_value(ap, static_cast<opus_int32>(st->voice_denoise != nullptr));
   case OPUS_GET_VBR_CONSTRAINT_REQUEST:
-    value = static_cast<opus_int32>(st->vbr_constraint);
-    break;
+    return ctl_write_value(ap, static_cast<opus_int32>(st->vbr_constraint));
   case OPUS_SET_COMPLEXITY_REQUEST:
     return ctl_read_bounded<10>(ap, st->silk_mode.complexity, [&] {
       encoder_celt_state(st)->complexity = st->silk_mode.complexity;
     });
   case OPUS_GET_COMPLEXITY_REQUEST:
-    value = static_cast<opus_int32>(st->silk_mode.complexity);
-    break;
+    return ctl_write_value(ap, static_cast<opus_int32>(st->silk_mode.complexity));
   case OPUS_SET_INBAND_FEC_REQUEST:
     return ctl_apply_bounded<2>(ap, [&](opus_int32 value) {
       if (value != 0 && !ensure_encoder_lbrr_state(st)) {
@@ -18076,30 +18053,25 @@ template <int Maximum, typename... Commit> [[nodiscard]] static inline auto ctl_
       return OPUS_OK;
     });
   case OPUS_GET_INBAND_FEC_REQUEST:
-    value = static_cast<opus_int32>(st->silk_mode.useInBandFEC);
-    break;
+    return ctl_write_value(ap, static_cast<opus_int32>(st->silk_mode.useInBandFEC));
   case OPUS_SET_PACKET_LOSS_PERC_REQUEST:
     return ctl_read_bounded<100>(ap, st->silk_mode.packetLossPercentage, [&] {
       encoder_celt_state(st)->loss_rate = static_cast<opus_uint8>(st->silk_mode.packetLossPercentage);
     });
   case OPUS_GET_PACKET_LOSS_PERC_REQUEST:
-    value = static_cast<opus_int32>(st->silk_mode.packetLossPercentage);
-    break;
+    return ctl_write_value(ap, static_cast<opus_int32>(st->silk_mode.packetLossPercentage));
   case OPUS_GET_LOOKAHEAD_REQUEST:
-    value = static_cast<opus_int32>(st->Fs / 400 + encoder_delay_compensation(st));
-    break;
+    return ctl_write_value(ap, static_cast<opus_int32>(st->Fs / 400 + encoder_delay_compensation(st)));
   case OPUS_GET_FINAL_RANGE_REQUEST:
     return ctl_write_value(ap, st->rangeFinal);
   case OPUS_GET_IN_DTX_REQUEST:
-    value = static_cast<opus_int32>(encoder_is_in_dtx(st));
-    break;
+    return ctl_write_value(ap, static_cast<opus_int32>(encoder_is_in_dtx(st)));
   case OPUS_RESET_STATE:
     reset_ref_encoder_state(st, encoder_celt_state(st));
     return OPUS_OK;
   default:
     return OPUS_UNIMPLEMENTED;
   }
-  return ctl_write_value(ap, value);
 }
 
 [[nodiscard]] auto dispatch_decoder_control(OpusDecoder* st, int request, va_list& ap) noexcept -> int {
