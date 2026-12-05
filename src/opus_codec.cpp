@@ -3891,13 +3891,10 @@ static void update_voice_conditioning(voice_conditioning_channel& state, const o
     state.cue_provisional = dirty_evidence ? 1 : 0;
   } else if (state.cond_started) {
     const opus_val32 dt = static_cast<opus_val32>(frame_size) / static_cast<opus_val32>(sample_rate);
-    const opus_val32 attack = 1.f - std::exp(-dt / .10f);
-    const opus_val32 release = 1.f - std::exp(-dt / .80f);
-    const opus_val32 dc_attack = 1.f - std::exp(-dt / (static_cast<opus_val32>(20) * .001f));
     const bool dc_driven = target == 1.f && (dc_fast || dc_evidence);
     const opus_val32 coef = (target > state.cond_score)
-                                ? (dc_driven ? dc_attack : attack)
-                                : release;
+                                ? (dc_driven ? 1.f - std::exp(-dt / (static_cast<opus_val32>(20) * .001f)) : 1.f - std::exp(-dt / .10f))
+                                : 1.f - std::exp(-dt / .80f);
     state.cond_score += coef * (target - state.cond_score);
   }
   if (state.cond_init_done == 0 && raw_e > 0.0) {
@@ -18167,7 +18164,6 @@ template <bool Encoder>
   } else {
     std::memset(decoder_silk_state(state), 0, static_cast<std::size_t>(silk_decoder_get_size()));
     celt_init(celt, Fs, channels, celt_samples);
-    state->frame_size = Fs / 400;
   }
   assign_error(error, OPUS_OK);
   return state;
@@ -18317,7 +18313,6 @@ template <int Maximum, typename... Commit> [[nodiscard]] static inline auto ctl_
     silk_ResetDecoder(silk_dec);
     zero_object_tail(*st, offsetof(OpusDecoder, stream_channels));
     st->stream_channels = st->channels;
-    st->frame_size = st->Fs / 400;
     return OPUS_OK;
   }
   default:
