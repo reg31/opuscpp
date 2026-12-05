@@ -847,7 +847,6 @@ struct CeltModeInternal {
 struct packet_frame_set {
   unsigned char toc = 0;
   int nb_frames = 0;
-  int framesize = 0;
   std::array<const unsigned char*, 48> frames;
   std::array<opus_int16, 48> len;
 };
@@ -3322,7 +3321,6 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   opus_int32 local_credit_bits = st->vbr_budget_reservoir_bits;
   opus_int32 remaining_target_bits = params.target_bits;
   std::array<unsigned char, opus_max_multiframe_packet_bytes> packet_storage;
-  auto* curr_data = packet_storage.data();
   packet_frame_set packet_frames;
   const int bak_to_mono = st->silk_mode.toMono;
   int result = 0;
@@ -3339,6 +3337,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
                                   : vbr_frame_budget{.allocator_bits = 0, .max_bytes = frame_target_bits / 8};
     const opus_int32 curr_max = std::min(max_len_sum - tot_size, std::min(max_len_sum / nb_frames, frame_budget.max_bytes));
     const auto* frame_pcm = pcm + frame_index * (st->channels * enc_frame_size);
+    auto* curr_data = packet_storage.data() + tot_size;
     if (st->classical_leak.analysis_read_pos_bak != -1) {
       classical_leak_get_info(&st->classical_leak, &st->classical_leak.out_info, st->Fs, enc_frame_size);
     }
@@ -3351,30 +3350,17 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
         opus_encode_frame_native(st, frame_pcm, enc_frame_size, curr_data, curr_max, frame_budget.allocator_bits, frame_metrics,
                                  frame_redundancy, params.celt_to_silk, params.prefill, params.equiv_rate, frame_to_celt,
                                  frame_index < nb_frames - 1, nb_frames, stage_storage, &packet_frames);
-    if (tmp_len < 0) {
-      result = -3;
-      break;
-    }
-    if (packet_frames.nb_frames == 0) {
-      packet_frames.toc = curr_data[0];
-      packet_frames.framesize = ref_opus_packet_get_samples_per_frame(curr_data, 8000);
-    }
-    if (tmp_len < 1 || (packet_frames.toc & 0xFC) != (curr_data[0] & 0xFC) ||
-        (packet_frames.nb_frames + 1) * packet_frames.framesize > 960) {
-      result = -3;
-      break;
-    }
     if (tmp_len == 1) {
       ++dtx_count;
       packet_frames.len[packet_frames.nb_frames] = 0;
     }
-    if (packet_frames.len[packet_frames.nb_frames] < 0 || packet_frames.len[packet_frames.nb_frames] > 1275) {
+    if (tmp_len < 1 || (packet_storage[0] & 0xFC) != (curr_data[0] & 0xFC) ||
+        packet_frames.len[packet_frames.nb_frames] < 0 || packet_frames.len[packet_frames.nb_frames] > 1275) {
       result = -3;
       break;
     }
     ++packet_frames.nb_frames;
     tot_size += tmp_len;
-    curr_data += tmp_len;
     if (params.governed_vbr) {
       local_credit_bits = update_vbr_credit(local_credit_bits, tmp_len, frame_target_bits);
     }
@@ -3384,6 +3370,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   if (result < 0) {
     return result;
   }
+  packet_frames.toc = packet_storage[0];
   result = write_packet_frames(&packet_frames, data, repacketize_len, !st->use_vbr && dtx_count != nb_frames);
   commit_packet_budget(st, params.governed_vbr, result, params.target_bits);
   return result < 0 ? -3 : result;
@@ -4221,11 +4208,9 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       celt_enc->prefilter_history_valid = false;
       reset_signal_bandwidth(celt_enc);
       stage_storage.finish_frame(st);
-      st->rangeFinal = 0;
       data[-1] = gen_toc(st->mode, frame_rate, curr_bandwidth, st->stream_channels);
       if (packet_frames != nullptr) {
         packet_frames->frames[packet_frames->nb_frames] = data;
-        packet_frames->len[packet_frames->nb_frames] = 0;
       }
       return finalize_dtx_packet(st, data - 1, 1, emit_dtx);
     }
