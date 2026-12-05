@@ -863,14 +863,30 @@ struct packet_frame_set {
   return ((value + alignment - 1) / alignment) * alignment;
 }
 
+// TOC, then for code 3 the count/VBR/padding flag byte and padding-length run; returns the byte after the run.
+static unsigned char* write_packet_header(unsigned char* data, unsigned char toc, int code, int count, bool vbr, int padding) noexcept {
+  *data++ = static_cast<unsigned char>((toc & 0xFC) | code);
+  if (code == 3) {
+    *data++ = static_cast<unsigned char>(count | (vbr ? 0x80 : 0) | (padding > 0 ? 0x40 : 0));
+    for (int remaining = padding; remaining > 255; remaining -= 255) {
+      *data++ = 255;
+    }
+    if (padding > 0) {
+      *data++ = static_cast<unsigned char>((padding - 1) % 255);
+    }
+  }
+  return data;
+}
+
 static opus_int32 write_packet_frames(packet_frame_set* frames, unsigned char* data, opus_int32 maxlen, int pad);
-static opus_int32 pad_uniform_packet(unsigned char* data, int nb_frames, const unsigned char* payload, opus_int16 length, opus_int32 maxlen) {
-  packet_frame_set frames;
-  frames.toc = data[0];
-  frames.nb_frames = nb_frames;
-  std::fill_n(frames.frames.data(), nb_frames, payload);
-  std::fill_n(frames.len.data(), nb_frames, length);
-  return write_packet_frames(&frames, data, maxlen, true);
+// CBR: `count` equal frames, payload (empty unless count == 1) at data + 1, filling maxlen; padding -1 = bare code 0/1 TOC.
+static opus_int32 write_cbr_packet(unsigned char* data, unsigned char toc, int count, int payload_bytes, opus_int32 maxlen) noexcept {
+  const int padding = maxlen - payload_bytes - 2;
+  if (payload_bytes > 0)
+    move_n_items(data + 1, static_cast<std::size_t>(payload_bytes), data + 1 + (padding >= 0) + (padding + 254) / 255); // before the header: they overlap
+  if (auto* const tail = write_packet_header(data, toc, padding >= 0 ? 3 : count - 1, count, false, padding) + payload_bytes; tail != data + maxlen)
+    zero_n_items(tail, static_cast<std::size_t>(data + maxlen - tail));
+  return maxlen;
 }
 static int ref_opus_packet_get_samples_per_frame(const unsigned char* data, opus_int32 Fs) {
   const int frame_shift = (data[0] >> 3) & 0x3;
@@ -3250,19 +3266,12 @@ static inline void apply_voice_denoise_companion(VoiceDenoiseState& state, opus_
     bw = 1101;
   else if (tocmode == opus_mode_hybrid && bw <= 1104)
     bw = 1104;
-  data[0] = gen_toc(tocmode, frame_rate, bw, st->stream_channels);
-  data[0] |= packet_code;
-  int ret = packet_code <= 1 ? 1 : 2;
-  max_data_bytes = std::max(max_data_bytes, ret);
-  if (packet_code == 3) {
-    data[1] = num_multiframes;
+  const unsigned char toc = gen_toc(tocmode, frame_rate, bw, st->stream_channels);
+  const int count = packet_code == 3 ? num_multiframes : packet_code + 1;
+  if (st->use_vbr) {
+    return static_cast<opus_int32>(write_packet_header(data, toc, packet_code, count, false, 0) - data);
   }
-  if (!st->use_vbr && ret != max_data_bytes) {
-    ret = pad_uniform_packet(data, packet_code == 3 ? num_multiframes : packet_code + 1, data + ret, opus_int16{0}, max_data_bytes);
-    if (ret < 0)
-      ret = -3;
-  }
-  return ret;
+  return write_cbr_packet(data, toc, count, 0, std::max(max_data_bytes, packet_code <= 1 ? 1 : 2));
 }
 
 static void commit_packet_budget(OpusEncoder* st, bool governed_vbr, opus_int32 packet_bytes, opus_int32 target_bits) noexcept {
@@ -4349,8 +4358,8 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     if (ret != orig_max_data_bytes) {
       if (ret > orig_max_data_bytes || ret > 1276)
         return -3;
-      if (packet_frames == nullptr && pad_uniform_packet(data, 1, data + 1, static_cast<opus_int16>(ret - 1), orig_max_data_bytes) < 0)
-        return -3;
+      if (packet_frames == nullptr)
+        write_cbr_packet(data, data[0], 1, ret - 1, orig_max_data_bytes);
     }
     ret = orig_max_data_bytes;
   }
@@ -4441,15 +4450,14 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     }
   }
   auto lowpass = std::exchange(state->lowpass, analysis_lowpass);
-  if (!broadband)
-    state->gain = end_gain;
+  if (!broadband) state->gain = end_gain;
   for (auto& band_energy : energy) {
     band_energy *= gain_step;
   }
 
   const bool initialized = std::exchange(state->initialized, true);
   const auto previous_high_energy = std::exchange(state->previous_high_energy, energy[2]);
-  const bool stable_high_band = initialized && std::min(energy[2], previous_high_energy) > .72f * std::max(energy[2], previous_high_energy);
+  const bool stable_noise = initialized && std::min(energy[2], previous_high_energy) > .72f * std::max(energy[2], previous_high_energy) && noise_shape;
   const int reference_frame_size = st->Fs / 50;
   const auto frame_rate_for = [&](opus_val16 rate) {
     return frame_size == reference_frame_size
@@ -4460,8 +4468,8 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     const auto fractions = voice_denoise_noise_weights(coefficients);
     const float high = fractions[2];
     const float observed = energy[2] / high;
-    if (observed < state->noise_variance || (noise_shape && stable_high_band)) {
-      const float rate = frame_rate_for(observed < state->noise_variance ? .25f : .008f);
+    if (const bool below = observed < state->noise_variance; below || stable_noise) {
+      const float rate = frame_rate_for(below ? .25f : .008f);
       state->noise_variance += rate * (observed - state->noise_variance);
     }
     for (int band = 0; band < 3; ++band)
@@ -4487,11 +4495,11 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     state->gain = state->target_gain;
     return;
   }
-  const int confirmation_samples = 6 * reference_frame_size;
-  state->evidence_samples = noise_shape && stable_high_band
+  state->evidence_samples = stable_noise
                                 ? std::min(8 * reference_frame_size, state->evidence_samples + frame_size)
                                 : std::max(0, state->evidence_samples - frame_size);
-  if (state->evidence_samples >= confirmation_samples) {
+  const bool confirmed = state->evidence_samples >= 6 * reference_frame_size;
+  if (confirmed) {
     state->hold_samples = (st->bitrate_bps <= 16000 ? 1 : 5) * reference_frame_size;
   } else if (state->hold_samples > 0) {
     state->hold_samples = std::max(0, state->hold_samples - frame_size);
@@ -4501,8 +4509,7 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     if (!initialized) {
       state->noise_energy[band] = energy[band];
     } else {
-      const auto rate = frame_rate_for(energy[band] < state->noise_energy[band] ? .25f : noise_shape && stable_high_band ? .008f
-                                                                                                                         : .0005f);
+      const auto rate = frame_rate_for(energy[band] < state->noise_energy[band] ? .25f : stable_noise ? .008f : .0005f);
       state->noise_energy[band] += rate * (energy[band] - state->noise_energy[band]);
     }
   }
@@ -4530,7 +4537,7 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
     const auto rate = frame_rate_for(desired < state->target_gain[band] ? .35f : .65f);
     state->target_gain[band] += rate * (desired - state->target_gain[band]);
   }
-  if (state->model == VoiceDenoiseModel::undecided && state->evidence_samples >= confirmation_samples) {
+  if (state->model == VoiceDenoiseModel::undecided && confirmed) {
     const auto weights = voice_denoise_noise_weights(coefficients);
     const float low = weights[0], mid_band = weights[1], high = weights[2];
     const bool broadband = state->confidence >= .9f && state->noise_energy[0] * high >= .25f * low * state->noise_energy[2] &&
@@ -4609,10 +4616,10 @@ static void reset_ref_encoder_state(OpusEncoder* st, CeltEncoderInternal* celt_e
 }
 
 static opus_int32 write_packet_frames(packet_frame_set* packet_frames, unsigned char* data, opus_int32 maxlen, int pad) {
-  if (packet_frames->nb_frames <= 0) {
-    return -1;
-  }
   const int count = packet_frames->nb_frames;
+  if (count < 1 || count > 48) {
+    return OPUS_BAD_ARG;
+  }
   const auto frame_count = static_cast<std::size_t>(count);
   const auto frame_lengths = std::span<const opus_int16>{packet_frames->len}.first(frame_count);
   const bool vbr = std::ranges::any_of(frame_lengths, [first = frame_lengths.front()](auto length) {
@@ -4638,17 +4645,7 @@ static opus_int32 write_packet_frames(packet_frame_set* packet_frames, unsigned 
   if (pad) {
     zero_n_items(ptr, static_cast<std::size_t>(data + maxlen - ptr));
   }
-  ptr = data;
-  *ptr++ = static_cast<unsigned char>((packet_frames->toc & 0xFC) | code);
-  if (code == 3) {
-    *ptr++ = static_cast<unsigned char>(count | (vbr ? 0x80 : 0) | (padding > 0 ? 0x40 : 0));
-    for (int remaining = padding; remaining > 255; remaining -= 255) {
-      *ptr++ = 255;
-    }
-    if (padding > 0) {
-      *ptr++ = static_cast<unsigned char>((padding - 1) % 255);
-    }
-  }
+  ptr = write_packet_header(data, packet_frames->toc, code, count, vbr, padding);
   for (const auto length : frame_lengths.first(vbr ? frame_count - 1 : 0)) {
     const int low = length < 252 ? length : 252 + (length & 0x3);
     *ptr++ = static_cast<unsigned char>(low);
