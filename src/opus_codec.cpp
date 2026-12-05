@@ -13420,6 +13420,15 @@ struct silk_nsq_preparation {
   int ltp_scale;
 };
 
+[[nodiscard]] static auto silk_squared_error(const opus_int16* target, const opus_int16* pcm, int samples) noexcept -> opus_int64 {
+  opus_int64 error = 0;
+  for (int i = 0; i < samples; ++i) {
+    const opus_int64 difference = target[i] - pcm[i];
+    error += difference * difference;
+  }
+  return error;
+}
+
 class silk_decoder_replay {
 public:
   template <int History, int Lpc>
@@ -13427,8 +13436,7 @@ public:
   silk_decoder_replay(const silk_encoder_state& encoder, const silk_encoder_control_FLP& encoder_control,
                       const silk_nsq_storage<History, Lpc>& history, const SideInfoIndices& indices,
                       const silk_nsq_preparation& prepared,
-                      const opus_int32 gains_Q16[4]) noexcept
-      : frame_length_(encoder.frame_length) {
+                      const opus_int32 gains_Q16[4]) noexcept {
     initial_.prev_gain_Q16 = history.prev_gain_Q16;
     initial_.indices = indices;
     initial_.ltp_mem_length = static_cast<opus_uint16>(encoder.ltp_mem_length);
@@ -13436,8 +13444,6 @@ public:
     initial_.subfr_length = static_cast<opus_uint8>(encoder.subfr_length);
     initial_.nb_subfr = static_cast<opus_uint8>(encoder.nb_subfr);
     initial_.LPC_order = static_cast<opus_uint8>(encoder.predictLPCOrder);
-    initial_.prevSignalType = static_cast<opus_uint8>(encoder.prevSignalType);
-    initial_.lagPrev = static_cast<opus_uint16>(history.lagPrev);
     std::copy_n(history.xq, encoder.ltp_mem_length, initial_.outBuf);
     std::copy_n(history.sLPC_Q14, 16, initial_.sLPC_Q14_buf);
     std::copy_n(gains_Q16, encoder.nb_subfr, control_.Gains_Q16);
@@ -13451,23 +13457,15 @@ public:
 
   [[nodiscard]] auto reconstruction_error(std::span<const opus_int8> pulses,
                                           std::span<const opus_int16> target) noexcept -> opus_int64 {
-    auto control = control_;
-    for (int index = 0; index < frame_length_; ++index)
-      widened_pulses_[static_cast<std::size_t>(index)] = pulses[static_cast<std::size_t>(index)];
-    silk_decode_core(initial_, control, decoded_.data(), widened_pulses_.data(), false);
-    opus_int64 error = 0;
-    for (int index = 0; index < frame_length_; ++index) {
-      const opus_int64 difference = target[static_cast<std::size_t>(index)] - decoded_[static_cast<std::size_t>(index)];
-      error += difference * difference;
-    }
-    return error;
+    std::copy_n(pulses.data(), initial_.frame_length, widened_pulses_.data());
+    silk_decode_core(initial_, control_, decoded_.data(), widened_pulses_.data(), false);
+    return silk_squared_error(target.data(), decoded_.data(), initial_.frame_length);
   }
 
 private:
   silk_decoder_state initial_{};
   silk_decoder_control control_{};
   std::array<opus_int16, silk_max_frame_length> widened_pulses_{}, decoded_{};
-  int frame_length_;
 };
 
 struct silk_pitch_analysis_result {
@@ -17665,12 +17663,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
               innovation_gains[subframe] = float2int(probe_gains[subframe] * 65536.f);
           replay(innovation_indices, proposed.data(), innovation_gains.data(), silk_nsq_role::ordinary);
           replay(common.indices, frame_pulses.data(), zero_gains.data(), silk_nsq_role::fixed);
-          const auto* fallback_pcm = nsq_working.xq + common.ltp_mem_length - samples;
-          opus_int64 best_error = 0;
-          for (int i = 0; i < samples; ++i) {
-            const opus_int64 delta = nsq_samples[i] - fallback_pcm[i];
-            best_error += delta * delta;
-          }
+          opus_int64 best_error = silk_squared_error(nsq_samples.data(), nsq_working.xq + common.ltp_mem_length - samples, samples);
           silk_decoder_replay decoder{common, sEncCtrl, common.sNSQ, innovation_indices, prepared, zero_gains.data()};
 
           unsigned char probe_bytes[1276 * 6];
