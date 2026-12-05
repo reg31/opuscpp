@@ -779,8 +779,7 @@ struct mdct_lookup {
 
 static void clt_mdct_forward_c(const mdct_lookup* l, float* in, float* out, const celt_coef* window, int overlap, int shift, int stride, float* scratch);
 static void clt_mdct_forward_energy_prefix(float*, float*, float*, float*, int);
-static void clt_mdct_backward_c(const mdct_lookup* l, float* in, float* out, const celt_coef* window, int overlap, int shift, int stride, int live_bins = -1);
-static void clt_mdct_backward_dual_history_c(const mdct_lookup* l, float* in, float* out0, float* out1, const celt_coef* window, int overlap, int shift, int stride);
+static void clt_mdct_backward_c(const mdct_lookup* l, float* in, float* out, float* mirror, const celt_coef* window, int overlap, int shift, int stride, int live_bins);
 struct CeltModeInternal {
   const opus_int16* eBands;
   const unsigned char* allocVectors;
@@ -8314,16 +8313,17 @@ static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* ol
   const int B = isTransient ? M : 1;
   const int shift = isTransient ? celt_max_lm : celt_max_lm - LM;
   auto* freq1 = X + N;
-  const auto backward = [&](celt_norm* freq, celt_sig* out, int live_bins) {
+  const auto backward = [&](celt_norm* freq, celt_sig* out, celt_sig* mirror, int live_bins) {
     for (int b = 0; b < B; b++) {
-      clt_mdct_backward_c(&celt_mode()->mdct, &freq[b], out + celt_short_mdct_size * b, celt_mode()->window, overlap, shift, B, live_bins);
+      clt_mdct_backward_c(&celt_mode()->mdct, &freq[b], out + celt_short_mdct_size * b, mirror != nullptr ? mirror + celt_short_mdct_size * b : nullptr,
+                          celt_mode()->window, overlap, shift, B, live_bins);
     }
   };
   if (C == 2) {
     const int live_bins = denormalise_bands<2>({X, freq1}, {X, freq1}, {oldBandE, oldBandE + celt_default_nb_ebands}, start, effEnd, M, downsample, silence);
     if (CC == 2) {
-      backward(X, out_syn[0], live_bins);
-      backward(freq1, out_syn[1], live_bins);
+      backward(X, out_syn[0], nullptr, live_bins);
+      backward(freq1, out_syn[1], nullptr, live_bins);
       return;
     }
     for (int i = 0; i < N; i++) {
@@ -8331,15 +8331,8 @@ static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* ol
     }
   } else {
     denormalise_bands<1>({X}, {X}, {oldBandE}, start, effEnd, M, downsample, silence);
-    if (CC == 2) {
-      for (int b = 0; b < B; b++) {
-        clt_mdct_backward_dual_history_c(&celt_mode()->mdct, &X[b], out_syn[0] + celt_short_mdct_size * b, out_syn[1] + celt_short_mdct_size * b, celt_mode()->window, overlap,
-                                         shift, B);
-      }
-      return;
-    }
   }
-  backward(X, out_syn[0], -1);
+  backward(X, out_syn[0], CC == 2 ? out_syn[1] : nullptr, -1);
 }
 
 constexpr int celt_decode_buffer_size = 2048, celt_plc_max_period = 1024, celt_lpc_order = 24;
@@ -9583,6 +9576,7 @@ static void fft_stage(const float* x, float* y, int total, int m, int s, int ts)
 
 static constexpr unsigned char fft_radices[4][6] = {{4, 2, 4, 3, 5, 0}, {4, 4, 3, 5, 0, 0}, {4, 2, 3, 5, 0, 0}, {4, 3, 5, 0, 0, 0}};
 
+// celt_fft makes 3, 2, 2 and 1 buffer swaps for shifts 0..3, so this start buffer leaves the spectrum in scratch.
 [[nodiscard]] static float* fft_input(float* work, float* scratch, int shift) {
   return shift == 1 || shift == 2 ? scratch : work;
 }
@@ -9691,11 +9685,11 @@ static void clt_mdct_forward_c(const mdct_lookup* l, float* in, float* out, cons
     prerotate(i, -in[left - N2] * window[window_left] + in[right] * window[window_right],
               in[left] * window[window_right] + in[right + N2] * window[window_left]);
   }
-  const float* res = celt_fft(first, first == work ? scratch : work, shift);
+  celt_fft(first, first == work ? scratch : work, shift);
   for (i = 0; i < N4; ++i) {
     const float t0 = trig[i], t1 = trig[N4 + i];
-    out[2 * stride * i] = res[N4 + i] * t1 - res[i] * t0;
-    out[stride * (N2 - 1 - 2 * i)] = res[i] * t1 + res[N4 + i] * t0;
+    out[2 * stride * i] = scratch[N4 + i] * t1 - scratch[i] * t0;
+    out[stride * (N2 - 1 - 2 * i)] = scratch[i] * t1 + scratch[N4 + i] * t0;
   }
 }
 
@@ -9747,18 +9741,18 @@ static void clt_mdct_backward_transform(const mdct_lookup* l, const float* in, f
     }
   }
   prerotate(live_tail, N4);
-  const float* res = celt_fft(first, first == work ? scratch : work, shift, live_tail != 0 ? live_bins : -1);
+  celt_fft(first, first == work ? scratch : work, shift, live_tail != 0 ? live_bins : -1);
   float* yp0 = work;
   float* yp1 = yp0 + N2 - 2;
   int i = 0;
   const int pairs = (N4 + 1) >> 1;
 #if defined(OPUSCPP_FFT_LANES)
-  if (res == scratch && fft_lanes_rounding() && opuscpp_simd::finite_samples(res, N2)) {
+  if (fft_lanes_rounding() && opuscpp_simd::finite_samples(scratch, N2)) {
     constexpr int lanes = sizeof(fft_vec) / sizeof(float);
     for (; i + lanes <= pairs; i += lanes) {
       const int back = N4 - i - lanes;
-      const auto fr = fft_load(res + i), fi = fft_load(res + N4 + i);
-      const auto lr = fft_load(res + back), li = fft_load(res + N4 + back);
+      const auto fr = fft_load(scratch + i), fi = fft_load(scratch + N4 + i);
+      const auto lr = fft_load(scratch + back), li = fft_load(scratch + N4 + back);
       const auto first_cos = fft_load(trig + i), first_sin = fft_load(trig + N4 + i);
       const auto last_cos = fft_load(trig + back), last_sin = fft_load(trig + N4 + back);
       fft_store_interleaved(work + 2 * i, fi * first_cos + fr * first_sin, fft_reverse(li * last_sin - lr * last_cos));
@@ -9770,7 +9764,7 @@ static void clt_mdct_backward_transform(const mdct_lookup* l, const float* in, f
 #endif
   for (; i < pairs; ++i) {
     const int mirror = N4 - i - 1;
-    const float fr = res[i], fi = res[N4 + i], lr = res[mirror], li = res[N4 + mirror];
+    const float fr = scratch[i], fi = scratch[N4 + i], lr = scratch[mirror], li = scratch[N4 + mirror];
     yp0[0] = fi * trig[i] + fr * trig[N4 + i];
     yp1[1] = fi * trig[N4 + i] - fr * trig[i];
     yp1[0] = li * trig[mirror] + lr * trig[N2 - i - 1];
@@ -9785,14 +9779,6 @@ static void clt_mdct_backward_short(const mdct_lookup* l, const float* in, float
   clt_mdct_backward_transform(l, in, out, overlap, shift, stride, scratch);
 }
 
-static void clt_mdct_backward_transform_c(const mdct_lookup* l, float* in, float* out, int overlap, int shift, int stride, int live_bins = -1) {
-  if (shift == 0) {
-    clt_mdct_backward_transform(l, in, out, overlap, shift, stride, in, live_bins);
-  } else {
-    clt_mdct_backward_short(l, in, out, overlap, shift, stride);
-  }
-}
-
 static void clt_mdct_backward_overlap_c(float* out, const celt_coef* window, int overlap) {
   for (int i = 0; i < overlap / 2; ++i) {
     const int mirror = overlap - 1 - i;
@@ -9802,17 +9788,17 @@ static void clt_mdct_backward_overlap_c(float* out, const celt_coef* window, int
   }
 }
 
-static void clt_mdct_backward_c(const mdct_lookup* l, float* in, float* out, const celt_coef* window, int overlap, int shift, int stride, int live_bins) {
-  clt_mdct_backward_transform_c(l, in, out, overlap, shift, stride, live_bins);
+// A non-null mirror receives the same unwindowed block before each history is windowed against its own overlap.
+static void clt_mdct_backward_c(const mdct_lookup* l, float* in, float* out, float* mirror, const celt_coef* window, int overlap, int shift, int stride, int live_bins) {
+  if (shift == 0)
+    clt_mdct_backward_transform(l, in, out, overlap, shift, stride, in, live_bins);
+  else
+    clt_mdct_backward_short(l, in, out, overlap, shift, stride);
+  if (mirror != nullptr)
+    copy_n_items(out + (overlap >> 1), static_cast<std::size_t>((l->n >> shift) >> 1), mirror + (overlap >> 1));
   clt_mdct_backward_overlap_c(out, window, overlap);
-}
-
-static void clt_mdct_backward_dual_history_c(const mdct_lookup* l, float* in, float* out0, float* out1, const celt_coef* window, int overlap, int shift, int stride) {
-  const int N = l->n >> shift;
-  clt_mdct_backward_transform_c(l, in, out0, overlap, shift, stride);
-  copy_n_items(out0 + (overlap >> 1), static_cast<std::size_t>(N >> 1), out1 + (overlap >> 1));
-  clt_mdct_backward_overlap_c(out0, window, overlap);
-  clt_mdct_backward_overlap_c(out1, window, overlap);
+  if (mirror != nullptr)
+    clt_mdct_backward_overlap_c(mirror, window, overlap);
 }
 
 #if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
