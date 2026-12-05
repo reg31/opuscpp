@@ -4951,8 +4951,8 @@ static opus_val32 celt_gram_angle(opus_val32 left, opus_val32 right, opus_val32 
   return {bitexact_cos(static_cast<opus_int16>(angle)), bitexact_cos(static_cast<opus_int16>(16384 - angle))};
 }
 
-[[nodiscard]] static int celt_theta_delta(int N, int imid, int iside) {
-  return (16384 + static_cast<opus_int32>(static_cast<opus_int16>((N - 1) << 7)) * static_cast<opus_int16>(bitexact_log2tan(iside, imid))) >> 15;
+[[nodiscard]] static int celt_theta_delta(int N, const std::array<int, 2>& gains) {
+  return (16384 + static_cast<opus_int32>(static_cast<opus_int16>((N - 1) << 7)) * static_cast<opus_int16>(bitexact_log2tan(gains[1], gains[0]))) >> 15;
 }
 
 static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N, int* b, int B, int B0, int LM, int stereo, int* fill) {
@@ -4967,10 +4967,7 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
   };
   const int pulse_cap = logN400[i] + LM * (1 << 3);
   const int offset = (pulse_cap >> 1) - (stereo && N == 2 ? 16 : 4);
-  int qn = compute_qn(N, *b, offset, pulse_cap, stereo);
-  if (stereo && i >= ctx->intensity) {
-    qn = 1;
-  }
+  const int qn = stereo && i >= ctx->intensity ? 1 : compute_qn(N, *b, offset, pulse_cap, stereo);
   int itheta = encode ? stereo_itheta(X, Y, stereo, N) >> 16 : 0;
   int inv = 0;
   const opus_int32 tell = ec_tell_frac(ec);
@@ -4979,8 +4976,7 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
       if (!stereo || !ctx->rdo) {
         itheta = (itheta * static_cast<opus_int32>(qn) + 8192) >> 14;
         if (!stereo && (ctx->avoid_split_noise || (ctx->avoid_pre_echo_split && B0 == 2)) && itheta > 0 && itheta < qn) {
-          const int unquantized = celt_quantized_theta_runtime(itheta, qn);
-          const int delta = celt_theta_delta(N, bitexact_cos(static_cast<opus_int16>(unquantized)), bitexact_cos(static_cast<opus_int16>(16384 - unquantized)));
+          const int delta = celt_theta_delta(N, celt_theta_gains(celt_quantized_theta_runtime(itheta, qn)));
           if (delta > *b) {
             itheta = qn;
           } else if (delta < -*b && ctx->avoid_split_noise) {
@@ -5005,13 +5001,13 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
       }
     }
     if (stereo && N > 2) {
-      const int p0 = 3, x0 = qn / 2, ft = p0 * (x0 + 1) + x0;
+      const int p0 = 3, x0 = qn / 2, base = p0 * (x0 + 1), ft = base + x0;
       if (!encode) {
         const int fs = ec_decode(ec, ft);
-        itheta = fs < (x0 + 1) * p0 ? fs / p0 : x0 + 1 + (fs - (x0 + 1) * p0);
+        itheta = fs < base ? fs / p0 : x0 + 1 + (fs - base);
       }
-      const int x = itheta;
-      code_range(x <= x0 ? p0 * x : (x - 1 - x0) + (x0 + 1) * p0, x <= x0 ? p0 * (x + 1) : (x - x0) + (x0 + 1) * p0, ft);
+      const int fl = itheta <= x0 ? p0 * itheta : (itheta - 1 - x0) + base;
+      code_range(fl, fl + (itheta <= x0 ? p0 : 1), ft);
     } else if (B0 > 1 || stereo) {
       if (encode) {
         ec_enc_uint(ec, itheta, qn + 1);
@@ -5025,7 +5021,7 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
                                                : qn + 1 - static_cast<int>((celt_isqrt32_runtime(8 * static_cast<opus_uint32>(ft - fm - 1) + 1) + 1) >> 1);
       }
       const int fs = itheta <= half ? itheta + 1 : qn + 1 - itheta;
-      const int fl = itheta <= half ? itheta * (itheta + 1) >> 1 : ft - ((qn + 1 - itheta) * (qn + 2 - itheta) >> 1);
+      const int fl = itheta <= half ? itheta * fs >> 1 : ft - (fs * (fs + 1) >> 1);
       code_range(fl, fl + fs, ft);
     }
     itheta = celt_quantized_theta_runtime(itheta, qn);
@@ -5047,12 +5043,9 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
       if (encode) {
         ec_enc_bit_logp(ec, inv, 2);
       } else
-        inv = ec_dec_bit_logp(ec, 2);
+        inv = ec_dec_bit_logp(ec, 2) && !ctx->disable_inv;
     } else
       inv = 0;
-    if (ctx->disable_inv) {
-      inv = 0;
-    }
     itheta = 0;
   }
   const int qalloc = ec_tell_frac(ec) - tell;
@@ -5065,7 +5058,7 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
   } else if (itheta == 16384) {
     *fill &= ((1 << B) - 1) << B;
   } else {
-    delta = celt_theta_delta(N, gains[0], gains[1]);
+    delta = celt_theta_delta(N, gains);
     if (!stereo && B0 > 1) {
       delta = itheta > 8192 ? delta - (delta >> (4 - LM)) : std::min(0, delta + ((N << 3) >> (5 - LM)));
     }
@@ -14513,7 +14506,6 @@ template <typename T, std::size_t Rows, std::size_t Columns>
 struct silk_lag_codebook_view {
   std::span<const opus_int8> entries;
   int cbk_size;
-  int nb_cbk_search;
   [[nodiscard]] constexpr auto at(const int subframe, const int codebook_index) const noexcept -> opus_int8 {
     return entries[static_cast<std::size_t>(subframe * cbk_size + codebook_index)];
   }
@@ -14529,24 +14521,13 @@ struct silk_lag_range_view {
   }
 };
 
-[[nodiscard]] constexpr auto silk_decode_pitch_codebook_view(const int fs_kHz, const int nb_subfr) noexcept -> silk_lag_codebook_view {
-  if (fs_kHz == 8) {
-    return nb_subfr == 4 ? silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage2), 11, 11}
-                         : silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage2_10_ms), 3, 3};
+[[nodiscard]] constexpr auto silk_pitch_codebook_view(const bool stage3_contours, const int nb_subfr) noexcept -> silk_lag_codebook_view {
+  if (stage3_contours) {
+    return nb_subfr == 4 ? silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage3), 34}
+                         : silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage3_10_ms), 12};
   }
-  return nb_subfr == 4 ? silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage3), 34, 34}
-                       : silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage3_10_ms), 12, 12};
-}
-
-[[nodiscard]] constexpr auto silk_stage2_pitch_codebook_view(const int fs_kHz, const int nb_subfr, const int complexity) noexcept -> silk_lag_codebook_view {
-  return nb_subfr == 4 ? silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage2), 11, fs_kHz == 8 && complexity > 0 ? 11 : 3}
-                       : silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage2_10_ms), 3, 3};
-}
-
-[[nodiscard]] static constexpr auto silk_stage3_pitch_codebook_view(const int nb_subfr, const int complexity) noexcept -> silk_lag_codebook_view {
-  return nb_subfr == 4 ? silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage3), 34,
-                                                silk_nb_cbk_searchs_stage3[static_cast<std::size_t>(complexity)]}
-                       : silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage3_10_ms), 12, 12};
+  return nb_subfr == 4 ? silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage2), 11}
+                       : silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage2_10_ms), 3};
 }
 
 [[nodiscard]] constexpr auto silk_stage3_lag_range_view(const int nb_subfr, const int complexity) noexcept -> silk_lag_range_view {
@@ -14560,7 +14541,7 @@ struct silk_resampler_ratio_config {
 };
 
 void silk_decode_pitch(opus_int16 lagIndex, opus_uint8 contourIndex, int pitch_lags[], const int Fs_kHz, const int nb_subfr) {
-  const auto codebook = silk_decode_pitch_codebook_view(Fs_kHz, nb_subfr);
+  const auto codebook = silk_pitch_codebook_view(Fs_kHz != 8, nb_subfr);
   const int min_lag = 2 * Fs_kHz;
   const int max_lag = 18 * Fs_kHz;
   const int lag = min_lag + lagIndex;
@@ -16257,7 +16238,8 @@ static auto silk_pitch_search_stage3(const float frame[], const int lag, const i
   const int start_lag = std::max(lag - 2, min_lag);
   const int end_lag = std::min(lag + 2, max_lag);
   const auto lag_ranges = silk_stage3_lag_range_view(nb_subfr, complexity);
-  const auto codebook = silk_stage3_pitch_codebook_view(nb_subfr, complexity);
+  const auto codebook = silk_pitch_codebook_view(true, nb_subfr);
+  const int contour_search_count = nb_subfr == 4 ? silk_nb_cbk_searchs_stage3[static_cast<std::size_t>(complexity)] : 12;
   std::array<std::array<double, lag_span>, 34> correlation_sums{};
   std::array<std::array<double, lag_span>, 34> energy_sums;
   const float* target_ptr = frame + 4 * sf_length;
@@ -16280,7 +16262,7 @@ static auto silk_pitch_search_stage3(const float frame[], const int lag, const i
       energy += basis_ptr[-i] * static_cast<double>(basis_ptr[-i]);
       energies[i] = static_cast<float>(energy);
     }
-    for (int i = 0; i < codebook.nb_cbk_search; i++) {
+    for (int i = 0; i < contour_search_count; i++) {
       const int index = codebook.at(k, i) - lag_low;
       for (int offset = 0; offset < lag_span; ++offset) {
         correlation_sums[i][offset] += xcorr[lag_count - 1 - index - offset];
@@ -16295,7 +16277,7 @@ static auto silk_pitch_search_stage3(const float frame[], const int lag, const i
   const float contour_bias = 0.05f / lag;
   for (int candidate_lag = start_lag; candidate_lag <= end_lag; ++candidate_lag) {
     const int offset = candidate_lag - start_lag;
-    for (int contour = 0; contour < codebook.nb_cbk_search; ++contour) {
+    for (int contour = 0; contour < contour_search_count; ++contour) {
       const double cross_correlation = correlation_sums[contour][offset];
       const float correlation = cross_correlation > 0.0 ? static_cast<float>(2 * cross_correlation / energy_sums[contour][offset]) *
                                                               (1.0f - contour_bias * contour)
@@ -16320,7 +16302,8 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
   float best_correlation = 0.0f;
   int best_contour = 0;
   int lag = -1;
-  const auto stage2_codebook = silk_stage2_pitch_codebook_view(Fs_kHz, nb_subfr, complexity);
+  const auto stage2_codebook = silk_pitch_codebook_view(false, nb_subfr);
+  const int stage2_contour_search_count = nb_subfr == 4 && Fs_kHz == 8 && complexity > 0 ? 11 : 3;
   {
     constexpr int pitch_stage2_cols = ((18 * 16) >> 1) + 5;
     std::array<opus_val32, 18 * 4 - 2 * 4 + 1> coarse_cross_correlations;
@@ -16353,7 +16336,7 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
     for (int i = max_lag_4kHz; i >= min_lag_4kHz; --i) {
       lag_correlations[i] -= lag_correlations[i] * i / 4096.0f;
     }
-    int candidate_count = 4 + 2 * complexity;
+    const int candidate_count = 4 + 2 * complexity;
     silk_insertion_sort_top_k<float, false>(lag_correlations.data() + min_lag_4kHz, lag_candidates.data(), max_lag_4kHz - min_lag_4kHz + 1,
                                             candidate_count);
     const float strongest_coarse_correlation = lag_correlations[min_lag_4kHz];
@@ -16361,21 +16344,14 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
       return result;
     }
     const float threshold = search_thres1 * strongest_coarse_correlation;
-    for (int i = 0; i < candidate_count; ++i) {
-      if (lag_correlations[min_lag_4kHz + i] > threshold) {
-        lag_candidates[i] = wrap_shift_left(lag_candidates[i] + min_lag_4kHz, 1);
-      } else {
-        candidate_count = i;
-        break;
+    zero_n_items(lag_flags, pitch_stage2_cols);
+    for (int i = 0; i < candidate_count && lag_correlations[min_lag_4kHz + i] > threshold; ++i) {
+      const int candidate = wrap_shift_left(lag_candidates[i] + min_lag_4kHz, 1);
+      for (int offset = -2; offset <= 3; ++offset) {
+        lag_flags[candidate + offset] |= static_cast<opus_int16>(offset * offset <= 1 ? 3 : 1);
       }
     }
     auto* const expanded_lags = lag_flags + pitch_stage2_cols;
-    zero_n_items(lag_flags, pitch_stage2_cols);
-    for (int i = 0; i < candidate_count; ++i) {
-      for (int offset = -2; offset <= 3; ++offset) {
-        lag_flags[lag_candidates[i] + offset] |= static_cast<opus_int16>(offset * offset <= 1 ? 3 : 1);
-      }
-    }
     int expanded_count = 0;
     for (int i = min_lag_8kHz - 2; i <= max_lag_8kHz + 1; ++i) {
       if (lag_flags[i] != 0) {
@@ -16412,7 +16388,7 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
         continue;
       float candidate_correlation = -1000.0f;
       int candidate_contour = 0;
-      for (int j = 0; j < stage2_codebook.nb_cbk_search; ++j) {
+      for (int j = 0; j < stage2_contour_search_count; ++j) {
         float contour_score = 0.0f;
         for (int i = 0; i < nb_subfr; ++i) {
           contour_score += lag_correlations[i * pitch_stage2_cols + d + stage2_codebook.at(i, j)];
@@ -16441,20 +16417,16 @@ static auto silk_pitch_analysis_core_FLP(const float* frame, float previous_corr
     }
   }
   result.correlation = static_cast<float>(best_correlation / nb_subfr);
-  auto codebook = stage2_codebook;
   if (Fs_kHz > 8) {
     lag = Fs_kHz == 12 ? rounded_i16_product_shift<1>(lag, 3) : wrap_shift_left(lag, 1);
     lag = std::clamp(lag, min_lag, max_lag);
     const auto stage3 = silk_pitch_search_stage3(frame, lag, min_lag, max_lag, sf_length, nb_subfr, complexity);
     lag = stage3[0];
     best_contour = stage3[1];
-    codebook = silk_stage3_pitch_codebook_view(nb_subfr, complexity);
-  }
-  for (int k = 0; k < nb_subfr; ++k) {
-    result.lags[k] = std::clamp(lag + codebook.at(k, best_contour), min_lag, 18 * Fs_kHz);
   }
   result.lag_index = static_cast<opus_int16>(lag - min_lag);
   result.contour_index = static_cast<opus_uint8>(best_contour);
+  silk_decode_pitch(result.lag_index, result.contour_index, result.lags.data(), Fs_kHz, nb_subfr);
   result.voiced = true;
   return result;
 }
