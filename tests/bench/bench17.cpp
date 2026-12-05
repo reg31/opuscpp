@@ -682,7 +682,7 @@ void run_quality(const config& cfg) {
   return cfg;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
   try {

@@ -156,7 +156,6 @@ static bool check_celt_iir_helpers() {
     for (int i = 0; i < samples; ++i) {
       const float expected = original[i] + .5f * previous;
       expected_pcm[i] = expected;
-      // Round each square before the next sample-order addition, as in production.
       const volatile float square = expected * expected;
       expected_energy += square;
       previous = expected;

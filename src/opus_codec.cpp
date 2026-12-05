@@ -856,7 +856,6 @@ static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift,
   return ((value + alignment - 1) / alignment) * alignment;
 }
 
-// TOC, then for code 3 the count/VBR/padding flag byte and padding-length run; returns the byte after the run.
 static unsigned char* write_packet_header(unsigned char* data, unsigned char toc, int code, int count, bool vbr, int padding) noexcept {
   *data++ = static_cast<unsigned char>((toc & 0xFC) | code);
   if (code == 3) {
@@ -872,11 +871,10 @@ static unsigned char* write_packet_header(unsigned char* data, unsigned char toc
 }
 
 static opus_int32 write_packet_frames(const unsigned char* packet, std::span<const opus_int16> frame_lengths, unsigned char* data, opus_int32 maxlen, int pad);
-// CBR: `count` equal frames, payload (empty unless count == 1) at data + 1, filling maxlen; padding -1 = bare code 0/1 TOC.
 static opus_int32 write_cbr_packet(unsigned char* data, unsigned char toc, int count, int payload_bytes, opus_int32 maxlen) noexcept {
   const int padding = maxlen - payload_bytes - 2;
   if (payload_bytes > 0)
-    move_n_items(data + 1, static_cast<std::size_t>(payload_bytes), data + 1 + (padding >= 0) + (padding + 254) / 255); // before the header: they overlap
+    move_n_items(data + 1, static_cast<std::size_t>(payload_bytes), data + 1 + (padding >= 0) + (padding + 254) / 255);
   if (auto* const tail = write_packet_header(data, toc, padding >= 0 ? 3 : count - 1, count, false, padding) + payload_bytes; tail != data + maxlen)
     zero_n_items(tail, static_cast<std::size_t>(data + maxlen - tail));
   return maxlen;
@@ -3346,7 +3344,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       result = -3;
       break;
     }
-    curr_data += frame_bytes[frame_index] + 1; // TOC + body; CBR's logical tmp_len tail is never read
+    curr_data += frame_bytes[frame_index] + 1;
     tot_size += tmp_len;
     if (params.governed_vbr) {
       local_credit_bits = update_vbr_credit(local_credit_bits, tmp_len, frame_target_bits);
@@ -3555,7 +3553,6 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
       st->bitrate_bps <= std::array{32000, 48000}[static_cast<std::size_t>(st->channels - 1)]) {
     st->mode = opus_mode_silk_only;
   }
-  // The receiver cannot see transition redundancy in a frame that DTX drops.
   if (st->use_dtx && st->prev_mode > 0 && encoder_is_in_dtx(st) &&
       max_data_bytes >= bitrate_to_bits_for_frame_rate(frame_rate > 50 ? 9000 : 6000, frame_rate) / 8) {
     st->mode = st->prev_mode == opus_mode_celt_only ? opus_mode_celt_only : opus_mode_silk_only;
@@ -4605,7 +4602,6 @@ static void reset_ref_encoder_state(OpusEncoder* st, CeltEncoderInternal* celt_e
   set_ref_encoder_defaults(st);
 }
 
-// packet: frame 0 TOC, then each frame's body followed by the next frame's (ignored) TOC byte.
 static opus_int32 write_packet_frames(const unsigned char* packet, std::span<const opus_int16> frame_lengths, unsigned char* data, opus_int32 maxlen, int pad) {
   const int count = static_cast<int>(frame_lengths.size());
   if (count < 1 || count > 48) {
@@ -8249,7 +8245,6 @@ static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* ol
   const int shift = isTransient ? celt_max_lm : celt_max_lm - LM;
   auto* freq1 = X + N;
   const int bound = C == 2 ? denormalise_bands<2>({X, freq1}, {oldBandE, oldBandE + celt_default_nb_ebands}, start, effEnd, M, downsample, silence) : denormalise_bands<1>({X}, {oldBandE}, start, effEnd, M, downsample, silence);
-  // Only the dual-stereo path skips zeroed bins; downmix and mono keep the full transform.
   const int live_bins = C == 2 && CC == 2 ? bound : -1;
   if (C > CC) {
     for (int i = 0; i < N; i++) {
@@ -8799,7 +8794,6 @@ void ec_enc_init(ec_enc* _this, unsigned char* _buf, opus_uint32 _size) {
   _this->rem = -1;
 }
 
-// Narrow [fl, fh) of ft given unit r; fl_tail = ft - fl (read only when has_low), fh_tail = ft - fh.
 static inline void ec_enc_scaled(ec_enc* _this, opus_uint32 r, bool has_low, opus_uint32 fl_tail, opus_uint32 fh_tail) {
   if (has_low) {
     _this->val += _this->rng - r * fl_tail;
@@ -9445,7 +9439,6 @@ static void fft_stage(const float* x, float* y, int total, int m, int s, int ts)
 
 static constexpr unsigned char fft_radices[4][6] = {{4, 2, 4, 3, 5, 0}, {4, 4, 3, 5, 0, 0}, {4, 2, 3, 5, 0, 0}, {4, 3, 5, 0, 0, 0}};
 
-// celt_fft makes 3, 2, 2 and 1 buffer swaps for shifts 0..3, so this start buffer leaves the spectrum in scratch.
 [[nodiscard]] static float* fft_input(float* work, float* scratch, int shift) {
   return shift == 1 || shift == 2 ? scratch : work;
 }
@@ -9656,7 +9649,6 @@ static void clt_mdct_backward_overlap_c(float* out) {
   }
 }
 
-// A non-null mirror receives the same unwindowed block before each history is windowed against its own overlap.
 static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift, int stride, int live_bins) {
   if (shift == 0)
     clt_mdct_backward_transform(in, out, shift, stride, in, live_bins);
@@ -9759,7 +9751,6 @@ static inline void pitch_fft_transpose4(float* dst, __m256 a, __m256 b, __m256 c
     _mm256_storeu_ps(dst + 8 * row, rows.lanes[row]);
 }
 
-// Each YMM has four consecutive positions of X below the same four of Y.
 static inline auto pitch_fft_read_input(const float* x, const float* y, float factor_x, float factor_y, int p, bool zero_x) -> pitch_fft_complex_pair {
   const auto join = [](__m128 a, __m128 b) {
     return _mm256_insertf128_ps(_mm256_castps128_ps256(a), b, 1);
@@ -9825,7 +9816,6 @@ template <int Count>
   return vmaxvq_u32(invalid) == 0;
 }
 
-// X and Y each occupy one NEON register per real or imaginary component.
 struct pitch_fft_neon_pair {
   float32x4_t x, y;
 };
@@ -13892,14 +13882,12 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
       lf_feedback[RDmax_ind] = lf_feedback[RDmin_ind];
       auto& dst = psDelDec[RDmax_ind];
       const auto& src = psDelDec[RDmin_ind];
-      // Entry i + 16 already holds the source's newest output sample.
       std::memcpy(dst.lpc_high.data() + i, src.lpc_high.data() + i, 17 * sizeof(opus_int16));
       std::memcpy(dst.lpc_low.data() + i, src.lpc_low.data() + i, 17 * sizeof(opus_uint16));
       newest_xq[RDmax_ind] = newest_xq[RDmin_ind];
       constexpr auto ring_offset = offsetof(NSQ_del_dec_struct, RandState);
       auto* destination = reinterpret_cast<std::byte*>(&dst) + ring_offset;
       const auto* history = reinterpret_cast<const std::byte*>(&src) + ring_offset;
-      // The four-state floating environment keeps live AR history in the lane buffers.
       if (keep_ar && !floating) {
         std::memcpy(destination, history, offsetof(NSQ_del_dec_struct, LF_AR_Q14) - ring_offset);
       } else {
@@ -14056,7 +14044,6 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
     const auto gain_adj_Q16 = silk_nsq_scale_common(psEncC, NSQ, x16, x_sc_Q10, sLTP_Q15.data(), inv_gain_Q31, k, Gains_Q16, pitchL,
                                                     psIndices->signalType, prefix, !delayed || k == 0, keep_ar);
     if (delayed && k == 0) {
-      // Subframe zero seeds every state from the history already scaled above.
       for (int s = 0; s < N; ++s) {
         auto& state = psDelDec[s];
         state.Seed = (s + psIndices->Seed) & 3;
@@ -14087,7 +14074,6 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
                                subfr_length, psIndices->signalType, lag, prepared.tilt[k], Lambda_Q10, offset_Q10, psEncC->predictLPCOrder,
                                psEncC->shapingLPCOrder, fixed};
 #if defined(OPUSCPP_SIMD_NEON) && defined(__clang__)
-    // Only four-state, non-fixed decisions with retained AR can enter this environment.
     if (float_environment) {
       silk_nsq_del_dec_block<true>(block, psDelDec.data(), N, delayedGain_Q10.data(), role, subfr++, psEncC->warping_Q16,
                                    &smpl_buf_idx, decisionDelay);
@@ -16403,8 +16389,6 @@ static auto silk_finite_lags(const float* samples, int length, int lag) {
   const int common = (count + 1 - static_cast<int>(dots.size())) & ~3;
   for (int i = 0; i < common; i += 4) {
 #if defined(OPUSCPP_SIMD_NEON)
-    // Each lane keeps the scalar group-of-four addition order. Products of
-    // finite binary32 values are exact in binary64, even with contraction off.
     auto group = vmulq_n_f64(vcvt_f64_f32(vld1_f32(shifted + i)), samples[i]);
     group = vfmaq_n_f64(group, vcvt_f64_f32(vld1_f32(shifted + i + 1)), samples[i + 1]);
     group = vfmaq_n_f64(group, vcvt_f64_f32(vld1_f32(shifted + i + 2)), samples[i + 2]);
@@ -16418,7 +16402,6 @@ static auto silk_finite_lags(const float* samples, int length, int lag) {
       return _mm256_mul_pd(_mm256_set1_pd(static_cast<double>(samples[at])),
                            _mm256_cvtps_pd(_mm_loadu_ps(shifted + at)));
     };
-    // Each lane follows the existing left-to-right sum of four binary64 products.
     auto group = _mm256_add_pd(product(i), product(i + 1));
     group = _mm256_add_pd(group, product(i + 2));
     group = _mm256_add_pd(group, product(i + 3));
