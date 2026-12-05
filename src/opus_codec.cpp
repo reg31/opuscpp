@@ -286,17 +286,27 @@ static inline void silk_decode_lpc_subframe_q14(opus_int32* sLPC_Q14, opus_int16
     opuscpp_simd::DecoderLpcTaps taps;
     if constexpr (Order == 16)
       taps = opuscpp_simd::prepare_decoder_lpc(A_Q12);
+    opus_int32 h1 = sLPC_Q14[15], h2 = sLPC_Q14[14], h3 = sLPC_Q14[13], h4 = sLPC_Q14[12];
 #endif
     for (int i = 0; i < length; ++i) {
       const auto pred_Q10 = [&] {
 #if defined(OPUSCPP_HAS_SIMD)
         if constexpr (Order == 16)
-          return opuscpp_simd::decoder_lpc16(sLPC_Q14 + 16 + i, taps);
+          return opuscpp_simd::decoder_lpc16(sLPC_Q14 + 16 + i, taps, h1, h2, h3, h4);
 #endif
         return silk_lpc_prediction_q10_fixed<Order>(sLPC_Q14 + 16 + i, A_Q12);
       }();
-      sLPC_Q14[16 + i] = saturating_add_int32(sLPC_Q14[16 + i], saturating_left_shift<4>(pred_Q10));
-      pxq[i] = scale_and_saturate_q14<8>(sLPC_Q14[16 + i], gain_Q10);
+      const opus_int32 value = saturating_add_int32(sLPC_Q14[16 + i], saturating_left_shift<4>(pred_Q10));
+      sLPC_Q14[16 + i] = value;
+#if defined(OPUSCPP_HAS_SIMD)
+      if constexpr (Order == 16) {
+        h4 = h3;
+        h3 = h2;
+        h2 = h1;
+        h1 = value;
+      }
+#endif
+      pxq[i] = scale_and_saturate_q14<8>(value, gain_Q10);
     }
   };
   if (order16) {

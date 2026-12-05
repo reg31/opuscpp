@@ -234,7 +234,8 @@ inline DecoderLpcTaps prepare_decoder_lpc(const std::int16_t* coefficients) noex
   return taps;
 }
 
-[[nodiscard]] inline std::int32_t decoder_lpc16(const std::int32_t* end, const DecoderLpcTaps& taps) noexcept {
+[[nodiscard]] inline std::int32_t decoder_lpc16(const std::int32_t* end, const DecoderLpcTaps& taps, std::int32_t h1, std::int32_t h2,
+                                                std::int32_t h3, std::int32_t h4) noexcept {
 #if defined(OPUSCPP_SIMD_NEON)
   const auto* coefficients = taps.older.data();
   const auto a = vqdmulhq_s32(vld1q_s32(end - 16), vld1q_s32(coefficients));
@@ -248,12 +249,11 @@ inline DecoderLpcTaps prepare_decoder_lpc(const std::int16_t* coefficients) noex
   const auto l = _mm256_packs_epi32(_mm256_srai_epi32(_mm256_slli_epi32(a, 16), 16), _mm256_srai_epi32(_mm256_slli_epi32(b, 16), 16));
   const auto older = sum_words(lpc_terms(h, l, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(taps.older.data()))));
 #endif
-  const volatile std::int32_t* newest = end;
-  const auto tap = [&](int i) {
-    const auto h = static_cast<std::int64_t>(newest[-1 - i]);
+  const auto tap = [&](std::int32_t value, int i) {
+    const auto h = static_cast<std::int64_t>(value);
     return static_cast<std::uint32_t>((h * taps.newest[i]) >> 16);
   };
-  return std::bit_cast<std::int32_t>(8u + static_cast<std::uint32_t>(older) + tap(0) + tap(1) + tap(2) + tap(3));
+  return std::bit_cast<std::int32_t>(8u + static_cast<std::uint32_t>(older) + tap(h2, 1) + tap(h3, 2) + tap(h4, 3) + tap(h1, 0));
 }
 
 inline bool finite_samples(const float* input, int count) noexcept {
