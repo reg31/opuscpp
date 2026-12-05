@@ -21,6 +21,7 @@
 #include <numbers>
 #include <numeric>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -317,10 +318,14 @@ static inline void silk_decode_lpc_subframe_q14(opus_int32* sLPC_Q14, opus_int16
   return prediction_q10;
 }
 
-static void silk_lpc_synth_q14(opus_int32* s, opus_int32* history, const opus_int16* A_Q12, int order, int n) noexcept {
+template <bool Mix>
+static void silk_lpc_synth_q14(opus_int32* s, opus_int32* history, const opus_int16* A_Q12, int order, opus_int16* frame, int n, opus_int32 gain_Q10,
+                               opus_int32 gain_step_Q16 = 0) noexcept {
   std::memcpy(s - 16, history, static_cast<std::size_t>(16 * sizeof(opus_int32)));
   for (int i = 0; i < n; ++i) {
     s[i] = saturating_add_int32(s[i], saturating_left_shift<4>(silk_lpc_prediction_loop(s + i, A_Q12, order)));
+    const opus_int16 sample = scale_and_saturate_q14<8>(s[i], Mix ? gain_Q10 : multiply_q16(gain_Q10, (1 << 16) - (i + 1) * gain_step_Q16));
+    frame[i] = Mix ? saturate_int16_from_int32(frame[i] + sample) : sample;
   }
   std::memcpy(history, s + n - 16, static_cast<std::size_t>(16 * sizeof(opus_int32)));
 }
@@ -7886,13 +7891,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       bandLogE[c * nbEBands + start] += .16f;
     }
   }
-  static_assert(std::is_trivially_copyable_v<CeltEncoderInternal> && std::is_trivially_copyable_v<ec_enc>);
-  constexpr auto live_frequency_floats = celt_max_channels * celt_max_frame_samples;
-  const auto energy_checkpoint = std::as_writable_bytes(std::span{frequency_storage}.subspan<live_frequency_floats>());
-  const auto energy_stage_state = energy_checkpoint.first<sizeof(CeltEncoderInternal)>();
-  const auto energy_stage_coder = energy_checkpoint.subspan<sizeof(CeltEncoderInternal), sizeof(ec_enc)>();
-  std::memcpy(energy_stage_state.data(), st, energy_stage_state.size());
-  std::memcpy(energy_stage_coder.data(), enc, energy_stage_coder.size());
+  const auto energy_stage_state = std::tuple{st->delayedIntra, st->stereo_saving, st->vbr_reservoir, st->vbr_drift, st->vbr_offset, st->vbr_count, st->vbr_drift_resid};
+  auto energy_stage_coder = *enc;
   const int vbr_frame_bytes = std::min(nbCompressedBytes, 1275 >> (3 - LM));
   constexpr auto live_band_floats = 3 * celt_max_channels * celt_default_nb_ebands;
   auto energy_stage_buffer = std::as_writable_bytes(std::span{input_storage}.subspan<live_band_floats>()).first<1275>();
@@ -7905,8 +7905,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   std::copy_n(tf_res.data(), end, energy_stage_tf.data());
   std::copy_n(offsets.data(), end, energy_stage_offsets.data());
   const auto restore_energy_stage = [&]() {
-    std::memcpy(st, energy_stage_state.data(), energy_stage_state.size());
-    std::memcpy(enc, energy_stage_coder.data(), energy_stage_coder.size());
+    std::tie(st->delayedIntra, st->stereo_saving, st->vbr_reservoir, st->vbr_drift, st->vbr_offset, st->vbr_count, st->vbr_drift_resid) = energy_stage_state;
+    *enc = energy_stage_coder;
     std::memcpy(enc->buf, energy_stage_buffer.data(), enc->storage);
     std::copy_n(energy_stage_old.data(), C * nbEBands, oldBandE);
     std::copy_n(energy_stage_tf.data(), end, tf_res.data());
@@ -8064,8 +8064,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       shrink_budget(enc, nbCompressedBytes);
     }
     codedBands = clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), alloc_trim, &st->intensity, &dual_stereo, nbCompressedBytes, isTransient, &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, enc, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr, error);
-    st->lastCodedBands =
-        static_cast<opus_uint8>(st->lastCodedBands ? std::clamp(codedBands, st->lastCodedBands - 1, st->lastCodedBands + 1) : codedBands);
 
     if (energy_round != 0)
       break;
@@ -8081,6 +8079,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       break;
     restore_energy_stage();
   }
+  st->lastCodedBands =
+      static_cast<opus_uint8>(st->lastCodedBands ? std::clamp(codedBands, st->lastCodedBands - 1, st->lastCodedBands + 1) : codedBands);
 
   st->intensity_history = track_stereo_intensity ? requested_intensity : st->intensity;
   process_fine_energy<true, false>(start, end, oldBandE, error, fine_quant.data(), nullptr, static_cast<opus_int32>(enc->storage * 8) - ec_tell(enc), enc, C);
@@ -8091,7 +8091,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                     0, oldBandE, mono_plan);
   };
   if (C == 1) {
-    const auto saved_coder = *enc;
+    energy_stage_coder = *enc;
     std::memcpy(energy_stage_buffer.data(), enc->buf, enc->storage);
     copy_n_items(X, static_cast<std::size_t>(N), X + N);
     unsigned protect_mask = 0;
@@ -8102,7 +8102,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       if (needed == 0 || pass == 2)
         break;
       protect_mask = pass == 0 ? needed : (1U << end) - 1;
-      *enc = saved_coder;
+      *enc = energy_stage_coder;
       std::memcpy(enc->buf, energy_stage_buffer.data(), enc->storage);
       copy_n_items(X + N, static_cast<std::size_t>(N), X);
     }
@@ -12457,10 +12457,7 @@ static void silk_CNG(silk_decoder_state* psDec, silk_decoder_control* psDecCtrl,
       const int index = (psCNG->rand_seed >> 24) & exc_mask;
       CNG_sig_Q14[16 + i] = silk_read_excitation(psCNG->CNG_exc_low[index], psCNG->CNG_exc_high[index]);
     }
-    silk_lpc_synth_q14(CNG_sig_Q14 + 16, psCNG->CNG_synth_state, A_Q12, psDec->LPC_order, length);
-    for (int i = 0; i < length; ++i) {
-      frame[i] = saturate_int16_from_int32(static_cast<opus_int32>(frame[i]) + scale_and_saturate_q14<8>(CNG_sig_Q14[16 + i], gain_Q10));
-    }
+    silk_lpc_synth_q14<true>(CNG_sig_Q14 + 16, psCNG->CNG_synth_state, A_Q12, psDec->LPC_order, frame, length, gain_Q10);
   } else {
     std::memset(psCNG->CNG_synth_state, 0, static_cast<std::size_t>(psDec->LPC_order * sizeof(opus_int32)));
   }
@@ -12578,7 +12575,6 @@ static void silk_PLC_conceal(silk_decoder_state* psDec, silk_decoder_control* ps
                   {psDec->exc_high, static_cast<std::size_t>(psDec->subfr_length * psDec->nb_subfr)}, prevGain_Q10, psDec->subfr_length, psDec->nb_subfr);
   const bool fade_collapsed_unvoiced =
       psDec->lossCnt == 0 && psDec->prevSignalType != 2 && (energy2 >> shift1) <= ((energy1 >> shift2) >> 4);
-  opus_int32 conceal_gain_Q16 = 1 << 16;
   const opus_int32 conceal_gain_step_Q16 = fade_collapsed_unvoiced ? (1 << 11) / static_cast<int>(psDec->frame_length) : 0;
   const int rand_subframes = ((energy1) >> (shift2)) < ((energy2) >> (shift1)) ? psPLC->nb_subfr - 1 : psPLC->nb_subfr;
   const int rand_offset = std::max(0, rand_subframes * psPLC->subfr_length - 128);
@@ -12624,12 +12620,8 @@ static void silk_PLC_conceal(silk_decoder_state* psDec, silk_decoder_control* ps
     psPLC->pitchL_Q8 = std::min(psPLC->pitchL_Q8, wrap_shift_left(18 * psDec->fs_kHz, 8));
     lag = rounded_rshift(psPLC->pitchL_Q8, 8);
   }
-  auto* sLPC_Q14_ptr = &sLTP_Q14[psDec->ltp_mem_length];
-  silk_lpc_synth_q14(sLPC_Q14_ptr, psDec->sLPC_Q14_buf, A_Q12, psDec->LPC_order, psDec->frame_length);
-  for (int i = 0; i < psDec->frame_length; i++) {
-    conceal_gain_Q16 -= conceal_gain_step_Q16;
-    frame[i] = scale_and_saturate_q14<8>(sLPC_Q14_ptr[i], multiply_q16(prevGain_Q10[1], conceal_gain_Q16));
-  }
+  silk_lpc_synth_q14<false>(&sLTP_Q14[psDec->ltp_mem_length], psDec->sLPC_Q14_buf, A_Q12, psDec->LPC_order, frame.data(), psDec->frame_length, prevGain_Q10[1],
+                            conceal_gain_step_Q16);
   psPLC->rand_seed = rand_seed;
   psPLC->randScale_Q14 = rand_scale_Q14;
   std::fill_n(psDecCtrl->pitchL, static_cast<std::size_t>(4), lag);
