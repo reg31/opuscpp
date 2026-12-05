@@ -1465,13 +1465,12 @@ static int opus_conceal_frames(OpusDecoder* st, opus_res* pcm, int frame_size) {
 
 constexpr int opus_decode_fast_unavailable = -1000000;
 static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_res* pcm, int frame_size, int decode_fec, opus_int16* pcm16 = nullptr) {
-  if ((decode_fec || len == 0 || data == nullptr) && frame_size % (st->Fs / 400) != 0) {
+  if ((decode_fec || len <= 0 || data == nullptr) && (frame_size % (st->Fs / 400) != 0 || frame_size > opus_max_frame_samples_48k)) {
     return -1;
   }
   const unsigned char toc = data != nullptr && len > 0 ? data[0] : 0;
   const bool packet_celt = (toc & 0x80) != 0;
-  bool direct = !decode_fec && len > 1 && packet_celt &&
-                st->Fs == 48000 && (pcm != nullptr || pcm16 != nullptr) &&
+  bool direct = !decode_fec && len > 1 && packet_celt && st->Fs == 48000 &&
                 !(st->prev_mode > 0 && st->prev_mode != opus_mode_celt_only && !st->prev_redundancy);
   if (pcm16 != nullptr && !direct) {
     return opus_decode_fast_unavailable;
@@ -1533,14 +1532,12 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
     celt_dec->start = 0;
   }
   int nb_samples = decode_fec ? frame_size - packet_frame_size : 0;
-  for (int i = 0; i < frame_count; i++) {
+  for (int i = 0; i < (decode_fec ? 1 : frame_count); i++) {
     int ret;
     if (direct) {
-      ec_dec dec;
-      ec_dec_init(&dec, const_cast<unsigned char*>(data), static_cast<opus_uint32>(frame_lengths[i]));
       const int sample_offset = nb_samples * st->channels;
       ret = celt_decode_with_ec(celt_dec, data, frame_lengths[i], pcm != nullptr ? pcm + sample_offset : nullptr,
-                                packet_frame_size, &dec, pcm16 != nullptr ? pcm16 + sample_offset : nullptr);
+                                packet_frame_size, nullptr, pcm16 != nullptr ? pcm16 + sample_offset : nullptr);
     } else if (frame_lengths[i] <= 1) {
       ret = opus_conceal_frames(st, pcm + nb_samples * st->channels, packet_frame_size);
     } else {
@@ -1551,10 +1548,6 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
     }
     if (direct) {
       st->rangeFinal = celt_dec->rng;
-    }
-    if (decode_fec) {
-      nb_samples = frame_size;
-      break;
     }
     data += frame_lengths[i];
     nb_samples += ret;
@@ -1592,9 +1585,6 @@ static int decode_to_output(OpusDecoder* st, const unsigned char* data, opus_int
   if (st == nullptr || !has_required_storage(pcm, frame_size))
     return OPUS_BAD_ARG;
   if (frame_size <= 0 || decode_fec < 0 || decode_fec > 1) {
-    return -1;
-  }
-  if (frame_size > opus_max_frame_samples_48k && (decode_fec || data == nullptr || len <= 0)) {
     return -1;
   }
   if constexpr (std::same_as<Sample, float>) {
