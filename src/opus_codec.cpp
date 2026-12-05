@@ -9662,56 +9662,6 @@ static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift,
 }
 
 #if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
-template <int Count>
-[[nodiscard]] static bool pitch_fft_bounds(const float* input, opus_uint32& peak, int& minimum) noexcept {
-  static_assert(Count % 8 == 0);
-  const auto mask = _mm256_set1_epi32(0x7fffffff);
-  const auto bound = _mm256_set1_epi32(std::bit_cast<int>(1e12f));
-  const auto zero = _mm256_setzero_si256();
-  const auto unused_exp = _mm256_set1_epi32(255);
-  auto peak8 = zero, min8 = unused_exp, invalid = zero;
-  for (int i = 0; i < Count; i += 8) {
-    const auto bits = _mm256_castps_si256(_mm256_loadu_ps(input + i));
-    const auto abs_bits = _mm256_and_si256(bits, mask);
-    const auto exp = _mm256_srli_epi32(abs_bits, 23);
-    const auto iszero = _mm256_cmpeq_epi32(abs_bits, zero);
-    const auto denormal = _mm256_andnot_si256(iszero, _mm256_cmpeq_epi32(exp, zero));
-    invalid = _mm256_or_si256(invalid, _mm256_or_si256(denormal, _mm256_cmpgt_epi32(abs_bits, bound)));
-    peak8 = _mm256_max_epi32(peak8, abs_bits);
-    min8 = _mm256_min_epi32(min8, _mm256_blendv_epi8(exp, unused_exp, iszero));
-  }
-  if (!_mm256_testz_si256(invalid, invalid))
-    return false;
-  std::array<opus_int32, 8> peaks, mins;
-  _mm256_storeu_si256(reinterpret_cast<__m256i*>(peaks.data()), peak8);
-  _mm256_storeu_si256(reinterpret_cast<__m256i*>(mins.data()), min8);
-  peak = static_cast<opus_uint32>(std::ranges::max(peaks));
-  minimum = std::ranges::min(mins);
-  return true;
-}
-
-[[nodiscard]] static bool pitch_fft_restore(float* output, int undo_shift) noexcept {
-  const auto lower = _mm256_set1_epi32(std::max(1, 1 - undo_shift));
-  const auto upper = _mm256_set1_epi32(std::min(254, 254 - undo_shift));
-  const auto mask = _mm256_set1_epi32(0x7fffffff);
-  const auto zero = _mm256_setzero_si256();
-  const auto delta = _mm256_set1_epi32(std::bit_cast<opus_int32>(static_cast<opus_uint32>(undo_shift) << 23));
-  auto invalid = zero;
-  for (int plane : {0, 240}) {
-    for (int i = 0; i < 120; i += 8) {
-      const auto bits = _mm256_castps_si256(_mm256_loadu_ps(output + plane + i));
-      const auto abs_bits = _mm256_and_si256(bits, mask);
-      const auto exp = _mm256_srli_epi32(abs_bits, 23);
-      const auto outside = _mm256_or_si256(_mm256_cmpgt_epi32(lower, exp), _mm256_cmpgt_epi32(exp, upper));
-      const auto iszero = _mm256_cmpeq_epi32(abs_bits, zero);
-      invalid = _mm256_or_si256(invalid, _mm256_andnot_si256(iszero, outside));
-      const auto scaled_bits = _mm256_add_epi32(bits, _mm256_andnot_si256(iszero, delta));
-      _mm256_storeu_ps(output + plane + i, _mm256_castsi256_ps(scaled_bits));
-    }
-  }
-  return _mm256_testz_si256(invalid, invalid) != 0;
-}
-
 struct pitch_fft_complex_pair {
   __m256 real, imag;
 };
@@ -9775,47 +9725,6 @@ static inline auto pitch_fft_negate(fft_vec values) -> fft_vec {
   return _mm256_xor_ps(values, _mm256_castsi256_ps(_mm256_set1_epi32(std::numeric_limits<int>::min())));
 }
 #elif defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
-template <int Count>
-[[nodiscard]] static bool pitch_fft_bounds(const float* input, opus_uint32& peak, int& minimum) noexcept {
-  static_assert(Count % 4 == 0);
-  const auto mask = vdupq_n_u32(0x7fffffff);
-  const auto bound = vdupq_n_u32(std::bit_cast<opus_uint32>(1e12f));
-  auto peak4 = vdupq_n_u32(0), min4 = vdupq_n_u32(255), invalid = peak4;
-  for (int i = 0; i < Count; i += 4) {
-    const auto bits = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(input + i)), mask);
-    const auto exponent = vshrq_n_u32(bits, 23);
-    const auto zero_sample = vceqzq_u32(bits);
-    const auto denormal = vbicq_u32(vceqzq_u32(exponent), zero_sample);
-    invalid = vorrq_u32(invalid, vorrq_u32(denormal, vcgtq_u32(bits, bound)));
-    peak4 = vmaxq_u32(peak4, bits);
-    min4 = vminq_u32(min4, vbslq_u32(zero_sample, vdupq_n_u32(255), exponent));
-  }
-  if (vmaxvq_u32(invalid) != 0)
-    return false;
-  peak = vmaxvq_u32(peak4);
-  minimum = static_cast<int>(vminvq_u32(min4));
-  return true;
-}
-
-[[nodiscard]] static bool pitch_fft_restore(float* output, int undo_shift) noexcept {
-  const auto low = vdupq_n_u32(static_cast<opus_uint32>(std::max(1, 1 - undo_shift)));
-  const auto high = vdupq_n_u32(static_cast<opus_uint32>(std::max(0, std::min(254, 254 - undo_shift))));
-  const auto mask = vdupq_n_u32(0x7fffffff);
-  const auto delta = vdupq_n_u32(static_cast<opus_uint32>(undo_shift) << 23);
-  auto invalid = vdupq_n_u32(0);
-  for (int plane : {0, 240}) {
-    for (int i = 0; i < 120; i += 4) {
-      const auto bits = vreinterpretq_u32_f32(vld1q_f32(output + plane + i));
-      const auto magnitude = vandq_u32(bits, mask);
-      const auto exponent = vshrq_n_u32(magnitude, 23);
-      const auto nonzero = vtstq_u32(magnitude, magnitude);
-      invalid = vorrq_u32(invalid, vandq_u32(nonzero, vorrq_u32(vcltq_u32(exponent, low), vcgtq_u32(exponent, high))));
-      vst1q_f32(output + plane + i, vreinterpretq_f32_u32(vaddq_u32(bits, vandq_u32(nonzero, delta))));
-    }
-  }
-  return vmaxvq_u32(invalid) == 0;
-}
-
 struct pitch_fft_neon_pair {
   float32x4_t x, y;
 };
@@ -10056,46 +9965,129 @@ struct pitch_fft_pack_complex {
 }
 #endif
 
+template <int Count, int Checked = Count>
+[[nodiscard]] static bool pitch_fft_bounds(const float* input, opus_uint32& peak, int& minimum) noexcept {
+  constexpr auto bound = std::bit_cast<opus_uint32>(1e12f);
+  int i = 0;
+#if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
+  static_assert(Count % 8 == 0);
+  const auto mask = _mm256_set1_epi32(0x7fffffff);
+  const auto limit = _mm256_set1_epi32(static_cast<int>(bound));
+  const auto zero = _mm256_setzero_si256();
+  const auto unused_exp = _mm256_set1_epi32(255);
+  auto peak8 = zero, min8 = unused_exp, invalid = zero;
+  for (; i < Count; i += 8) {
+    const auto bits = _mm256_castps_si256(_mm256_loadu_ps(input + i));
+    const auto abs_bits = _mm256_and_si256(bits, mask);
+    const auto exp = _mm256_srli_epi32(abs_bits, 23);
+    const auto iszero = _mm256_cmpeq_epi32(abs_bits, zero);
+    const auto denormal = _mm256_andnot_si256(iszero, _mm256_cmpeq_epi32(exp, zero));
+    invalid = _mm256_or_si256(invalid, _mm256_or_si256(denormal, _mm256_cmpgt_epi32(abs_bits, limit)));
+    peak8 = _mm256_max_epi32(peak8, abs_bits);
+    min8 = _mm256_min_epi32(min8, _mm256_blendv_epi8(exp, unused_exp, iszero));
+  }
+  if (!_mm256_testz_si256(invalid, invalid))
+    return false;
+  std::array<opus_int32, 8> peaks, mins;
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(peaks.data()), peak8);
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(mins.data()), min8);
+  peak = static_cast<opus_uint32>(std::ranges::max(peaks));
+  minimum = std::ranges::min(mins);
+#elif defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
+  static_assert(Count % 4 == 0);
+  const auto mask = vdupq_n_u32(0x7fffffff);
+  const auto limit = vdupq_n_u32(bound);
+  auto peak4 = vdupq_n_u32(0), min4 = vdupq_n_u32(255), invalid = peak4;
+  for (; i < Count; i += 4) {
+    const auto bits = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(input + i)), mask);
+    const auto exponent = vshrq_n_u32(bits, 23);
+    const auto zero_sample = vceqzq_u32(bits);
+    const auto denormal = vbicq_u32(vceqzq_u32(exponent), zero_sample);
+    invalid = vorrq_u32(invalid, vorrq_u32(denormal, vcgtq_u32(bits, limit)));
+    peak4 = vmaxq_u32(peak4, bits);
+    min4 = vminq_u32(min4, vbslq_u32(zero_sample, vdupq_n_u32(255), exponent));
+  }
+  if (vmaxvq_u32(invalid) != 0)
+    return false;
+  peak = vmaxvq_u32(peak4);
+  minimum = static_cast<int>(vminvq_u32(min4));
+#endif
+  for (; i < Checked; ++i) {
+    const auto bits = std::bit_cast<opus_uint32>(input[i]) & 0x7fffffffU;
+    const int exponent = static_cast<int>(bits >> 23);
+    if (bits > bound || (bits != 0 && exponent == 0))
+      return false;
+    if (i < Count) {
+      peak = std::max(peak, bits);
+      if (bits != 0)
+        minimum = std::min(minimum, exponent);
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] static bool pitch_fft_restore(float* output, int undo_shift) noexcept {
+  const int lower = std::max(1, 1 - undo_shift), upper = std::min(254, 254 - undo_shift);
+  const auto delta = static_cast<opus_uint32>(undo_shift) << 23;
+#if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
+  const auto low = _mm256_set1_epi32(lower), high = _mm256_set1_epi32(upper);
+  const auto mask = _mm256_set1_epi32(0x7fffffff);
+  const auto zero = _mm256_setzero_si256();
+  const auto shift = _mm256_set1_epi32(std::bit_cast<opus_int32>(delta));
+  auto invalid = zero;
+  for (int plane : {0, 240}) {
+    for (int i = 0; i < 120; i += 8) {
+      const auto bits = _mm256_castps_si256(_mm256_loadu_ps(output + plane + i));
+      const auto abs_bits = _mm256_and_si256(bits, mask);
+      const auto exp = _mm256_srli_epi32(abs_bits, 23);
+      const auto outside = _mm256_or_si256(_mm256_cmpgt_epi32(low, exp), _mm256_cmpgt_epi32(exp, high));
+      const auto iszero = _mm256_cmpeq_epi32(abs_bits, zero);
+      invalid = _mm256_or_si256(invalid, _mm256_andnot_si256(iszero, outside));
+      const auto scaled_bits = _mm256_add_epi32(bits, _mm256_andnot_si256(iszero, shift));
+      _mm256_storeu_ps(output + plane + i, _mm256_castsi256_ps(scaled_bits));
+    }
+  }
+  return _mm256_testz_si256(invalid, invalid) != 0;
+#elif defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
+  const auto low = vdupq_n_u32(static_cast<opus_uint32>(lower));
+  const auto high = vdupq_n_u32(static_cast<opus_uint32>(upper));
+  const auto mask = vdupq_n_u32(0x7fffffff);
+  const auto shift = vdupq_n_u32(delta);
+  auto invalid = vdupq_n_u32(0);
+  for (int plane : {0, 240}) {
+    for (int i = 0; i < 120; i += 4) {
+      const auto bits = vreinterpretq_u32_f32(vld1q_f32(output + plane + i));
+      const auto magnitude = vandq_u32(bits, mask);
+      const auto exponent = vshrq_n_u32(magnitude, 23);
+      const auto nonzero = vtstq_u32(magnitude, magnitude);
+      invalid = vorrq_u32(invalid, vandq_u32(nonzero, vorrq_u32(vcltq_u32(exponent, low), vcgtq_u32(exponent, high))));
+      vst1q_f32(output + plane + i, vreinterpretq_f32_u32(vaddq_u32(bits, vandq_u32(nonzero, shift))));
+    }
+  }
+  return vmaxvq_u32(invalid) == 0;
+#else
+  bool valid = true;
+  for (int plane : {0, 240}) {
+    for (int i = 0; i < 120; ++i) {
+      const auto bits = std::bit_cast<opus_uint32>(output[plane + i]);
+      const auto magnitude = bits & 0x7fffffffU;
+      const int exponent = static_cast<int>(magnitude >> 23);
+      valid = valid && (magnitude == 0 || (exponent >= lower && exponent <= upper));
+      output[plane + i] = std::bit_cast<float>(magnitude == 0 ? bits : bits + delta);
+    }
+  }
+  return valid;
+#endif
+}
+
 static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<const opus_val16, 484> y,
                                 std::span<opus_val32, celt_max_pitch_period / 2> correlation) {
   static_assert(sizeof(opus_val16) == sizeof(opus_uint32));
   static_assert(std::numeric_limits<opus_val16>::is_iec559 && std::numeric_limits<opus_val16>::digits == 24);
-  constexpr auto magnitude = [](float value) {
-    return std::bit_cast<opus_uint32>(value) & 0x7fffffffU;
-  };
-  constexpr auto bound = std::bit_cast<opus_uint32>(1e12f);
   opus_uint32 peak_x = 0, peak_y = 0;
   int minimum_x = 255, minimum_y = 255;
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-  if (!pitch_fft_bounds<240>(x.data(), peak_x, minimum_x) || !pitch_fft_bounds<480>(y.data(), peak_y, minimum_y))
+  if (!pitch_fft_bounds<240>(x.data(), peak_x, minimum_x) || !pitch_fft_bounds<480, 484>(y.data(), peak_y, minimum_y))
     return false;
-  for (int i = 480; i < 484; ++i) {
-    const auto bits = magnitude(y[i]);
-    if (bits > bound || (bits != 0 && (bits >> 23) == 0))
-      return false;
-  }
-#else
-  for (int i = 0; i < 240; ++i) {
-    const auto bits = magnitude(x[i]);
-    const int exponent = static_cast<int>(bits >> 23);
-    if (bits > bound || (bits != 0 && exponent == 0))
-      return false;
-    peak_x = std::max(peak_x, bits);
-    if (bits != 0)
-      minimum_x = std::min(minimum_x, exponent);
-  }
-  for (int i = 0; i < 484; ++i) {
-    const auto bits = magnitude(y[i]);
-    const int exponent = static_cast<int>(bits >> 23);
-    if (bits > bound || (bits != 0 && exponent == 0))
-      return false;
-    if (i < 480) {
-      peak_y = std::max(peak_y, bits);
-      if (bits != 0)
-        minimum_y = std::min(minimum_y, exponent);
-    }
-  }
-#endif
   if (peak_x == 0 || peak_y == 0 || std::fegetround() != FE_TONEAREST)
     return false;
   const int shift_x = 127 - static_cast<int>(peak_x >> 23);
@@ -10108,16 +10100,9 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
   };
   const float factor_x = power_of_two(shift_x);
   const float factor_y = power_of_two(shift_y);
-#if !defined(OPUSCPP_HAS_SIMD) || FLT_EVAL_METHOD != 0
-  const float restore = power_of_two(undo_shift);
-#endif
   std::fenv_t original_environment;
   if (!hold_codec_environment(original_environment))
     return false;
-  const auto restore_failed_pitch = [&] {
-    std::fesetenv(&original_environment);
-    return false;
-  };
 
   constexpr int half = 240;
 #if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
@@ -10181,28 +10166,10 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
   }
   float* res = celt_fft<true>(spectrum, x_frequency, 1);
 
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-  if (!pitch_fft_restore(res, undo_shift)) {
-    return restore_failed_pitch();
-  }
-#else
-  for (int lag = 0; lag < 240; ++lag) {
-    const auto bits = magnitude(res[lag / 2 + (lag % 2) * half]);
-    const int exponent = static_cast<int>(bits >> 23);
-    if (bits != 0 && (exponent == 0 || exponent == 255 || exponent + undo_shift < 1 || exponent + undo_shift > 254)) {
-      return restore_failed_pitch();
-    }
-  }
-#endif
-  if (std::fetestexcept(FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW | FE_DIVBYZERO) != 0) {
-    return restore_failed_pitch();
-  }
-#if !defined(OPUSCPP_HAS_SIMD) || FLT_EVAL_METHOD != 0
-  for (int lag = 0; lag < 240; ++lag)
-    res[lag / 2 + (lag % 2) * half] *= restore;
-#endif
-  if (std::feupdateenv(&original_environment) != 0) {
-    return restore_failed_pitch();
+  if (!pitch_fft_restore(res, undo_shift) || std::fetestexcept(FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW | FE_DIVBYZERO) != 0 ||
+      std::feupdateenv(&original_environment) != 0) {
+    std::fesetenv(&original_environment);
+    return false;
   }
   celt_pitch_xcorr(x.data(), y.data() + 240, correlation.data() + 240, 240, 4);
   for (int k = 0; k < half / 2; ++k) {
