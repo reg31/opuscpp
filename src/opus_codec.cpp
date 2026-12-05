@@ -3218,28 +3218,6 @@ static inline void apply_voice_denoise_companion(VoiceDenoiseState& state, opus_
   return st->application == OPUS_APPLICATION_RESTRICTED_LOWDELAY ? 0 : st->delay_compensation;
 }
 
-namespace {
-struct encoder_stage_storage {
-  std::span<opus_res> active;
-  int history_samples, celt_offset;
-
-  auto prime_from_encoder(OpusEncoder* st) noexcept -> void {
-    copy_n_items(encoder_delay_buffer(st), static_cast<std::size_t>(history_samples), active.data());
-  }
-  auto finish_frame(OpusEncoder* st) noexcept -> void {
-    const auto history = static_cast<std::size_t>(history_samples);
-    copy_n_items(active.data() + active.size() - history, history, encoder_delay_buffer(st));
-  }
-};
-
-[[nodiscard]] inline auto make_encoder_stage_storage(std::span<opus_res> storage, const OpusEncoder* st, const int total_buffer, const int frame_size) noexcept -> encoder_stage_storage {
-  const auto window_samples = static_cast<std::size_t>((st->encoder_buffer + frame_size) * st->channels);
-  return {storage.first(window_samples),
-          st->encoder_buffer * st->channels,
-          (st->encoder_buffer - total_buffer) * st->channels};
-}
-}
-
 [[nodiscard]] static auto encode_low_rate_packet(OpusEncoder* st, const int frame_size, const opus_int32 out_data_bytes, opus_int32 max_data_bytes, unsigned char* data) -> opus_int32 {
   encoder_celt_state(st)->prefilter_history_valid = false;
   int tocmode = st->mode;
@@ -3308,7 +3286,7 @@ struct multiframe_encode_params final {
   opus_int32 equiv_rate, target_bits;
 };
 
-static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames = nullptr, opus_int32 range_storage_bytes = 0);
+static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, std::span<opus_res> stage_storage, packet_frame_set* packet_frames = nullptr, opus_int32 range_storage_bytes = 0);
 [[nodiscard]] static auto encode_multiframe_packet(OpusEncoder* st, const opus_res* pcm, const int frame_size, unsigned char* data, const opus_int32 max_data_bytes, const multiframe_encode_params& params, const vbr_frame_budget& packet_budget) -> opus_int32 {
   const int enc_frame_size = st->mode != opus_mode_silk_only ? st->Fs / 50
                              : frame_size == 2 * st->Fs / 25 ? st->Fs / 25
@@ -3320,8 +3298,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     st->classical_leak.read_pos = st->classical_leak.analysis_read_pos_bak;
     st->classical_leak.read_subframe = st->classical_leak.analysis_read_subframe_bak;
   }
-  std::array<opus_res, encoder_max_stage_samples> stage_buffer_storage;
-  auto stage_storage = make_encoder_stage_storage(stage_buffer_storage, st, encoder_delay_compensation(st), enc_frame_size);
+  std::array<opus_res, encoder_max_stage_samples> stage_storage;
   opus_int32 tot_size = 0;
   int dtx_count = 0;
   const opus_int32 repacketize_len = std::min(max_data_bytes, packet_budget.max_bytes);
@@ -3384,8 +3361,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   return result < 0 ? -3 : result;
 }
 
-[[nodiscard]] static auto encode_single_frame_packet(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, const multiframe_encode_params& params, const frame_activity_metrics& frame_metrics, const vbr_frame_budget& frame_budget, std::span<opus_res> stage_buffer_storage) -> opus_int32 {
-  auto stage_storage = make_encoder_stage_storage(stage_buffer_storage, st, encoder_delay_compensation(st), frame_size);
+[[nodiscard]] static auto encode_single_frame_packet(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, const multiframe_encode_params& params, const frame_activity_metrics& frame_metrics, const vbr_frame_budget& frame_budget, std::span<opus_res> stage_storage) -> opus_int32 {
   const auto physical_bytes = max_data_bytes;
   max_data_bytes = std::min(max_data_bytes, frame_budget.max_bytes);
   opus_int32 range_storage_bytes = physical_bytes;
@@ -4045,16 +4021,17 @@ static bool opus_prepare_frame_highpass(OpusEncoder* st, silk_encoder* silk_enc,
   return denoise_handled;
 }
 
-static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 orig_max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, encoder_stage_storage& stage_storage, packet_frame_set* packet_frames, opus_int32 range_storage_bytes) {
-  stage_storage.prime_from_encoder(st);
+static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 orig_max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, std::span<opus_res> stage_storage, packet_frame_set* packet_frames, opus_int32 range_storage_bytes) {
+  const auto history_samples = static_cast<std::size_t>(st->encoder_buffer * st->channels);
+  copy_n_items(encoder_delay_buffer(st), history_samples, stage_storage.data());
   const bool emit_dtx = st->use_dtx && should_emit_dtx(st, metrics, frame_size);
   const bool skip_celt_for_dtx = emit_dtx && st->mode == opus_mode_hybrid;
   int ret = 0, redundancy_bytes = 0, nb_compr_bytes;
   opus_int32 nBytes = 0;
   ec_enc enc;
   opus_uint32 redundant_rng = 0;
-  auto celt_pcm = stage_storage.active.subspan(static_cast<std::size_t>(stage_storage.celt_offset));
-  auto frame_pcm = stage_storage.active.subspan(static_cast<std::size_t>(stage_storage.history_samples));
+  auto celt_pcm = stage_storage.subspan(static_cast<std::size_t>((st->encoder_buffer - encoder_delay_compensation(st)) * st->channels));
+  auto frame_pcm = stage_storage.subspan(history_samples);
   const int max_data_bytes = std::min<opus_int32>(orig_max_data_bytes, 1276);
   const int body_cap = max_data_bytes - 1;
   const bool expanded_range_storage = st->mode == opus_mode_silk_only && st->use_vbr && orig_max_data_bytes < 1276 &&
@@ -4138,6 +4115,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   if (st->voice_denoise != nullptr && !denoise_handled) {
     apply_voice_denoise(st, frame_pcm.data(), frame_size, metrics, false);
   }
+  copy_n_items(stage_storage.data() + frame_size * st->channels, history_samples, encoder_delay_buffer(st));
   opus_val16 HB_gain = 1.0f;
   if (st->mode != opus_mode_celt_only) {
     const opus_int32 total_bitRate = bits_to_bitrate_for_frame_rate(bits_target, frame_rate);
@@ -4189,16 +4167,16 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     if (prefill) {
       opus_int32 zero = 0;
       int prefill_offset = st->channels * (st->encoder_buffer - st->delay_compensation - st->Fs / 400);
-      gain_fade(stage_storage.active.data() + prefill_offset, stage_storage.active.data() + prefill_offset, prefill == 3 ? .75f : 0.f, 1.0f, st->Fs / 400,
+      gain_fade(stage_storage.data() + prefill_offset, stage_storage.data() + prefill_offset, prefill == 3 ? .75f : 0.f, 1.0f, st->Fs / 400,
                 st->channels, st->Fs);
       if (prefill == 3) {
         for (int i = 0; i < prefill_offset; ++i) {
-          stage_storage.active[i] *= .75f;
+          stage_storage[i] *= .75f;
         }
       } else {
-        zero_n_items(stage_storage.active.data(), static_cast<std::size_t>(prefill_offset));
+        zero_n_items(stage_storage.data(), static_cast<std::size_t>(prefill_offset));
       }
-      silk_Encode(silk_enc, &st->silk_mode, stage_storage.active.data(), st->encoder_buffer, nullptr, &zero, prefill);
+      silk_Encode(silk_enc, &st->silk_mode, stage_storage.data(), st->encoder_buffer, nullptr, &zero, prefill);
       st->silk_mode.opusCanSwitch = 0;
     }
     const auto channels = silk_encoder_channel_states(silk_enc);
@@ -4215,7 +4193,6 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     if (nBytes == 0) {
       celt_enc->prefilter_history_valid = false;
       reset_signal_bandwidth(celt_enc);
-      stage_storage.finish_frame(st);
       data[-1] = gen_toc(st->mode, frame_rate, curr_bandwidth, st->stream_channels);
       if (packet_frames != nullptr) {
         packet_frames->frames[packet_frames->nb_frames] = data;
@@ -4234,7 +4211,6 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   if (st->mode != opus_mode_silk_only) {
     celt_enc->prediction_disabled = st->prev_mode == 0 || st->previous_frame_omitted;
   }
-  stage_storage.finish_frame(st);
   if (st->prev_HB_gain < 1.0f || HB_gain < 1.0f) {
     gain_fade(celt_pcm.data(), celt_pcm.data(), st->prev_HB_gain, HB_gain, frame_size, st->channels, st->Fs);
   }
