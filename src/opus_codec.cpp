@@ -4832,7 +4832,7 @@ static void compute_band_energies_and_normalise(celt_sig* X, celt_ener* bandE, c
 }
 
 template <std::size_t Channels>
-static int denormalise_bands(std::array<const celt_norm*, Channels> normalized, std::array<celt_sig*, Channels> frequency, std::array<const celt_glog*, Channels> band_log_energy, int start, int end, int M, int downsample, int silence) {
+static int denormalise_bands(std::array<celt_sig*, Channels> spectrum, std::array<const celt_glog*, Channels> band_log_energy, int start, int end, int M, int downsample, int silence) {
   const opus_int16* eBands = celt_mode()->eBands;
   const int N = M * celt_short_mdct_size;
   int bound = M * eBands[end];
@@ -4840,13 +4840,13 @@ static int denormalise_bands(std::array<const celt_norm*, Channels> normalized, 
     bound = std::min(bound, N / downsample);
   }
   if (silence) {
-    for (auto* channel : frequency) {
+    for (auto* channel : spectrum) {
       zero_n_items(channel, static_cast<std::size_t>(N));
     }
     return 0;
   }
   const int prefix = M * eBands[start];
-  for (auto* channel : frequency) {
+  for (auto* channel : spectrum) {
     zero_n_items(channel, static_cast<std::size_t>(prefix));
   }
   for (int i = start; i < end; ++i) {
@@ -4858,11 +4858,11 @@ static int denormalise_bands(std::array<const celt_norm*, Channels> normalized, 
     }
     for (int j = band_begin; j < band_end; ++j) {
       for (std::size_t channel = 0; channel < Channels; ++channel) {
-        frequency[channel][j] = normalized[channel][j] * gain[channel];
+        spectrum[channel][j] = spectrum[channel][j] * gain[channel];
       }
     }
   }
-  for (auto* channel : frequency) {
+  for (auto* channel : spectrum) {
     zero_n_items(channel + bound, static_cast<std::size_t>(N - bound));
   }
   return bound;
@@ -8309,26 +8309,20 @@ static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* ol
   const int B = isTransient ? M : 1;
   const int shift = isTransient ? celt_max_lm : celt_max_lm - LM;
   auto* freq1 = X + N;
-  const auto backward = [&](celt_norm* freq, celt_sig* out, celt_sig* mirror, int live_bins) {
-    for (int b = 0; b < B; b++) {
-      clt_mdct_backward_c(&celt_mode()->mdct, &freq[b], out + celt_short_mdct_size * b, mirror != nullptr ? mirror + celt_short_mdct_size * b : nullptr,
-                          celt_mode()->window, overlap, shift, B, live_bins);
-    }
-  };
-  if (C == 2) {
-    const int live_bins = denormalise_bands<2>({X, freq1}, {X, freq1}, {oldBandE, oldBandE + celt_default_nb_ebands}, start, effEnd, M, downsample, silence);
-    if (CC == 2) {
-      backward(X, out_syn[0], nullptr, live_bins);
-      backward(freq1, out_syn[1], nullptr, live_bins);
-      return;
-    }
+  const int bound = C == 2 ? denormalise_bands<2>({X, freq1}, {oldBandE, oldBandE + celt_default_nb_ebands}, start, effEnd, M, downsample, silence) : denormalise_bands<1>({X}, {oldBandE}, start, effEnd, M, downsample, silence);
+  // Only the dual-stereo path skips zeroed bins; downmix and mono keep the full transform.
+  const int live_bins = C == 2 && CC == 2 ? bound : -1;
+  if (C > CC) {
     for (int i = 0; i < N; i++) {
       X[i] = (((.5f * (X[i]))) + ((.5f * (freq1[i]))));
     }
-  } else {
-    denormalise_bands<1>({X}, {X}, {oldBandE}, start, effEnd, M, downsample, silence);
   }
-  backward(X, out_syn[0], CC == 2 ? out_syn[1] : nullptr, -1);
+  for (int c = 0; c < std::min(C, CC); ++c) {
+    for (int b = 0; b < B; b++) {
+      clt_mdct_backward_c(&celt_mode()->mdct, &X[c * N + b], out_syn[c] + celt_short_mdct_size * b, C < CC ? out_syn[1] + celt_short_mdct_size * b : nullptr,
+                          celt_mode()->window, overlap, shift, B, live_bins);
+    }
+  }
 }
 
 constexpr int celt_decode_buffer_size = 2048, celt_plc_max_period = 1024, celt_lpc_order = 24;
@@ -11331,12 +11325,6 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
   max_frame_tonality = 0;
   frame_noisiness = 0;
   frame_stationarity = 0;
-  if (!tonal->count) {
-    for (b = 0; b < 18; ++b) {
-      tonal->lowE[b] = 1e10;
-      tonal->highE[b] = -1e10;
-    }
-  }
   relativeE = 0;
   frame_loudness = 0;
   {
@@ -11397,14 +11385,10 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     relativeE += (logE[b] - tonal->lowE[b]) / (1e-5f + (tonal->highE[b] - tonal->lowE[b]));
 
     L1 = L2 = 0;
-    if (reuse_history) {
-      tonal->E_root[tonal->E_count][b] = classifier_sqrt_d(E);
-    } else if (nearest) {
-      for (i = 0; i < 8; ++i) {
+    for (i = 0; i < 8; ++i) {
+      if (nearest && (!reuse_history || i == tonal->E_count)) {
         tonal->E_root[i][b] = classifier_sqrt_d(tonal->E[i][b]);
       }
-    }
-    for (i = 0; i < 8; ++i) {
       L1 += nearest ? tonal->E_root[i][b] : classifier_sqrt_d(tonal->E[i][b]);
       L2 += tonal->E[i][b];
     }
@@ -11431,32 +11415,18 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     }
     return distance;
   };
-  if (nearest) {
-    float min_distance[8];
-    std::fill_n(min_distance, 8, 1e15f);
-    int pair = 0;
-    for (i = 0; i < 8; ++i) {
-      for (int j = i + 1; j < 8; ++j, ++pair) {
-        if (!reuse_history || i == tonal->E_count || j == tonal->E_count) {
-          tonal->pair_distance[pair] = history_distance(i, j);
-        }
-        min_distance[i] = std::min(min_distance[i], tonal->pair_distance[pair]);
-        min_distance[j] = std::min(min_distance[j], tonal->pair_distance[pair]);
+  for (i = 0; i < 8; ++i) {
+    float minimum = 1e15f;
+    for (int j = 0; j < 8; ++j) {
+      const int lo = std::min(i, j), pair = lo * (13 - lo) / 2 + std::max(i, j) - 1;
+      if (nearest && j > i && (!reuse_history || i == tonal->E_count || j == tonal->E_count)) {
+        tonal->pair_distance[pair] = history_distance(i, j);
+      }
+      if (j != i) {
+        minimum = std::min(minimum, nearest ? tonal->pair_distance[pair] : history_distance(i, j));
       }
     }
-    for (const float distance : min_distance) {
-      spec_variability += distance;
-    }
-  } else {
-    for (i = 0; i < 8; ++i) {
-      float minimum = 1e15f;
-      for (int j = 0; j < 8; ++j) {
-        if (j != i) {
-          minimum = std::min(minimum, history_distance(i, j));
-        }
-      }
-      spec_variability += minimum;
-    }
+    spec_variability += minimum;
   }
   tonal->nearest_history_valid = nearest;
   spec_variability = classifier_sqrt_d(spec_variability / 8 / 18);
@@ -11508,18 +11478,13 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
   }
 
   for (i = 0; i < 4; ++i) {
-    float sum = 0;
+    float sum = 0, mid = 0;
     for (b = 0; b < 16; ++b) {
       sum += classifier_dct_table[i * 16 + b] * logE[b];
+      mid += classifier_dct_table[i * 16 + b] * .5f * (tonal->highE[b] + tonal->lowE[b]);
     }
     BFCC[i] = sum;
-  }
-  for (i = 0; i < 4; ++i) {
-    float sum = 0;
-    for (b = 0; b < 16; ++b) {
-      sum += classifier_dct_table[i * 16 + b] * .5f * (tonal->highE[b] + tonal->lowE[b]);
-    }
-    midE[i] = sum;
+    midE[i] = mid;
   }
 
   frame_stationarity /= 18;
@@ -11558,9 +11523,6 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
   }
   for (i = 0; i < 4; ++i) {
     features[i] = BFCC[i] - midE[i];
-  }
-
-  for (i = 0; i < 4; ++i) {
     tonal->bfcc_history[3][i] = tonal->bfcc_history[2][i];
     tonal->bfcc_history[2][i] = tonal->bfcc_history[1][i];
     tonal->bfcc_history[1][i] = tonal->bfcc_history[0][i];
