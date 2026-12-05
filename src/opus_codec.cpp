@@ -5106,7 +5106,7 @@ static constexpr auto celt_pvq_u_fast_rows_storage = [] {
 }
 
 static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) noexcept -> opus_val32 {
-  opus_val32 yy = 0;
+  opus_uint32 yy = 0;
   int position = 0;
   while (n > 2) {
     opus_uint32 p, q;
@@ -5146,7 +5146,7 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
     index -= p;
     const auto value = static_cast<opus_int16>((k0 - k + sign) ^ sign);
     out[position++] = value;
-    yy += static_cast<opus_val32>(value * value);
+    yy += static_cast<opus_uint32>(value * value);
     --n;
   }
   auto p = static_cast<opus_uint32>(2 * k + 1);
@@ -5159,11 +5159,11 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
   }
   auto value = static_cast<opus_int16>((k0 - k + sign0) ^ sign0);
   out[position] = value;
-  yy += static_cast<opus_val32>(value * value);
+  yy += static_cast<opus_uint32>(value * value);
   const int sign1 = -static_cast<int>(index);
   value = static_cast<opus_int16>((k + sign1) ^ sign1);
   out[position + 1] = value;
-  return yy + static_cast<opus_val32>(value * value);
+  return static_cast<opus_val32>(yy + static_cast<opus_uint32>(value * value));
 }
 
 static void exp_rotation1(celt_norm* X, int len, int stride, opus_val16 c, opus_val16 s) {
