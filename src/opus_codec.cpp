@@ -6380,11 +6380,8 @@ template <bool Encode> static inline void process_tf_changes(int start, int end,
 }
 
 static inline opus_val16 alloc_trim_analysis_value(const celt_norm* X, const celt_glog* bandLogE, int end, int LM, int C, int N0, opus_val16* stereo_saving, int intensity, opus_int32 equiv_rate, opus_val16 tf_estimate) {
-  int i;
   opus_val32 diff = 0;
-  int c;
   opus_val16 trim = (5.f);
-  opus_val16 logXC, logXC2;
   if (equiv_rate < 64000) {
     trim = (4.f);
   } else if (equiv_rate < 80000) {
@@ -6393,7 +6390,7 @@ static inline opus_val16 alloc_trim_analysis_value(const celt_norm* X, const cel
   }
   if (C == 2) {
     opus_val16 sum = 0, minXC;
-    for (i = 0; i < 8; i++) {
+    for (int i = 0; i < 8; i++) {
       const int band_start = eband5ms[i] << LM;
       opus_val32 partial = celt_inner_prod_c(&X[band_start], &X[N0 + band_start], (eband5ms[i + 1] - eband5ms[i]) << LM);
       sum = ((sum) + (((partial))));
@@ -6401,24 +6398,22 @@ static inline opus_val16 alloc_trim_analysis_value(const celt_norm* X, const cel
     sum = (((1.f / 8)) * (sum));
     sum = std::min(1.0f, std::fabs(sum));
     minXC = sum;
-    for (i = 8; i < intensity; i++) {
+    for (int i = 8; i < intensity; i++) {
       const int band_start = eband5ms[i] << LM;
       opus_val32 partial = celt_inner_prod_c(&X[band_start], &X[N0 + band_start], (eband5ms[i + 1] - eband5ms[i]) << LM);
       minXC = std::min(minXC, std::fabs(partial));
     }
-    minXC = std::min(1.0f, std::fabs(minXC));
-    logXC = (static_cast<float>(1.442695040888963387 * std::log((1.001f) - (static_cast<opus_val32>(sum) * static_cast<opus_val32>(sum)))));
+    const opus_val16 logXC = (static_cast<float>(1.442695040888963387 * std::log((1.001f) - (static_cast<opus_val32>(sum) * static_cast<opus_val32>(sum)))));
     const opus_val16 min_logXC =
         static_cast<float>(1.442695040888963387 * std::log((1.001f) - (static_cast<opus_val32>(minXC) * static_cast<opus_val32>(minXC))));
-    logXC2 = std::max(.5f * logXC, min_logXC);
+    const opus_val16 logXC2 = std::max(.5f * logXC, min_logXC);
     trim += std::max(-4.f, .75f * logXC);
     *stereo_saving = std::min(*stereo_saving + .25f, -.5f * logXC2);
   }
-  const int nbEBands = celt_default_nb_ebands;
-  for (c = 0; c < C; ++c) {
-    const int band_offset = c * nbEBands;
+  for (int c = 0; c < C; ++c) {
+    const int band_offset = c * celt_default_nb_ebands;
     int weight = 2 - end;
-    for (i = 0; i < end - 1; i++, weight += 2) {
+    for (int i = 0; i < end - 1; i++, weight += 2) {
       diff += (bandLogE[band_offset + i]) * static_cast<opus_int32>(weight);
     }
   }
@@ -7728,6 +7723,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   opus_int32 balance;
   stereo_tf_basis_choice tf_basis_choice;
   int tf_basis_dual_stereo = analyzed_dual_stereo;
+  int analyzed_alloc_trim = -1;
+  opus_val16 analyzed_stereo_saving = 0;
   std::array<celt_band_distortion, nbEBands> distortion;
   const bool plan_tail = signal_bw_main && !hybrid && !silence && shortBlocks == 0 && funded_bytes == 0;
   if (plan_tail) {
@@ -7803,8 +7800,13 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       if (start > 0) {
         st->stereo_saving = 0;
       } else {
-        const auto value = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &st->stereo_saving, st->intensity, equiv_rate, tf_estimate);
-        alloc_trim = std::clamp(static_cast<int>(std::floor(.5f + value)), 0, 10);
+        if (analyzed_alloc_trim < 0) {
+          const auto value = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &st->stereo_saving, st->intensity, equiv_rate, tf_estimate);
+          analyzed_alloc_trim = std::clamp(static_cast<int>(std::floor(.5f + value)), 0, 10);
+          analyzed_stereo_saving = st->stereo_saving;
+        }
+        st->stereo_saving = analyzed_stereo_saving;
+        alloc_trim = analyzed_alloc_trim;
       }
       ec_enc_icdf(enc, alloc_trim, trim_icdf.data(), 7);
       tell = ec_tell_frac(enc);
