@@ -15972,7 +15972,8 @@ static int replace_sealed_silk_backup(OpusEncoder* st, unsigned char* data, int 
     return bytes;
   }
   const unsigned vad_code = (data[1] >> 5) + 1U;
-  const int mask = omit ? saved.vad_code & 7 : offer ? 7 : 0;
+  const int mask = omit ? saved.vad_code & 7 : offer ? 7
+                                                     : 0;
   int body = 0;
   if (mask) {
     std::array<unsigned char, 1275> scratch;
