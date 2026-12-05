@@ -9532,21 +9532,14 @@ static void clt_mdct_backward_transform(const float* in, float* out, int shift, 
     const int zero_begin = (live_bins + 1) / 2;
     const int zero_end = (N2 + 1 - live_bins) / 2;
     if (zero_begin < zero_end) {
-      prerotate(0, zero_begin);
-      const float x1 = in[2 * zero_begin], x2 = in[N2 - 1 - 2 * zero_begin];
-      const float t0 = trig[zero_begin], t1 = trig[N4 + zero_begin];
-      const float real = x1 * t0 - x2 * t1, imaginary = x2 * t0 + x1 * t1;
-      for (int i = zero_begin; i < zero_end; ++i) {
-        first[i] = real;
-        first[N4 + i] = imaginary;
-      }
+      prerotate(0, zero_begin + 1);
+      std::fill(first + zero_begin + 1, first + zero_end, first[zero_begin]);
+      std::fill(first + N4 + zero_begin + 1, first + N4 + zero_end, first[N4 + zero_begin]);
       live_tail = zero_end;
     }
   }
   prerotate(live_tail, N4);
   celt_fft(first, first == work ? scratch : work, shift, live_tail != 0 ? live_bins : -1);
-  float* yp0 = work;
-  float* yp1 = yp0 + N2 - 2;
   int i = 0;
   const int pairs = (N4 + 1) >> 1;
 #if defined(OPUSCPP_FFT_LANES)
@@ -9561,19 +9554,15 @@ static void clt_mdct_backward_transform(const float* in, float* out, int shift, 
       fft_store_interleaved(work + 2 * i, fi * first_cos + fr * first_sin, fft_reverse(li * last_sin - lr * last_cos));
       fft_store_interleaved(work + 2 * back, li * last_cos + lr * last_sin, fft_reverse(fi * first_sin - fr * first_cos));
     }
-    yp0 += 2 * i;
-    yp1 -= 2 * i;
   }
 #endif
   for (; i < pairs; ++i) {
     const int mirror = N4 - i - 1;
     const float fr = scratch[i], fi = scratch[N4 + i], lr = scratch[mirror], li = scratch[N4 + mirror];
-    yp0[0] = fi * trig[i] + fr * trig[N4 + i];
-    yp1[1] = fi * trig[N4 + i] - fr * trig[i];
-    yp1[0] = li * trig[mirror] + lr * trig[N2 - i - 1];
-    yp0[1] = li * trig[N2 - i - 1] - lr * trig[mirror];
-    yp0 += 2;
-    yp1 -= 2;
+    work[2 * i] = fi * trig[i] + fr * trig[N4 + i];
+    work[2 * mirror + 1] = fi * trig[N4 + i] - fr * trig[i];
+    work[2 * mirror] = li * trig[mirror] + lr * trig[N2 - i - 1];
+    work[2 * i + 1] = li * trig[N2 - i - 1] - lr * trig[mirror];
   }
 }
 
@@ -9596,11 +9585,11 @@ static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift,
     clt_mdct_backward_transform(in, out, shift, stride, in, live_bins);
   else
     clt_mdct_backward_short(in, out, shift, stride);
-  if (mirror != nullptr)
+  if (mirror != nullptr) {
     copy_n_items(out + (celt_default_overlap >> 1), static_cast<std::size_t>((celt_mdct_size >> shift) >> 1), mirror + (celt_default_overlap >> 1));
-  clt_mdct_backward_overlap_c(out);
-  if (mirror != nullptr)
     clt_mdct_backward_overlap_c(mirror);
+  }
+  clt_mdct_backward_overlap_c(out);
 }
 
 #if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
@@ -15138,14 +15127,6 @@ template <std::totally_ordered T, bool Increasing> static inline void silk_inser
   }
 }
 
-static void silk_stereo_split_lp_hp(const opus_int16* source, opus_int16* lowpass, opus_int16* highpass, int frame_length) {
-  for (int index = 0; index < frame_length; ++index) {
-    const auto sum = rounded_rshift(source[index] + static_cast<opus_int32>(source[index + 2]) + wrap_shift_left(source[index + 1], 1), 2);
-    lowpass[index] = sum;
-    highpass[index] = source[index + 1] - sum;
-  }
-}
-
 [[nodiscard]] static auto silk_stereo_frac_q16(const std::array<opus_int32, 4>& amp_Q0) noexcept -> opus_int32 {
   const auto ratio_Q14 = [&](int band) {
     return std::clamp<opus_int32>(silk_DIV32_varQ(amp_Q0[2 * band + 1], std::max(amp_Q0[2 * band], opus_int32{1}), 14), 0, 32767);
@@ -15200,30 +15181,33 @@ static void silk_stereo_quant_pred(std::span<opus_int32, 2> pred_Q13, silk_stere
 }
 
 void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected) {
-  int n, is10msFrame;
-  opus_int32 sum, diff, smooth_coef_Q16, pred_Q13[2], frac_Q16, frac_3_Q16,
+  int is10msFrame;
+  opus_int32 smooth_coef_Q16, pred_Q13[2], frac_Q16, frac_3_Q16,
       min_mid_rate_bps, width_Q14;
-  opus_int16* mid = &x1[-2];
-  opus_int16* side = &x2[-2];
   if (!projected) {
-    for (n = 0; n < frame_length + 2; n++) {
-      sum = x1[n - 2] + static_cast<opus_int32>(x2[n - 2]);
-      diff = x1[n - 2] - static_cast<opus_int32>(x2[n - 2]);
-      mid[n] = static_cast<opus_int16>(rounded_rshift(sum, 1));
-      side[n] = rounded_rshift_to_int16<1>(diff);
+    for (int n = 0; n < frame_length; n++) {
+      const opus_int32 left = x1[n], right = x2[n];
+      x1[n] = static_cast<opus_int16>(rounded_rshift(left + right, 1));
+      x2[n] = rounded_rshift_to_int16<1>(left - right);
     }
   }
-  silk_stereo_swap_history(state->sMid, mid, frame_length);
-  silk_stereo_swap_history(state->sSide, side, frame_length);
-  std::array<std::array<opus_int16, silk_max_frame_length>, 2> mid_bands, side_bands;
-  silk_stereo_split_lp_hp(mid, mid_bands[0].data(), mid_bands[1].data(), frame_length);
-  silk_stereo_split_lp_hp(side, side_bands[0].data(), side_bands[1].data(), frame_length);
+  const std::array<opus_int16*, 2> mid_side{&x1[-2], &x2[-2]};
+  std::array<std::array<std::array<opus_int16, silk_max_frame_length>, 2>, 2> bands;
+  for (int channel = 0; channel < 2; ++channel) {
+    const opus_int16* source = mid_side[channel];
+    silk_stereo_swap_history(channel ? state->sSide : state->sMid, mid_side[channel], frame_length);
+    for (int index = 0; index < frame_length; ++index) {
+      const auto sum = rounded_rshift(source[index] + static_cast<opus_int32>(source[index + 2]) + wrap_shift_left(source[index + 1], 1), 2);
+      bands[0][channel][index] = sum;
+      bands[1][channel][index] = source[index + 1] - sum;
+    }
+  }
   is10msFrame = frame_length == 10 * fs_kHz;
   smooth_coef_Q16 = is10msFrame ? 328 : 655;
   smooth_coef_Q16 = silk_mul_wb(prev_speech_act_Q8 * prev_speech_act_Q8, smooth_coef_Q16);
   std::array<opus_int32, 4> current_amp_Q0;
   for (int band = 0; band < 2; ++band) {
-    pred_Q13[band] = silk_stereo_find_predictor(mid_bands[band].data(), side_bands[band].data(), std::span<opus_int32, 2>{state->mid_side_amp_Q0.data() + 2 * band, 2},
+    pred_Q13[band] = silk_stereo_find_predictor(bands[band][0].data(), bands[band][1].data(), std::span<opus_int32, 2>{state->mid_side_amp_Q0.data() + 2 * band, 2},
                                                 std::span<opus_int32, 2>{current_amp_Q0.data() + 2 * band, 2}, frame_length, smooth_coef_Q16);
   }
   frac_Q16 = silk_stereo_frac_q16(state->mid_side_amp_Q0);
@@ -15280,15 +15264,12 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
   }
   const opus_int32 denom_Q16 = (1 << 16) / (8 * fs_kHz);
   const opus_int32 deltaw_Q24 = wrap_shift_left(silk_mul_wb(width_Q14 - state->width_prev_Q14, denom_Q16), 10);
-  const opus_int32 width_Q24 = wrap_shift_left(width_Q14, 10);
   opus_int32 w_Q24 = wrap_shift_left(state->width_prev_Q14, 10);
   const auto side_Q8 = [&](opus_int32 side_sample, auto interpolating) {
-    if constexpr (decltype(interpolating)::value) {
-      w_Q24 += deltaw_Q24;
-    }
-    return silk_mul_wb(decltype(interpolating)::value ? w_Q24 : width_Q24, side_sample);
+    w_Q24 = interpolating ? w_Q24 + deltaw_Q24 : wrap_shift_left(width_Q14, 10);
+    return silk_mul_wb(w_Q24, side_sample);
   };
-  silk_stereo_predict_side<-1>(state->pred_prev_Q13, pred_Q13, mid, side, fs_kHz, frame_length, side_Q8, [](int) {});
+  silk_stereo_predict_side<-1>(state->pred_prev_Q13, pred_Q13, mid_side[0], mid_side[1], fs_kHz, frame_length, side_Q8, [](int) {});
   state->width_prev_Q14 = static_cast<opus_int16>(width_Q14);
 }
 
