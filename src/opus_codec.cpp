@@ -1141,7 +1141,7 @@ static_assert(sizeof(silk_sealed_packet) <= sizeof(silk_nsq_history));
 struct silk_lbrr_channel_state {
   std::array<SideInfoIndices, 3> indices;
   std::array<std::array<opus_int8, (5 * 4) * 16>, 3> pulses;
-  std::array<opus_int8, 3> flags;
+  opus_uint8 flags;
   opus_int8 previous_gain_index;
   union {
     silk_nsq_history nsq;
@@ -1216,8 +1216,8 @@ struct silk_decoder_state : silk_symbol_state {
   opus_int16 outBuf[((5 * 4) * 16)], prevNLSF_Q15[16];
   int nFramesDecoded, nFramesPerPacket, lossCnt;
   opus_uint16 lagPrev, ltp_mem_length;
-  opus_uint8 subfr_length, LPC_order, first_frame_after_reset, prevSignalType;
-  opus_int8 LBRR_flags[3], LastGainIndex;
+  opus_uint8 subfr_length, LPC_order, first_frame_after_reset, prevSignalType, LBRR_flags;
+  opus_int8 LastGainIndex;
   silk_PLC_struct sPLC;
   silk_CNG_struct* sCNG;
   silk_resampler_state_struct resampler_state;
@@ -6245,10 +6245,6 @@ static auto process_celt_dynalloc(ec_ctx* coder, std::span<int> offsets, std::sp
   return tell;
 }
 
-static constexpr int celt_encoder_history_size = 1024;
-static constexpr int celt_decoder_history_size = 2048;
-static constexpr int celt_decoder_channel_storage = celt_decoder_history_size + celt_default_overlap;
-
 template <class State>
   requires(std::same_as<State, CeltEncoderInternal> || std::same_as<State, CeltDecoderInternal>)
 [[nodiscard]] static inline auto celt_storage(State* st) noexcept -> celt_sig* {
@@ -6257,7 +6253,7 @@ template <class State>
 }
 
 [[nodiscard]] static constexpr auto celt_encoder_storage_count(int channels) noexcept -> std::size_t {
-  return static_cast<std::size_t>(channels) * (celt_default_overlap + celt_encoder_history_size + 2 * celt_default_nb_ebands);
+  return static_cast<std::size_t>(channels) * (celt_default_overlap + celt_max_pitch_period + 2 * celt_default_nb_ebands);
 }
 
 struct celt_encoder_views {
@@ -6266,13 +6262,10 @@ struct celt_encoder_views {
 };
 
 [[nodiscard]] static inline auto make_celt_encoder_views(CeltEncoderInternal* st) noexcept -> celt_encoder_views {
-  const int channels = st->channels, overlap = celt_default_overlap, nbEBands = celt_default_nb_ebands;
-  auto* const in_mem = celt_storage(st);
-  celt_encoder_views views{};
-  views.prefilter_mem = in_mem + channels * overlap;
-  views.oldBandE = reinterpret_cast<celt_glog*>(in_mem + channels * (overlap + 1024));
-  views.energyError = views.oldBandE + channels * nbEBands;
-  return views;
+  const int channels = st->channels;
+  auto* const prefilter_mem = celt_storage(st) + channels * celt_default_overlap;
+  auto* const oldBandE = reinterpret_cast<celt_glog*>(prefilter_mem + channels * celt_max_pitch_period);
+  return {prefilter_mem, oldBandE, oldBandE + channels * celt_default_nb_ebands};
 }
 
 [[nodiscard]] static auto celt_frame_lm(const int frame_size) noexcept -> int {
@@ -7504,7 +7497,7 @@ static double celt_upper_band_density(const celt_sig* spectrum, int start, int e
   for (int c = 0; c < channels; ++c) {
     metrics.abs_sum[static_cast<std::size_t>(c)] =
         preemphasise(pcm + c, in + c * (N + overlap) + overlap, N, channels, st->upsample, st->preemph_memE + c, need_clip);
-    copy_n_items(&prefilter_mem[(1 + c) * (1024) - overlap], static_cast<std::size_t>(overlap), in + c * (N + overlap));
+    copy_n_items(&prefilter_mem[(1 + c) * celt_max_pitch_period - overlap], static_cast<std::size_t>(overlap), in + c * (N + overlap));
   }
   return metrics;
 }
@@ -8126,21 +8119,41 @@ static void celt_encoder_reset_state(CeltEncoderInternal* st) {
   st->delayedIntra = 1;
 }
 
-constexpr int celt_decoder_energy_channel_count = 2;
+constexpr int celt_decode_buffer_size = 2048, celt_lpc_order = 24, celt_decoder_energy_channel_count = 2;
+constexpr int celt_decoder_channel_storage = celt_decode_buffer_size + celt_default_overlap;
 [[nodiscard]] static constexpr auto celt_decoder_storage_count(int channels) noexcept -> std::size_t {
-  return static_cast<std::size_t>(channels) * (celt_decoder_channel_storage + celt_default_nb_ebands + 24) +
+  return static_cast<std::size_t>(channels) * (celt_decoder_channel_storage + celt_default_nb_ebands + celt_lpc_order) +
          3 * celt_decoder_energy_channel_count * celt_default_nb_ebands;
 }
 
+struct celt_decoder_views {
+  std::array<celt_sig*, 2> decode_mem{}, out_syn{};
+  celt_glog *oldBandE, *oldLogE, *oldLogE2, *backgroundLogE;
+  opus_val16* lpc;
+};
+
+[[nodiscard]] static auto make_celt_decoder_views(CeltDecoderInternal* st, int N) noexcept -> celt_decoder_views {
+  constexpr int band_count = celt_decoder_energy_channel_count * celt_default_nb_ebands;
+  auto* const decode_storage = celt_storage(st);
+  celt_decoder_views views;
+  for (int channel = 0; channel < st->channels; ++channel) {
+    views.decode_mem[channel] = decode_storage + channel * celt_decoder_channel_storage;
+    views.out_syn[channel] = views.decode_mem[channel] + celt_decode_buffer_size - N;
+  }
+  views.oldBandE = reinterpret_cast<celt_glog*>(decode_storage + celt_decoder_channel_storage * st->channels);
+  views.oldLogE = views.oldBandE + band_count;
+  views.oldLogE2 = views.oldLogE + band_count;
+  views.backgroundLogE = views.oldLogE2 + band_count;
+  views.lpc = reinterpret_cast<opus_val16*>(views.backgroundLogE + st->channels * celt_default_nb_ebands);
+  return views;
+}
+
 static void celt_decoder_reset_state(CeltDecoderInternal* st) {
-  constexpr auto band_count =
-      static_cast<std::size_t>(celt_decoder_energy_channel_count * celt_default_nb_ebands);
   static_assert(std::is_standard_layout_v<CeltDecoderInternal>);
   zero_object_tail(*st, offsetof(CeltDecoderInternal, last_pitch_index));
   zero_n_items(celt_storage(st), celt_decoder_storage_count(st->channels));
-  auto* old_log_energy =
-      reinterpret_cast<celt_glog*>(celt_storage(st) + celt_decoder_channel_storage * st->channels) + band_count;
-  std::fill_n(old_log_energy, 2 * band_count, -(28.f));
+  const auto decoder = make_celt_decoder_views(st, 0);
+  std::fill(decoder.oldLogE, decoder.backgroundLogE, -(28.f));
   st->skip_plc = 1;
 }
 
@@ -8264,7 +8277,7 @@ static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* ol
   }
 }
 
-constexpr int celt_decode_buffer_size = 2048, celt_plc_max_period = 1024, celt_lpc_order = 24;
+constexpr int celt_plc_max_period = 1024;
 static_assert(celt_plc_max_period >= celt_decode_buffer_size / 2 &&
               celt_plc_max_period <= celt_max_channels * celt_max_frame_samples);
 constexpr int celt_plc_max_pitch_period = 720;
@@ -8442,28 +8455,6 @@ static void pitch_whiten(opus_val16* x_lp, int len) {
   celt_fir5(x_lp, lpc2.data(), len);
 }
 
-struct celt_decoder_views {
-  std::array<celt_sig*, 2> decode_mem{}, out_syn{};
-  celt_glog *oldBandE, *oldLogE, *oldLogE2, *backgroundLogE;
-  opus_val16* lpc;
-};
-
-[[nodiscard]] static auto make_celt_decoder_views(CeltDecoderInternal* st, int N) noexcept -> celt_decoder_views {
-  constexpr int band_count = celt_decoder_energy_channel_count * celt_default_nb_ebands;
-  auto* const decode_storage = celt_storage(st);
-  celt_decoder_views views;
-  for (int channel = 0; channel < st->channels; ++channel) {
-    views.decode_mem[channel] = decode_storage + channel * celt_decoder_channel_storage;
-    views.out_syn[channel] = views.decode_mem[channel] + celt_decode_buffer_size - N;
-  }
-  views.oldBandE = reinterpret_cast<celt_glog*>(decode_storage + celt_decoder_channel_storage * st->channels);
-  views.oldLogE = views.oldBandE + band_count;
-  views.oldLogE2 = views.oldLogE + band_count;
-  views.backgroundLogE = views.oldLogE2 + band_count;
-  views.lpc = reinterpret_cast<opus_val16*>(views.backgroundLogE + st->channels * celt_default_nb_ebands);
-  return views;
-}
-
 static void celt_slide_decode_history(const celt_decoder_views& decoder, int channels, int N) {
   for (int channel = 0; channel < channels; ++channel)
     move_n_items(decoder.decode_mem[channel] + N, static_cast<std::size_t>(celt_decode_buffer_size - N + celt_default_overlap / 2), decoder.decode_mem[channel]);
@@ -8554,7 +8545,7 @@ static inline int celt_plc_pitch_search(CeltDecoderInternal* st, const celt_deco
       lp_pitch_buf[0] = first;
     else
       lp_pitch_buf[0] += first;
-    for (int i = 1; i < 2048 / 2; ++i) {
+    for (int i = 1; i < celt_decode_buffer_size / 2; ++i) {
       const auto value = .25f * raw[2 * i - 1] + .25f * raw[2 * i + 1] + .5f * raw[2 * i];
       if constexpr (!Accumulate)
         lp_pitch_buf[i] = value;
@@ -8565,18 +8556,18 @@ static inline int celt_plc_pitch_search(CeltDecoderInternal* st, const celt_deco
   fill_channel.template operator()<false>(0);
   if (st->channels == 2)
     fill_channel.template operator()<true>(1);
-  pitch_whiten(lp_pitch_buf, 2048 >> 1);
+  pitch_whiten(lp_pitch_buf, celt_decode_buffer_size >> 1);
   return celt_plc_max_pitch_period - pitch_search(lp_pitch_buf, celt_plc_max_pitch_period / 2,
-                                                  2048 - celt_plc_max_pitch_period, celt_plc_max_pitch_period - 100);
+                                                  celt_decode_buffer_size - celt_plc_max_pitch_period, celt_plc_max_pitch_period - 100);
 }
 
-static void celt_consume_pending_fold(CeltDecoderInternal* st) {
+static void celt_consume_pending_fold(CeltDecoderInternal* st, const celt_decoder_views& decoder) {
   constexpr auto overlap = celt_default_overlap;
   constexpr auto H = celt_decode_buffer_size;
   std::array<opus_val32, celt_default_overlap> filter_storage;
   auto* etmp = filter_storage.data();
   for (int channel = 0; channel < st->channels; ++channel) {
-    auto* stored = celt_storage(st) + channel * celt_decoder_channel_storage;
+    auto* stored = decoder.decode_mem[channel];
     comb_filter(etmp, stored + H, st->postfilter_period_old, st->postfilter_period, overlap,
                 -st->postfilter_gain_old, -st->postfilter_gain, st->postfilter_tapset_old, st->postfilter_tapset, 0);
     for (int i = 0; i < overlap / 2; ++i)
@@ -8595,7 +8586,7 @@ static void celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_
   const bool use_noise_fill = loss_duration >= 40 || start != 0 || st->skip_plc;
   if (use_noise_fill) {
     if (st->last_frame_type == 3)
-      celt_consume_pending_fold(st);
+      celt_consume_pending_fold(st, decoder);
     const int end = st->end;
     const int effEnd = std::max(start, std::min(end, celt_default_nb_ebands));
     celt_slide_decode_history(decoder, C, N);
@@ -8663,7 +8654,7 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
     return frame_size;
   }
   if (st->last_frame_type == 3)
-    celt_consume_pending_fold(st);
+    celt_consume_pending_fold(st, decoder);
   if (st->loss_duration == 0) {
     st->skip_plc = 0;
   }
@@ -13019,7 +13010,7 @@ silk_decode_symbols(silk_symbol_state* psDec, ec_dec* psRangeDec, int FrameIndex
 static void silk_decode_frame(silk_decoder_state* psDec, ec_dec* psRangeDec, opus_int16 pOut[], int lostFlag, int condCoding) {
   const int L = psDec->frame_length;
   silk_decoder_control psDecCtrl;
-  if (lostFlag == 0 || (lostFlag == 2 && psDec->LBRR_flags[psDec->nFramesDecoded] == 1)) {
+  if (lostFlag == 0 || (lostFlag == 2 && ((psDec->LBRR_flags >> psDec->nFramesDecoded) & 1))) {
     std::array<opus_int16, silk_max_frame_length> pulse_storage;
     silk_decode_symbols(psDec, psRangeDec, psDec->nFramesDecoded, lostFlag, condCoding, pulse_storage, true);
     silk_decode_parameters(*psDec, psDecCtrl, condCoding);
@@ -13194,32 +13185,28 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
     return -200;
   }
   if (lostFlag != 1 && mid.nFramesDecoded == 0) {
-    std::array<int, 2> packet_has_lbrr;
     for (int n = 0; n < decControl->nChannelsInternal; ++n) {
       for (int i = 0; i < channel_state[n]->nFramesPerPacket; ++i) {
         channel_state[n]->VAD_flags[i] = ec_dec_bit_logp(psRangeDec, 1);
       }
-      packet_has_lbrr[n] = ec_dec_bit_logp(psRangeDec, 1);
+      channel_state[n]->LBRR_flags = ec_dec_bit_logp(psRangeDec, 1);
     }
     for (int n = 0; n < decControl->nChannelsInternal; ++n) {
       auto& state = *channel_state[n];
-      const auto* icdf = state.nFramesPerPacket == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data();
-      const int LBRR_symbol = !packet_has_lbrr[n] ? 0 : state.nFramesPerPacket == 1 ? 1
-                                                                                    : ec_dec_icdf8(psRangeDec, icdf) + 1;
-      for (int i = 0; i < 3; ++i)
-        state.LBRR_flags[i] = (LBRR_symbol >> i) & 1;
+      if (state.LBRR_flags && state.nFramesPerPacket > 1)
+        state.LBRR_flags = ec_dec_icdf8(psRangeDec, state.nFramesPerPacket == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data()) + 1;
     }
     if (lostFlag == 0) {
       for (int i = 0; i < mid.nFramesPerPacket; ++i) {
         for (int n = 0; n < decControl->nChannelsInternal; ++n) {
-          if (channel_state[n]->LBRR_flags[i]) {
+          if ((channel_state[n]->LBRR_flags >> i) & 1) {
             std::array<opus_int16, ((5 * 4) * 16)> pulses;
             if (decControl->nChannelsInternal == 2 && n == 0) {
               silk_stereo_pred_indices ix;
               int mid_only;
-              silk_stereo_process_side_info<false>(psRangeDec, ix, channel_state[1]->LBRR_flags[i] != 0, mid_only);
+              silk_stereo_process_side_info<false>(psRangeDec, ix, ((channel_state[1]->LBRR_flags >> i) & 1) != 0, mid_only);
             }
-            const int condCoding = i > 0 && channel_state[n]->LBRR_flags[i - 1] ? 2 : 0;
+            const int condCoding = i > 0 && ((channel_state[n]->LBRR_flags >> (i - 1)) & 1) ? 2 : 0;
             silk_decode_symbols(channel_state[n], psRangeDec, i, 1, condCoding, pulses, false);
           }
         }
@@ -13227,10 +13214,10 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
     }
   }
   if (decControl->nChannelsInternal == 2) {
-    if (lostFlag == 0 || (lostFlag == 2 && mid.LBRR_flags[mid.nFramesDecoded] == 1)) {
-      const auto* side_flags = lostFlag == 0 ? channel_state[1]->VAD_flags : channel_state[1]->LBRR_flags;
+    if (lostFlag == 0 || (lostFlag == 2 && ((mid.LBRR_flags >> mid.nFramesDecoded) & 1))) {
+      const bool side_coded = lostFlag == 0 ? channel_state[1]->VAD_flags[mid.nFramesDecoded] != 0 : ((channel_state[1]->LBRR_flags >> mid.nFramesDecoded) & 1) != 0;
       silk_stereo_pred_indices ix;
-      silk_stereo_process_side_info<false>(psRangeDec, ix, side_flags[mid.nFramesDecoded] != 0, decode_only_middle);
+      silk_stereo_process_side_info<false>(psRangeDec, ix, side_coded, decode_only_middle);
       silk_stereo_dequant_pred(ix, MS_pred_Q13.data());
     } else {
       std::ranges::copy(psDec->sStereo.pred_prev_Q13, MS_pred_Q13.begin());
@@ -13242,13 +13229,13 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
   std::array<opus_int16*, 2> samplesOut1_tmp{decoded_channel_storage.data(), decoded_channel_storage.data() + mid.frame_length + 2};
   const int has_side = lostFlag == 0 ? !decode_only_middle
                                      : !psDec->prev_decode_only_middle || (decControl->nChannelsInternal == 2 && lostFlag == 2 &&
-                                                                           channel_state[1]->LBRR_flags[channel_state[1]->nFramesDecoded] == 1);
+                                                                           ((channel_state[1]->LBRR_flags >> channel_state[1]->nFramesDecoded) & 1));
   const int FrameIndex = mid.nFramesDecoded;
   const opus_int32 nSamplesOutDec = mid.frame_length;
   for (int n = 0; n < decControl->nChannelsInternal; ++n) {
     if (n == 0 || has_side) {
       const int condCoding = FrameIndex <= 0                           ? 0
-                             : lostFlag == 2                           ? channel_state[n]->LBRR_flags[FrameIndex - 1] ? 2 : 0
+                             : lostFlag == 2                           ? ((channel_state[n]->LBRR_flags >> (FrameIndex - 1)) & 1) ? 2 : 0
                              : n > 0 && psDec->prev_decode_only_middle ? 1
                                                                        : 2;
       silk_decode_frame(channel_state[n], psRangeDec, &samplesOut1_tmp[n][2], lostFlag, condCoding);
@@ -15620,7 +15607,7 @@ static void capture_sealed_silk_frame(silk_lbrr_channel_state& side, int frame, 
     return;
   side.indices[frame] = indices;
   std::copy_n(pulses, silk_max_frame_length, side.pulses[frame].data());
-  side.flags[frame] = 1;
+  side.flags |= 1 << frame;
   if (frame == 2) {
     side.sealed.range = encoder.rng;
     side.sealed.bits = ec_tell(&encoder);
@@ -15683,12 +15670,11 @@ static int replace_sealed_silk_backup(OpusEncoder* st, unsigned char* data, int 
     const bool empty_packet = fec && bytes == 2 && st->rangeFinal == 0 && data[0] == (11 << 3) && data[1] == 0 &&
                               encoder->lbrr->frames_per_packet == 3 && encoder->lbrr->channels_in_packet == 1;
     saved.vad_code = empty_packet ? silk_sealed_omitted : opus_uint8{};
-    side.flags.fill(0);
+    side.flags = 0;
     return bytes;
   }
-  const bool captured = side.flags[0] && side.flags[1] && side.flags[2] && saved.range == st->rangeFinal &&
-                        saved.bits + 17 > (bytes - 1) * 8;
-  side.flags.fill(0);
+  const bool captured = side.flags == 7 && saved.range == st->rangeFinal && saved.bits + 17 > (bytes - 1) * 8;
+  side.flags = 0;
   if (!captured) {
     saved.vad_code = 0;
     return bytes;
@@ -15814,53 +15800,48 @@ static void silk_init_encoder(silk_encoder_state_FLP* psEnc) {
   vad.counter = 15;
 }
 
-static void silk_encode_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP* states, const silk_EncControlStruct& control,
-                                     ec_enc* range_encoder, std::array<int, celt_max_channels>& packet_has_lbrr, bool price, bool sparse_padding = false) {
+static int silk_encode_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP* states, const silk_EncControlStruct& control,
+                                    ec_enc* range_encoder, bool price, bool sparse_padding = false) {
   auto& lbrr = *encoder->lbrr;
   const int frames = states[0].sCmn.nFramesPerPacket;
   if ((lbrr.frames_per_packet != 0 && lbrr.frames_per_packet != frames) ||
-      (lbrr.channels_in_packet != 0 && lbrr.channels_in_packet != control.nChannelsInternal)) {
-    for (int channel_index = 0; channel_index < control.nChannelsInternal; ++channel_index)
-      packet_has_lbrr[static_cast<std::size_t>(channel_index)] = 0;
-  } else {
+      (lbrr.channels_in_packet != 0 && lbrr.channels_in_packet != control.nChannelsInternal))
+    return 0;
+  int coded_channels = 0;
+  for (int channel_index = 0; channel_index < control.nChannelsInternal; ++channel_index) {
+    const int symbol = lbrr.channels[static_cast<std::size_t>(channel_index)].flags;
+    coded_channels |= (symbol != 0) << channel_index;
+    if (symbol != 0 && frames > 1) {
+      const auto* icdf = frames == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data();
+      ec_enc_icdf(range_encoder, symbol - 1, icdf, 8);
+    }
+  }
+  for (int frame = 0; frame < frames; ++frame) {
     for (int channel_index = 0; channel_index < control.nChannelsInternal; ++channel_index) {
       auto& channel = lbrr.channels[static_cast<std::size_t>(channel_index)];
-      int symbol = 0;
-      for (int frame = 0; frame < frames; ++frame) {
-        symbol |= channel.flags[static_cast<std::size_t>(frame)] << frame;
+      if (!((channel.flags >> frame) & 1)) {
+        continue;
       }
-      packet_has_lbrr[static_cast<std::size_t>(channel_index)] = symbol != 0;
-      if (symbol != 0 && frames > 1) {
-        const auto* icdf = frames == 2 ? silk_LBRR_flags_2_iCDF.data() : silk_LBRR_flags_3_iCDF.data();
-        ec_enc_icdf(range_encoder, symbol - 1, icdf, 8);
+      if (control.nChannelsInternal == 2 && channel_index == 0) {
+        silk_stereo_process_side_info<true>(range_encoder, encoder->sStereo.predIx[static_cast<std::size_t>(frame)], ((lbrr.channels[1].flags >> frame) & 1) != 0, encoder->sStereo.mid_only_flags[static_cast<std::size_t>(frame)]);
       }
-    }
-    for (int frame = 0; frame < frames; ++frame) {
-      for (int channel_index = 0; channel_index < control.nChannelsInternal; ++channel_index) {
-        auto& channel = lbrr.channels[static_cast<std::size_t>(channel_index)];
-        if (!channel.flags[static_cast<std::size_t>(frame)]) {
-          continue;
-        }
-        if (control.nChannelsInternal == 2 && channel_index == 0) {
-          silk_stereo_process_side_info<true>(range_encoder, encoder->sStereo.predIx[static_cast<std::size_t>(frame)], lbrr.channels[1].flags[static_cast<std::size_t>(frame)] != 0, encoder->sStereo.mid_only_flags[static_cast<std::size_t>(frame)]);
-        }
-        const int cond_coding = frame > 0 && channel.flags[static_cast<std::size_t>(frame - 1)] ? 2 : 0;
-        auto& state = states[channel_index].sCmn;
-        auto& indices = channel.indices[static_cast<std::size_t>(frame)];
-        const int zero_padding_blocks = frames == 1 && (channel.enabled & 8) ? 3 : sparse_padding && frame == 2 ? 1
-                                                                                                                : 0;
-        auto* coded_pulses = channel.pulses[static_cast<std::size_t>(frame)].data();
-        silk_entropy_context context{state};
-        if (price) {
-          silk_encode_indices_and_pulses(&context, std::as_const(indices), range_encoder, cond_coding, coded_pulses, true, zero_padding_blocks);
-        } else {
-          silk_encode_indices_and_pulses(&context, indices, range_encoder, cond_coding, coded_pulses, true, zero_padding_blocks);
-          state.ec_prevLagIndex = context.ec_prevLagIndex;
-          state.ec_prevSignalType = context.ec_prevSignalType;
-        }
+      const int cond_coding = frame > 0 && ((channel.flags >> (frame - 1)) & 1) ? 2 : 0;
+      auto& state = states[channel_index].sCmn;
+      auto& indices = channel.indices[static_cast<std::size_t>(frame)];
+      const int zero_padding_blocks = frames == 1 && (channel.enabled & 8) ? 3 : sparse_padding && frame == 2 ? 1
+                                                                                                              : 0;
+      auto* coded_pulses = channel.pulses[static_cast<std::size_t>(frame)].data();
+      silk_entropy_context context{state};
+      if (price) {
+        silk_encode_indices_and_pulses(&context, std::as_const(indices), range_encoder, cond_coding, coded_pulses, true, zero_padding_blocks);
+      } else {
+        silk_encode_indices_and_pulses(&context, indices, range_encoder, cond_coding, coded_pulses, true, zero_padding_blocks);
+        state.ec_prevLagIndex = context.ec_prevLagIndex;
+        state.ec_prevSignalType = context.ec_prevSignalType;
       }
     }
   }
+  return coded_channels;
 }
 
 static bool silk_fund_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP* states, const silk_EncControlStruct& control,
@@ -15877,8 +15858,7 @@ static bool silk_fund_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP
   ec_enc_icdf(&price, 0, icdf.data(), 8);
   const int start = ec_tell(&price);
   const int start_frac = ec_tell_frac(&price);
-  std::array<int, celt_max_channels> flags{};
-  silk_encode_pending_lbrr(encoder, states, control, &price, flags, true);
+  silk_encode_pending_lbrr(encoder, states, control, &price, true);
   const int fractional_cost = ec_tell_frac(&price) - start_frac;
   const int integer_cost = ec_tell(&price) - start;
   const int bytes = (fractional_cost + 63) / 64;
@@ -15901,9 +15881,7 @@ static auto silk_pack_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP
       states[0].sCmn.frame_length != 320 || states[0].sCmn.nb_subfr != 4)
     return {};
   auto& channel = queued.channels[0];
-  if (!std::all_of(channel.flags.begin(), channel.flags.end(), [](opus_int8 flag) {
-        return flag != 0;
-      }))
+  if (channel.flags != 7)
     return {};
   int total_pulse_magnitude = 0;
   for (const auto& frame : channel.pulses)
@@ -15973,25 +15951,23 @@ static auto silk_pack_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP
   return {true, pad};
 }
 
-static int silk_encode_previous_lbrr(silk_encoder* encoder, silk_encoder_state_FLP* states, const silk_EncControlStruct& control, ec_enc* range_encoder, std::array<int, celt_max_channels>& packet_has_lbrr) {
+static int silk_encode_previous_lbrr(silk_encoder* encoder, silk_encoder_state_FLP* states, const silk_EncControlStruct& control, ec_enc* range_encoder, int& packet_has_lbrr) {
   auto& lbrr = *encoder->lbrr;
   const int frames = states[0].sCmn.nFramesPerPacket;
   const int original_average_bits = lbrr.average_bits;
   const auto packed_lbrr = silk_pack_pending_lbrr(encoder, states, control);
   const int start_bits = ec_tell(range_encoder);
-  silk_encode_pending_lbrr(encoder, states, control, range_encoder, packet_has_lbrr, false, packed_lbrr.pad);
+  packet_has_lbrr = silk_encode_pending_lbrr(encoder, states, control, range_encoder, false, packed_lbrr.pad);
   auto& saved = lbrr.channels[1].sealed;
   const auto& common = states[0].sCmn;
   if (encoder->nChannelsAPI == 1 && control.nChannelsInternal == 1 && frames == 3 && common.fs_kHz == 16 &&
-      common.frame_length == silk_max_frame_length && common.nb_subfr == 4 && packet_has_lbrr[0] && !range_encoder->error &&
+      common.frame_length == silk_max_frame_length && common.nb_subfr == 4 && (packet_has_lbrr & 1) && !range_encoder->error &&
       (saved.vad_code & silk_sealed_omitted) == silk_sealed_omitted) {
     const auto& channel = lbrr.channels[0];
-    const int mask = channel.flags[0] | channel.flags[1] << 1 | channel.flags[2] << 2;
-    store_sealed_silk_frames(saved, channel, mask, static_cast<opus_uint8>(silk_sealed_omitted | mask));
+    store_sealed_silk_frames(saved, channel, channel.flags, static_cast<opus_uint8>(silk_sealed_omitted | channel.flags));
   }
-  for (auto& channel : lbrr.channels) {
-    channel.flags.fill(0);
-  }
+  for (auto& channel : lbrr.channels)
+    channel.flags = 0;
   const int current_bits = ec_tell(range_encoder) - start_bits;
   lbrr.average_bits = current_bits < 10 ? 0 : lbrr.average_bits < 10 ? current_bits
                                                                      : (lbrr.average_bits + current_bits) / 2;
@@ -16280,13 +16256,13 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
   if (!protect_quiet && psEnc->sCmn.speech_activity_Q8 <= fixed_q<8>(0.3f)) {
     return;
   }
-  lbrr->flags[frame] = 1;
+  lbrr->flags |= 1 << frame;
   lbrr->indices[frame] = original_indices;
   auto& indices = lbrr->indices[frame];
   if (indices.signalType == 0) {
     indices.signalType = 1;
   }
-  const bool conditional_lbrr = frame > 0 && lbrr->flags[frame - 1] != 0;
+  const bool conditional_lbrr = frame > 0 && ((lbrr->flags >> (frame - 1)) & 1) != 0;
   const auto* starting_history = conditional_lbrr ? &lbrr->nsq : &pre_frame_nsq;
   auto model_gain_index = conditional_lbrr ? silk_lbrr_model_gain_index(lbrr->nsq.prev_gain_Q16) : original_last_gain_index;
   if (!conditional_lbrr)
@@ -17643,7 +17619,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
       regular_lbrr_indices.signalType = 1;
     const bool regular_lbrr_compatible = psEnc->sCmn.indices.signalType == 2 || (condCoding == 0 && lower.id < 0);
     if (reconstructed_lbrr && psEnc->sCmn.nFramesPerPacket == 1 && psEnc->sCmn.nb_subfr == 4 &&
-        regular_lbrr_compatible && psEnc->sCmn.dtx_omitted == 0 && lbrr->flags[0] &&
+        regular_lbrr_compatible && psEnc->sCmn.dtx_omitted == 0 && (lbrr->flags & 1) &&
         !std::equal(lbrr_samples, lbrr_samples + lbrr_fl, lbrr->nsq.xq + lbrr_ltp - lbrr_fl) &&
         silk_lbrr_frame_cost_less(psEnc->sCmn, regular_lbrr_indices, frame_pulses.data(),
                                   lbrr->indices[0], lbrr->pulses[0].data())) {
@@ -17722,7 +17698,7 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
     auto& lbrr = psEnc->lbrr->channels[static_cast<std::size_t>(n)];
     headroom_pending = headroom_pending || (lbrr.enabled & 3) == 2;
     if (state_Fxx[n].sCmn.first_frame_after_reset || duration_changed) {
-      lbrr.flags.fill(0);
+      lbrr.flags = 0;
     }
     const int previously_enabled = encControl->LBRR_coded ? (lbrr.enabled & 3) == 1 : (lbrr.enabled & 3) == 2;
     lbrr.enabled = (lbrr.enabled & 4) | (prefillFlag ? 0 : encControl->LBRR_coded                ? 1
@@ -17744,8 +17720,7 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
   const int nSamplesToBufferMax = 10 * nBlocksOf10ms * state_Fxx[0].sCmn.fs_kHz;
   std::array<opus_int16, 4 * silk_max_resampler_batch_size> resampler_input_storage;
   auto* buf = resampler_input_storage.data();
-  std::array<int, celt_max_channels> packet_has_lbrr{};
-  int coded_prefix_bits = 0;
+  int packet_has_lbrr = 0, coded_prefix_bits = 0;
   while (true) {
     int nSamplesToBuffer = std::min(state_Fxx[0].sCmn.frame_length, nSamplesToBufferMax);
     const bool blend_mono_resamplers = !stereo_coding && stereo_input && psEnc->nPrevChannelsInternal == 2 &&
@@ -17814,7 +17789,7 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
             static_cast<opus_uint8>(256 - (256 >> ((state_Fxx[0].sCmn.nFramesPerPacket + 1) * encControl->nChannelsInternal))), 0};
         if (psEnc->lbrr != nullptr && headroom_pending && !silk_fund_pending_lbrr(psEnc, state_Fxx, *encControl, funding)) {
           for (auto& channel : psEnc->lbrr->channels)
-            channel.flags.fill(0);
+            channel.flags = 0;
         }
         ec_enc_icdf(psRangeEnc, 0, icdf.data(), 8);
         if (psEnc->lbrr != nullptr) {
@@ -17823,7 +17798,7 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
             psEnc->lbrr->average_bits = 0;
           if (funding != nullptr && funding->generate) {
             for (int channel = 0; channel < encControl->nChannelsInternal; ++channel) {
-              if (!packet_has_lbrr[static_cast<std::size_t>(channel)]) {
+              if (!((packet_has_lbrr >> channel) & 1)) {
                 auto& lbrr_channel = psEnc->lbrr->channels[static_cast<std::size_t>(channel)];
                 if (headroom_pending)
                   lbrr_channel.gain_increase = 7;
@@ -17931,7 +17906,7 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
             flags |= state_Fxx[n].sCmn.VAD_flags[i];
           }
           flags = wrap_shift_left(flags, 1);
-          flags |= packet_has_lbrr[static_cast<std::size_t>(n)];
+          flags |= (packet_has_lbrr >> n) & 1;
         }
         ec_enc_patch_initial_bits(psRangeEnc, flags, (state0.nFramesPerPacket + 1) * encControl->nChannelsInternal);
         if (funding != nullptr && funding->reserved_bytes > 0) {
