@@ -2488,7 +2488,7 @@ static void silk_PLC_Reset(silk_decoder_state* psDec) {
   psDec->sPLC.subfr_length = 20;
   psDec->sPLC.nb_subfr = 2;
 }
-static void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected = false);
+static void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, bool allow_low_activity_collapse, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected = false);
 constexpr int silk_ltp_order = 5;
 constexpr int silk_ltp_matrix_values = silk_ltp_order * (silk_ltp_order + 1) / 2;
 constexpr int silk_ltp_row_offset(int row) noexcept {
@@ -13661,6 +13661,7 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
 }
 
 constexpr std::array<opus_int32, 4> silk_vad_noise_level_bias{50, 25, 16, 12};
+constexpr opus_int32 silk_vad_initial_counter = 15;
 
 constexpr std::array<opus_int16, 4> tiltWeights{30000, 6000, -12000, -12000};
 static void silk_VAD_GetNoiseLevels(std::span<const opus_int32, 4> pX, silk_VAD_state* psSilk_VAD) {
@@ -14841,7 +14842,7 @@ static void silk_stereo_quant_pred(std::span<opus_int32, 2> pred_Q13, silk_stere
   silk_stereo_dequant_pred(ix, pred_Q13.data());
 }
 
-void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected) {
+void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, bool allow_low_activity_collapse, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected) {
   if (!projected) {
     for (int n = 0; n < frame_length; n++) {
       const opus_int32 left = x1[n], right = x2[n];
@@ -14888,7 +14889,7 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
     return silk_mul_wb(silk_stereo_frac_q16(current_amp_Q0), state->smth_width_Q14) < threshold;
   };
   const bool collapse_width = !toMono && preserve_stereo != silk_preserve_stereo_force &&
-                              ((prev_speech_act_Q8 < 32 && total_rate_bps > 20000 && total_rate_bps < 28000) ||
+                              ((allow_low_activity_collapse && prev_speech_act_Q8 < 32 && total_rate_bps > 20000 && total_rate_bps < 28000) ||
                                8 * total_rate_bps < (was_mid_only ? 13 : 12) * min_mid_rate_bps ||
                                residual_is_small());
   width_Q14 = toMono ? 0 : !collapse_width && state->smth_width_Q14 > fixed_q<14>(0.95) ? 1 << 14
@@ -15226,7 +15227,7 @@ static void silk_init_encoder(silk_encoder_state_FLP* psEnc) {
     vad.inv_NL[b] = static_cast<opus_int32>(0x7FFFFFFF / vad.NL[b]);
     vad.NrgRatioSmth_Q8[b] = 25600;
   }
-  vad.counter = 15;
+  vad.counter = silk_vad_initial_counter;
 }
 
 static int silk_encode_pending_lbrr(silk_encoder* encoder, silk_encoder_state_FLP* states, const silk_EncControlStruct& control,
@@ -17152,9 +17153,11 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
       opus_int32 MStargetRates_bps[2];
       const int frame_index = state0.nFramesEncoded;
       if (stereo_coding) {
+        // Until the mid VAD has run since init, speech_activity_Q8 is its zero initializer, not observed inactivity. Prefill keeps the collapse.
+        const bool allow_low_activity_collapse = prefillFlag != 0 || state0.sVAD.counter != silk_vad_initial_counter;
         silk_stereo_LR_to_MS(&psEnc->sStereo, &input_buffers[0].data()[2], &input_buffers[1].data()[2], psEnc->sStereo.predIx[frame_index],
                              &psEnc->sStereo.mid_only_flags[frame_index], MStargetRates_bps, TargetRate_bps, state0.speech_activity_Q8,
-                             encControl->toMono, encControl->preserveStereo, state0.fs_kHz, state0.frame_length, projected);
+                             allow_low_activity_collapse, encControl->toMono, encControl->preserveStereo, state0.fs_kHz, state0.frame_length, projected);
         if (psEnc->sStereo.mid_only_flags[frame_index] == 0) {
           if (psEnc->prev_decode_only_middle == 1) {
             silk_reset_coding_state(&state_Fxx[1]);
