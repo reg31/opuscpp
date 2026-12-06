@@ -163,7 +163,7 @@ void rate_change_retention() {
   expanded = st.advance(true, -1, 960, 20);
   applied = std::min(std::max(floor, expanded), 20);
   assert(applied == 15);
-  st.reset();
+  st = {};
   assert(st.active_samples == 0 && st.remaining[15 - 14] == 0);
   std::puts("rate_change_retention PASS");
 }
@@ -173,7 +173,7 @@ void resets() {
   Model m;
   for (int f = 0; f < 30; ++f)
     step(st, m, true, 18, 960, 20);
-  st.reset();
+  st = {};
   m.reset();
   assert(st.active_samples == 0 && st.last_frame_samples == 0);
   for (int i = 0; i < 7; ++i)
