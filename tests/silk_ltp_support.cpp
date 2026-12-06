@@ -26,7 +26,8 @@ static int check_support(int fs_khz, int subframes, int changed_sample, bool joi
   std::array<float, 20> cross{};
   std::array<int, 4> lags{};
   lags.fill(4 * fs_khz);
-  silk_find_LTP_FLP(covariance.data(), cross.data(), residual.data() + history, lags.data(), samples, subframes);
+  std::array<double, silk_max_subfr_length + silk_ltp_order - 1> basis_storage{};
+  silk_find_LTP_FLP(covariance.data(), cross.data(), residual.data() + history, lags.data(), samples, subframes, basis_storage.data());
   const float inverse_energy = 1.0f / static_cast<float>(64 * energy_units);
   const float expected_covariance = static_cast<float>(64 * samples) * inverse_energy;
   const float expected_cross = static_cast<float>(64 * cross_units) * inverse_energy;
@@ -58,7 +59,8 @@ static int check_packed_order() {
   const std::array lags{pitch, pitch, 0, 0};
   std::array<float, 2 * 15> matrix;
   std::array<float, 2 * 5> cross;
-  silk_find_LTP_FLP(matrix.data(), cross.data(), residual, lags.data(), length, 2);
+  std::array<double, silk_max_subfr_length + silk_ltp_order - 1> basis_storage{};
+  silk_find_LTP_FLP(matrix.data(), cross.data(), residual, lags.data(), length, 2, basis_storage.data());
   for (int subframe = 0; subframe < 2; ++subframe) {
     const int start = subframe * length;
     float target_energy = 0.0f;
