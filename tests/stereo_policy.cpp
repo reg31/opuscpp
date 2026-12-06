@@ -128,7 +128,7 @@ int main() {
       }
       mid_only = 0;
       rates[0] = rates[1] = 0;
-      silk_stereo_LR_to_MS(&st, x1.data() + 2, x2.data() + 2, ix, &mid_only, rates, 40000, 100, 0, 0, 16, 160);
+      silk_stereo_LR_to_MS(&st, x1.data() + 2, x2.data() + 2, ix, &mid_only, rates, 40000, 100, true, 0, 0, 16, 160);
     }
     if (mid_only != 0 || rates[1] <= 0) {
       std::cout << "stereo_width_regression=FAIL mid_only=" << static_cast<int>(mid_only) << " side_rate=" << rates[1] << std::endl;
