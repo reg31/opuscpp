@@ -34,12 +34,14 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Workload | Encode ratios | Decode ratios |
 |---|---:|---:|
-| AUDIO | 1.19x to 1.29x | 1.33x to 2.25x |
-| Speech and FEC60 | 1.09x to 1.35x | 1.60x to 2.16x |
+| AUDIO | 1.18x to 1.28x | 1.35x to 2.45x |
+| Speech and FEC60 | 1.06x to 1.37x | 1.58x to 2.09x |
 
 [Durations, ratios and payload rates](speed_vs_official_intrinsics_60s.csv) · [Encode](encode_speed_vs_official.csv) · [Decode](decode_speed_vs_official.csv) · [Speech and FEC60 data](voice_speed_vs_official.csv).
 
-Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.107x for Hazel and 1.081x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
+Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.072x for Hazel and 1.102x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
+
+The focused A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% decoder CPU time across the two link orders, compared with the source before the stride-4 refinement. [Native recheck and control](speed_run_metadata.json).
 
 [Denoiser timing](voice_denoise_timing.csv) · [Raw timing samples](run_metadata.json).
 
@@ -47,14 +49,14 @@ Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three
 
 | State | Private bytes/instance | Working-set bytes/instance | Official API bytes |
 |---|---:|---:|---:|
-| current_encoder_ch1 | 21344 | 21664 | Not exposed |
-| official_encoder_ch1 | 31952 | 31920 | 31668 |
-| current_decoder_ch1 | 10576 | 10080 | Not exposed |
-| official_decoder_ch1 | 18400 | 18560 | 18468 |
+| current_encoder_ch1 | 21392 | 21680 | Not exposed |
+| official_encoder_ch1 | 31824 | 31888 | 31668 |
+| current_decoder_ch1 | 10576 | 10096 | Not exposed |
+| official_decoder_ch1 | 18416 | 18576 | 18468 |
 | current_encoder_ch2 | 32064 | 32032 | Not exposed |
 | official_encoder_ch2 | 49072 | 48736 | 48684 |
-| current_decoder_ch2 | 18240 | 18352 | Not exposed |
-| official_decoder_ch2 | 27392 | 27264 | 27236 |
+| current_decoder_ch2 | 18256 | 18352 | Not exposed |
+| official_decoder_ch2 | 27408 | 27264 | 27236 |
 
 [Memory data](memory_vs_official.csv).
 
@@ -65,7 +67,7 @@ Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three
 | Object | Text bytes | Data bytes | BSS bytes | Total bytes |
 |---|---:|---:|---:|---:|
 | host | 419908 | 0 | 15136 | 435044 |
-| android | 393396 | 344 | 15120 | 408860 |
+| android | 392948 | 344 | 15120 | 408412 |
 
 [Object-size data](binary_size.csv).
 
