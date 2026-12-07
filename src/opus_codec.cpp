@@ -13338,14 +13338,28 @@ enum class silk_nsq_role : unsigned char {
   terminal_redundancy
 };
 
+// Only ARM64 Clang benefits from a separate four-state floating instantiation. Elsewhere the block stays a single
+// ordinary function that reads b.fixed in place; caching it in a register made the AVX2 search slower.
+#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__)
+#define OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION
+#endif
+
+#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
 template <bool floating = false>
+#endif
 #if defined(OPUSCPP_HAS_SIMD) && (defined(__GNUC__) || defined(__clang__))
 [[gnu::noinline]]
 #endif
 static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* psDelDec, int state_count, opus_int32* delayedGain_Q10, silk_nsq_role role,
                                    int subfr, int warping_Q16, int* smpl_buf_idx, int decisionDelay, bool float_environment = false) {
+#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
   const int N = floating ? 4 : state_count;
   const bool fixed = !floating && b.fixed;
+#else
+  constexpr bool floating = false;
+  const int N = state_count;
+  const bool& fixed = b.fixed;
+#endif
   const bool keep_ar = floating || role != silk_nsq_role::terminal_redundancy;
   auto* NSQ = b.NSQ;
   const int ar_order = b.ar_order;
@@ -13684,7 +13698,7 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
                                silk_pack_harm_shape_gain(prepared.harmonic[k]), prepared.low_frequency[k], Gains_Q16[k] >> 6,
                                subfr_length, psIndices->signalType, lag, prepared.tilt[k], Lambda_Q10, offset_Q10, psEncC->predictLPCOrder,
                                psEncC->shapingLPCOrder, fixed};
-#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__)
+#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
     if (float_environment) {
       silk_nsq_del_dec_block<true>(block, psDelDec.data(), N, delayedGain_Q10.data(), role, subfr++, psEncC->warping_Q16,
                                    &smpl_buf_idx, decisionDelay);
