@@ -2640,6 +2640,8 @@ struct OpusEncoder {
   int mode, prev_mode, prev_channels, prev_framesize, bandwidth, auto_bandwidth, silk_bw_switch, lightweight_voice_score_Q7,
       lightweight_music_score_Q7, lightweight_vad_score_Q7, lightweight_analysis_frames;
   int lightweight_harmonic_music_Q7, lightweight_high_z_tonal_Q7, audio_preprocess_mode, audio_preprocess_hold;
+  int centred_harmonic_music_Q7;
+  bool centred_counter_evidence, harmonic_lower_arm;
   int preprocess_filter_state;
   StereoWidthState width_mem;
   opus_val32 peak_signal_energy;
@@ -3035,6 +3037,31 @@ static void update_lightweight_voice_estimate(OpusEncoder* st, opus_val16 stereo
   const bool speech_activity = active && diff > .006f && diff < .12f && zcr > .018f && zcr < .18f && !sustained_harmonic;
   auto& harmonic_music = st->lightweight_harmonic_music_Q7;
   harmonic_music = track_score(harmonic_music, sustained_harmonic, 8, 104);
+  if (st->channels == 1 && st->application == OPUS_APPLICATION_AUDIO) {
+    // The same harmonic shape measured about the frame mean, used only by the mono music lower arm. A DC offset inflates the
+    // energy that normalises the (DC-free) derivative and hides zero crossings, and an exact constant passes as a perfect
+    // low-pass shape, so harmonic_music can saturate on a DC pedestal alone.
+    double sum = 0;
+    for (int i = 0; i < raw_frame_size; ++i) {
+      sum += raw_pcm[i];
+    }
+    const double mean = sum / raw_frame_size;
+    double centred_energy = 0, diff_energy = 0;
+    int crossings = 0;
+    for (int i = 0; i < raw_frame_size; ++i) {
+      const double centred = raw_pcm[i] - mean;
+      centred_energy += centred * centred;
+      if (i != 0) {
+        const double delta = static_cast<double>(raw_pcm[i]) - raw_pcm[i - 1];
+        diff_energy += delta * delta;
+        crossings += (centred >= 0) != (raw_pcm[i - 1] - mean >= 0);
+      }
+    }
+    const bool centred_active = !frame_metrics.is_silence && centred_energy > 1e-7 * raw_frame_size;
+    const bool centred_shape = centred_active && diff_energy < .025 * (centred_energy + 1e-12) && crossings < .075 * (raw_frame_size - 1);
+    st->centred_harmonic_music_Q7 = track_score(st->centred_harmonic_music_Q7, centred_shape, 8, 104);
+    st->centred_counter_evidence = centred_active && !centred_shape;
+  }
   auto& high_z_tonal = st->lightweight_high_z_tonal_Q7;
   high_z_tonal = track_score(high_z_tonal, high_z, 4, high_z_tonal > 64 && st->bitrate_bps < 40000 ? 124 : 104);
   vad_score = track_score(vad_score, speech_activity, 4, 112);
@@ -3434,6 +3461,8 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   const bool stereo_policy_allowed = allow_stereo_policy(st, frame_size);
   const bool voip_style = st->application == OPUS_APPLICATION_VOIP;
   const bool first = st->prev_mode == 0;
+  const bool harmonic_lower_arm_held = st->harmonic_lower_arm && st->prev_mode == opus_mode_celt_only;
+  st->harmonic_lower_arm = false;
   if (!st->use_vbr) {
     const opus_int32 cbr_budget_bytes = (bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate) + 4) / 8;
     const auto cbr_bytes = std::min(cbr_budget_bytes, max_data_bytes);
@@ -3515,7 +3544,16 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
     threshold_requested_silk = st->mode == opus_mode_silk_only;
     const bool mature = st->lightweight_analysis_frames >= audio_preprocess_warmup_frames;
     if (!voip_style && mature && voice_est <= 16) {
-      st->mode = st->bitrate_bps >= 15000 ? opus_mode_celt_only : opus_mode_silk_only;
+      // Confident mono CBR music codes better in CELT from 12 kb/s once harmonic evidence measured about the frame mean
+      // confirms it. After this arm has entered it stays until active non-harmonic frames bring that evidence under 32; the
+      // hold needs the previous frame to be this arm's own CELT, so another CELT cause (a higher rate, caller capacity)
+      // never stands in for the entry. Stereo, loss-protected (SILK LBRR) and VBR streams (CELT spends the TOC byte above
+      // the request) keep 15 kb/s.
+      const bool mono_cbr = st->channels == 1 && !st->use_vbr && !(st->silk_mode.useInBandFEC && st->silk_mode.packetLossPercentage > 0);
+      const bool lower_arm = mono_cbr && (harmonic_lower_arm_held ? !(st->centred_counter_evidence && st->centred_harmonic_music_Q7 < 32)
+                                                                  : st->centred_harmonic_music_Q7 >= 64);
+      st->mode = st->bitrate_bps >= (lower_arm ? 12000 : 15000) ? opus_mode_celt_only : opus_mode_silk_only;
+      st->harmonic_lower_arm = lower_arm && st->mode == opus_mode_celt_only;
     }
     if (max_data_bytes < bitrate_to_bits_for_frame_rate(frame_rate > 50 ? 9000 : 6000, frame_rate) / 8) {
       st->mode = opus_mode_celt_only;
