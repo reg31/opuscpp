@@ -3680,8 +3680,10 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
                                                                                                      : 13000;
       if (st->bitrate_bps < hybrid_floor_bps) {
         st->bandwidth = std::min(st->bandwidth, 1103);
-      } else if (st->bandwidth <= 1103)
+      } else if (st->bandwidth <= 1103 &&
+                 !(first && frame_metrics.silent_input && frame_size <= st->Fs / 50 && !st->use_vbr && !st->use_dtx && !st->silk_mode.useInBandFEC)) {
         st->bandwidth = 1104;
+      }
     }
     st->bandwidth = clamp_detected_bandwidth(st->bandwidth, equiv_rate, false);
     if (frame_metrics.silent_input && st->prev_mode == opus_mode_silk_only && st->mode == opus_mode_silk_only &&
