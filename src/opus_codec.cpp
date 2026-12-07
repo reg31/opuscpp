@@ -6315,17 +6315,19 @@ static void compute_mdcts(int shortBlocks, celt_sig* in, celt_sig* out, int C, i
 }
 
 static double l1_metric(const celt_norm* tmp, int N, int LM, opus_val16 bias, const celt_norm* side = nullptr, opus_val32 L1 = 0, opus_val32 side_L1 = 0) {
-  for (int i = 0; i < N; i++) {
+  if (side == nullptr) {
+    for (int i = 0; i < N; ++i)
+      L1 += std::fabs(tmp[i]);
+    L1 += LM * bias * L1;
+    return L1;
+  }
+  for (int i = 0; i < N; ++i) {
     L1 += std::fabs(tmp[i]);
-    if (side != nullptr)
-      side_L1 += std::fabs(side[i]);
+    side_L1 += std::fabs(side[i]);
   }
   L1 += LM * bias * L1;
-  if (side != nullptr) {
-    side_L1 += LM * bias * side_L1;
-    return L1 == 0 || side_L1 == 0 ? static_cast<double>(L1) + side_L1 : static_cast<double>(L1) * side_L1;
-  }
-  return L1;
+  side_L1 += LM * bias * side_L1;
+  return L1 == 0 || side_L1 == 0 ? static_cast<double>(L1) + side_L1 : static_cast<double>(L1) * side_L1;
 }
 
 static inline std::array<opus_val32, 2> haar_pair(celt_norm* output, const celt_norm* input, int first_index, int second_index) {
@@ -6378,29 +6380,38 @@ static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X
   std::array<int, celt_default_nb_ebands> path0, path1;
   std::array<celt_norm, celt_max_band_samples> tmp, tmp_1, tmp_side, tmp_side_1;
   std::array<std::array<double, 4>, celt_default_nb_ebands> legal_cost;
+  struct basis_plan {
+    std::array<signed char, 4> state_level;
+    unsigned char legal_levels, last_legal_level;
+  };
+  static constexpr auto plans = [] {
+    std::array<std::array<basis_plan, 4>, 4> rows{};
+    for (int lm = 0; lm <= celt_max_lm; ++lm) {
+      for (int transient = 0; transient < 2; ++transient) {
+        for (int odd_width = 0; odd_width < 2; ++odd_width) {
+          auto& plan = rows[lm][2 * transient + odd_width];
+          for (int state = 0; state < (transient ? 4 : 2); ++state) {
+            const int tf = tf_select_table[lm][4 * transient + state];
+            const int level = transient ? (tf < 0 && odd_width ? 0 : tf)
+                                        : std::min(-tf, lm + (odd_width == 0));
+            plan.state_level[state] = static_cast<signed char>(level);
+            plan.legal_levels |= static_cast<unsigned char>(1U << (level + 1));
+            plan.last_legal_level = std::max(plan.last_legal_level, static_cast<unsigned char>(std::max(level, 0)));
+          }
+        }
+      }
+    }
+    return rows;
+  }();
+  const int legal_states = isTransient ? 4 : 2;
   int tf_select = 0;
   for (int i = 0; i < len; i++) {
     int k, N;
     double L1;
     N = (eband5ms[i + 1] - eband5ms[i]) << LM;
     const bool coupled = i < coupled_end;
-    std::array<int, 4> state_level{};
-    unsigned legal_levels = 0;
-    int last_legal_level = 0;
-    const int legal_states = isTransient ? 4 : 2;
-    {
-      for (int state = 0; state < legal_states; ++state) {
-        const int tf = tf_select_table[LM][4 * isTransient + state];
-        int level = isTransient ? tf : -tf;
-        if (level < 0 && ((N >> LM) & 1) != 0)
-          level = 0;
-        if (!isTransient)
-          level = std::min(level, static_cast<int>(std::countr_zero(static_cast<unsigned>(N))));
-        state_level[state] = level;
-        legal_levels |= 1u << (level + 1);
-        last_legal_level = std::max(last_legal_level, level);
-      }
-    }
+    const auto& [state_level, legal_levels, last_legal_level] =
+        plans[LM][2 * isTransient + ((N >> LM) & 1)];
     const auto record_legal_cost = [&](int level, double value) {
       if ((legal_levels & (1u << (level + 1))) == 0)
         return;
