@@ -283,6 +283,34 @@ inline bool finite_samples(const float* input, int count) noexcept {
   return true;
 }
 
+// Largest j in [0, top] with table[j] <= value. Preconditions: table is non-decreasing over
+// [0, max(top + 1, 7)], table[0] <= value and table[top + 1] > value. Scans 8-entry windows downward
+// from top, so a decrement below 8 costs one compare and one well-predicted branch.
+[[nodiscard]] inline int monotone_floor8(const std::uint32_t* table, int top, std::uint32_t value) noexcept {
+  int lo = std::max(0, top - 7);
+#if defined(OPUSCPP_SIMD_AVX2)
+  const auto bias = _mm256_set1_epi32(INT32_MIN);
+  const auto key = _mm256_xor_si256(_mm256_set1_epi32(static_cast<std::int32_t>(value)), bias);
+  for (;;) {
+    const auto entries = _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(table + lo)), bias);
+    const auto above = static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(entries, key))));
+    if (above != 0xffU)
+      return lo + 7 - std::popcount(above);
+    lo = std::max(0, lo - 8);
+  }
+#else
+  const auto key = vdupq_n_u32(value);
+  for (;;) {
+    const auto low = vreinterpretq_s32_u32(vcleq_u32(vld1q_u32(table + lo), key));
+    const auto high = vreinterpretq_s32_u32(vcleq_u32(vld1q_u32(table + lo + 4), key));
+    const int below = -vaddvq_s32(vaddq_s32(low, high));
+    if (below != 0)
+      return lo + below - 1;
+    lo = std::max(0, lo - 8);
+  }
+#endif
+}
+
 namespace nsq {
 #if defined(OPUSCPP_SIMD_AVX2)
 using Vector = __m128i;

@@ -5165,11 +5165,18 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
       p = row[k + 1];
       sign = -(index >= p);
       index -= p & sign;
+#if defined(OPUSCPP_HAS_SIMD)
+      // Row n stores U(n, j) for every j up to its limit (j < n mirrors U(j, n)), strictly increasing in j,
+      // with row[0] = 0 <= index < row[k + 1]; its floor entry is exactly where both scalar walks stop.
+      k = opuscpp_simd::monotone_floor8(row, k, index);
+      p = row[k];
+#else
       if (row[n] > index) {
         for (k = n; (p = celt_pvq_row(static_cast<unsigned>(--k))[n]) > index;) {}
       } else {
         for (p = row[k]; p > index; p = row[--k]) {}
       }
+#endif
     } else {
       const int limit = std::max(2, k);
       const auto* lower = celt_pvq_row(static_cast<unsigned>(k)) + n;
