@@ -1,12 +1,12 @@
 {
-  "source_commit": "b67575de140ec5fd0d9f9f4db1cb7e7ba0eeee7e",
-  "source_blob": "907d13d15ef4a9b760b9844c16d7b078b17b3687",
-  "source_sha256": "9d95743b8483cd97d5a1d47caac998729c62d6c94cff534b948919757bca3fc2",
+  "source_commit": "e167b1fb79c0bb2cd078721ab05fe17615b6b044",
+  "source_blob": "7ea3f01a541dcf219716452b38bd5781b047da9d",
+  "source_sha256": "c9898bb77c7edda8864937bd34baaa7c83b73728199c926085ede43fcdec7b83",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
   "harness_sha256": "7c934cb1b7bfd959d5ffb51a01e62cad1b20bc90ab750c6608983343271268eb",
-  "binary_sha256": "8da2baeb98e27e9e668ac4ad443910ea25dd80ab33200bde4ba3850518031de8",
+  "binary_sha256": "a4ce8436f9f9ee3e38ca60d9f16cc0d6ad4c9a4ef30040e91185493666e49ef2",
   "application": "AUDIO",
   "channels": 2,
   "complexity": 10,
@@ -20,92 +20,92 @@
   "official_flags": "CMake Release -O2 -DNDEBUG with SIMD enabled; upstream AVX2 runtime selection",
   "fec60_focused_recheck": {
     "scope": "FEC60 at 24 kbps, same frozen Windows executable, inputs, affinity and priority",
-    "reason": "Initial encode ratios within 5% of official",
+    "reason": "Preplanned repeats of the two FEC60 cases examined for the prior encoding slowdown",
     "selection": "Headline medians retain the first complete suite. Focused repeats are reported separately.",
-    "source_commit": "b67575de140ec5fd0d9f9f4db1cb7e7ba0eeee7e",
-    "harness_sha256": "93147730cac561a79f39dfadb81aa35d7ac50fd87dfc67c1cca319a9c90087bc",
+    "source_commit": "e167b1fb79c0bb2cd078721ab05fe17615b6b044",
+    "harness_sha256": "24443ee014069a2ec390dc42b96d99e5a427af21f2d4a85054d937d8c8effa90",
     "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
     "cohorts": {
       "hazel": {
         "runs": [
           {
             "bitrate": "24000",
-            "encode_speedx": "0.971590",
-            "current_encode_ms": "152.635100",
-            "official_encode_ms": "148.298700",
+            "encode_speedx": "1.046219",
+            "current_encode_ms": "117.071900",
+            "official_encode_ms": "122.482800",
             "opuscpp_effective_kbps": "22.262500",
             "official_effective_kbps": "19.952976",
-            "decode_speedx": "2.008568",
-            "current_decode_ms": "6.886400",
-            "official_decode_ms": "13.831800"
+            "decode_speedx": "1.978474",
+            "current_decode_ms": "6.229600",
+            "official_decode_ms": "12.325100"
           },
           {
             "bitrate": "24000",
-            "encode_speedx": "1.031182",
-            "current_encode_ms": "136.259900",
-            "official_encode_ms": "140.508800",
+            "encode_speedx": "1.088577",
+            "current_encode_ms": "105.935400",
+            "official_encode_ms": "115.318800",
             "opuscpp_effective_kbps": "22.262500",
             "official_effective_kbps": "19.952976",
-            "decode_speedx": "1.995324",
-            "current_decode_ms": "6.843000",
-            "official_decode_ms": "13.654000"
+            "decode_speedx": "2.033228",
+            "current_decode_ms": "5.344900",
+            "official_decode_ms": "10.867400"
           },
           {
             "bitrate": "24000",
-            "encode_speedx": "1.025215",
-            "current_encode_ms": "141.631500",
-            "official_encode_ms": "145.202800",
+            "encode_speedx": "1.058869",
+            "current_encode_ms": "111.891000",
+            "official_encode_ms": "118.477900",
             "opuscpp_effective_kbps": "22.262500",
             "official_effective_kbps": "19.952976",
-            "decode_speedx": "1.517407",
-            "current_decode_ms": "9.122800",
-            "official_decode_ms": "13.843000"
+            "decode_speedx": "1.929980",
+            "current_decode_ms": "5.756900",
+            "official_decode_ms": "11.110700"
           }
         ],
-        "mean_encode_ratio": 1.009329,
-        "mean_decode_ratio": 1.840433,
-        "encode_wins": 2,
+        "mean_encode_ratio": 1.064555,
+        "mean_decode_ratio": 1.9805606666666666,
+        "encode_wins": 3,
         "decode_wins": 3
       },
       "david": {
         "runs": [
           {
             "bitrate": "24000",
-            "encode_speedx": "0.988081",
-            "current_encode_ms": "127.822800",
-            "official_encode_ms": "126.299300",
+            "encode_speedx": "1.070376",
+            "current_encode_ms": "100.260100",
+            "official_encode_ms": "107.316000",
             "opuscpp_effective_kbps": "21.187755",
             "official_effective_kbps": "19.123129",
-            "decode_speedx": "2.295633",
-            "current_decode_ms": "5.859300",
-            "official_decode_ms": "13.450800"
+            "decode_speedx": "2.271965",
+            "current_decode_ms": "4.827100",
+            "official_decode_ms": "10.967000"
           },
           {
             "bitrate": "24000",
-            "encode_speedx": "1.049117",
-            "current_encode_ms": "117.782900",
-            "official_encode_ms": "123.568000",
+            "encode_speedx": "1.066041",
+            "current_encode_ms": "91.745700",
+            "official_encode_ms": "97.804700",
             "opuscpp_effective_kbps": "21.187755",
             "official_effective_kbps": "19.123129",
-            "decode_speedx": "2.099071",
-            "current_decode_ms": "5.879600",
-            "official_decode_ms": "12.341700"
+            "decode_speedx": "1.985713",
+            "current_decode_ms": "4.710500",
+            "official_decode_ms": "9.353700"
           },
           {
             "bitrate": "24000",
-            "encode_speedx": "1.060818",
-            "current_encode_ms": "119.113400",
-            "official_encode_ms": "126.357600",
+            "encode_speedx": "1.077326",
+            "current_encode_ms": "93.790300",
+            "official_encode_ms": "101.042700",
             "opuscpp_effective_kbps": "21.187755",
             "official_effective_kbps": "19.123129",
-            "decode_speedx": "2.054771",
-            "current_decode_ms": "5.818800",
-            "official_decode_ms": "11.956300"
+            "decode_speedx": "2.099383",
+            "current_decode_ms": "4.649700",
+            "official_decode_ms": "9.761500"
           }
         ],
-        "mean_encode_ratio": 1.032672,
-        "mean_decode_ratio": 2.149825,
-        "encode_wins": 2,
+        "mean_encode_ratio": 1.0712476666666666,
+        "mean_decode_ratio": 2.1190203333333333,
+        "encode_wins": 3,
         "decode_wins": 3
       }
     }
@@ -115,145 +115,145 @@
       {
         "rate_bps": 16000,
         "lane": "encode",
-        "paired_ratio_median": 1.134088608971303,
-        "published_ratio_of_medians": 1.134086,
-        "wins": 9,
+        "paired_ratio_median": 1.1773621852072178,
+        "published_ratio_of_medians": 1.182589,
+        "wins": 8,
         "pairs": 9
       },
       {
         "rate_bps": 16000,
         "lane": "decode",
-        "paired_ratio_median": 2.4404878114009865,
-        "published_ratio_of_medians": 2.487146,
+        "paired_ratio_median": 2.165155940900099,
+        "published_ratio_of_medians": 2.050376,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 24000,
         "lane": "encode",
-        "paired_ratio_median": 1.2693578174831217,
-        "published_ratio_of_medians": 1.266288,
+        "paired_ratio_median": 1.2691315359670508,
+        "published_ratio_of_medians": 1.233836,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 24000,
         "lane": "decode",
-        "paired_ratio_median": 1.6769668049264053,
-        "published_ratio_of_medians": 1.658187,
+        "paired_ratio_median": 1.5788731135414327,
+        "published_ratio_of_medians": 1.567425,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 32000,
         "lane": "encode",
-        "paired_ratio_median": 1.1895432947308164,
-        "published_ratio_of_medians": 1.20279,
+        "paired_ratio_median": 1.2554861181168,
+        "published_ratio_of_medians": 1.248601,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 32000,
         "lane": "decode",
-        "paired_ratio_median": 1.5752276260270932,
-        "published_ratio_of_medians": 1.688003,
+        "paired_ratio_median": 1.5496202603122617,
+        "published_ratio_of_medians": 1.553841,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 48000,
         "lane": "encode",
-        "paired_ratio_median": 1.2248526807523203,
-        "published_ratio_of_medians": 1.286278,
+        "paired_ratio_median": 1.2439802394035475,
+        "published_ratio_of_medians": 1.224806,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 48000,
+        "lane": "decode",
+        "paired_ratio_median": 1.4690818390537903,
+        "published_ratio_of_medians": 1.549669,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 64000,
+        "lane": "encode",
+        "paired_ratio_median": 1.2589903513913068,
+        "published_ratio_of_medians": 1.25899,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 64000,
+        "lane": "decode",
+        "paired_ratio_median": 1.4293581314250425,
+        "published_ratio_of_medians": 1.444851,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 96000,
+        "lane": "encode",
+        "paired_ratio_median": 1.2267691086616876,
+        "published_ratio_of_medians": 1.255745,
         "wins": 8,
         "pairs": 9
       },
       {
-        "rate_bps": 48000,
-        "lane": "decode",
-        "paired_ratio_median": 1.3700898982007266,
-        "published_ratio_of_medians": 1.379366,
-        "wins": 9,
-        "pairs": 9
-      },
-      {
-        "rate_bps": 64000,
-        "lane": "encode",
-        "paired_ratio_median": 1.2833075375574843,
-        "published_ratio_of_medians": 1.275573,
-        "wins": 9,
-        "pairs": 9
-      },
-      {
-        "rate_bps": 64000,
-        "lane": "decode",
-        "paired_ratio_median": 1.5829658669727766,
-        "published_ratio_of_medians": 1.546987,
-        "wins": 9,
-        "pairs": 9
-      },
-      {
-        "rate_bps": 96000,
-        "lane": "encode",
-        "paired_ratio_median": 1.2558070453202181,
-        "published_ratio_of_medians": 1.26068,
-        "wins": 9,
-        "pairs": 9
-      },
-      {
         "rate_bps": 96000,
         "lane": "decode",
-        "paired_ratio_median": 1.512289932885906,
-        "published_ratio_of_medians": 1.493085,
+        "paired_ratio_median": 1.4522180009532257,
+        "published_ratio_of_medians": 1.494113,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 128000,
         "lane": "encode",
-        "paired_ratio_median": 1.321204718945177,
-        "published_ratio_of_medians": 1.322924,
+        "paired_ratio_median": 1.3004989303911099,
+        "published_ratio_of_medians": 1.326098,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 128000,
         "lane": "decode",
-        "paired_ratio_median": 1.3771468418288724,
-        "published_ratio_of_medians": 1.346912,
+        "paired_ratio_median": 1.3543860236706704,
+        "published_ratio_of_medians": 1.321798,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 192000,
         "lane": "encode",
-        "paired_ratio_median": 1.1785491322262456,
-        "published_ratio_of_medians": 1.210489,
+        "paired_ratio_median": 1.2130640454800843,
+        "published_ratio_of_medians": 1.232003,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 192000,
         "lane": "decode",
-        "paired_ratio_median": 1.430524598132139,
-        "published_ratio_of_medians": 1.466199,
+        "paired_ratio_median": 1.333881534604082,
+        "published_ratio_of_medians": 1.330771,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 256000,
         "lane": "encode",
-        "paired_ratio_median": 1.2440411700975083,
-        "published_ratio_of_medians": 1.247159,
-        "wins": 9,
+        "paired_ratio_median": 1.2418521941503557,
+        "published_ratio_of_medians": 1.195891,
+        "wins": 8,
         "pairs": 9
       },
       {
         "rate_bps": 256000,
         "lane": "decode",
-        "paired_ratio_median": 1.2888992930998102,
-        "published_ratio_of_medians": 1.329952,
-        "wins": 9,
+        "paired_ratio_median": 1.2040539155391554,
+        "published_ratio_of_medians": 1.228648,
+        "wins": 8,
         "pairs": 9
       }
     ],

@@ -2,6 +2,8 @@
 
 The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
 
+The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
+
 This directory contains portable test harnesses and benchmark documentation for `opuscpp`.
 
 ## Voice conditioning release regression
@@ -192,15 +194,15 @@ Both builds use `-O2 -DNDEBUG` with x86 SIMD enabled. Measurements use Windows M
 
 | Bitrate | Encode speed vs official | Decode speed vs official | opuscpp encode real-time | Official encode real-time | opuscpp decode real-time | Official decode real-time |
 |---:|---:|---:|---:|---:|---:|---:|
-| 16&nbsp;kbps | 1.134x | 2.487x | 251x | 221x | 2006x | 806x |
-| 24&nbsp;kbps | 1.266x | 1.658x | 263x | 207x | 1272x | 767x |
-| 32&nbsp;kbps | 1.203x | 1.688x | 257x | 214x | 1178x | 698x |
-| 48&nbsp;kbps | 1.286x | 1.379x | 243x | 189x | 865x | 627x |
-| 64&nbsp;kbps | 1.276x | 1.547x | 217x | 170x | 793x | 512x |
-| 96&nbsp;kbps | 1.261x | 1.493x | 173x | 137x | 604x | 405x |
-| 128&nbsp;kbps | 1.323x | 1.347x | 166x | 125x | 517x | 383x |
-| 192&nbsp;kbps | 1.210x | 1.466x | 137x | 113x | 436x | 297x |
-| 256&nbsp;kbps | 1.247x | 1.330x | 137x | 110x | 369x | 277x |
+| 16&nbsp;kbps | 1.183x | 2.050x | 337x | 285x | 2318x | 1131x |
+| 24&nbsp;kbps | 1.234x | 1.567x | 320x | 259x | 1447x | 923x |
+| 32&nbsp;kbps | 1.249x | 1.554x | 323x | 258x | 1508x | 970x |
+| 48&nbsp;kbps | 1.225x | 1.550x | 297x | 242x | 1216x | 785x |
+| 64&nbsp;kbps | 1.259x | 1.445x | 262x | 208x | 1034x | 716x |
+| 96&nbsp;kbps | 1.256x | 1.494x | 215x | 171x | 779x | 521x |
+| 128&nbsp;kbps | 1.326x | 1.322x | 202x | 153x | 628x | 475x |
+| 192&nbsp;kbps | 1.232x | 1.331x | 175x | 142x | 536x | 403x |
+| 256&nbsp;kbps | 1.196x | 1.229x | 168x | 141x | 460x | 374x |
 
 ## Quality metrics vs official Opus
 
@@ -266,15 +268,15 @@ Optional denoiser state: 76 bytes; state/bounds/reset coverage: 90 configuration
 
 | Bitrate | PESQ-style gain | ViSQOL-style gain | Encode overhead |
 |---:|---:|---:|---:|
-| 16&nbsp;kbps | +0.2806 | +0.1558 | -5.5% |
-| 24&nbsp;kbps | +0.3138 | +0.1631 | 14.0% |
-| 32&nbsp;kbps | +0.2796 | +0.1551 | 21.7% |
-| 48&nbsp;kbps | +0.2877 | +0.1596 | 8.3% |
-| 64&nbsp;kbps | +0.2667 | +0.1771 | 12.0% |
-| 96&nbsp;kbps | +0.2772 | +0.1913 | 8.3% |
-| 128&nbsp;kbps | +0.2801 | +0.1947 | 22.0% |
-| 192&nbsp;kbps | +0.2826 | +0.1971 | 9.1% |
-| 256&nbsp;kbps | +0.2833 | +0.1971 | -1.5% |
+| 16&nbsp;kbps | +0.2806 | +0.1558 | 2.6% |
+| 24&nbsp;kbps | +0.3138 | +0.1631 | 3.3% |
+| 32&nbsp;kbps | +0.2796 | +0.1551 | 8.0% |
+| 48&nbsp;kbps | +0.2877 | +0.1596 | -5.1% |
+| 64&nbsp;kbps | +0.2667 | +0.1771 | 16.4% |
+| 96&nbsp;kbps | +0.2772 | +0.1913 | 4.3% |
+| 128&nbsp;kbps | +0.2801 | +0.1947 | 10.3% |
+| 192&nbsp;kbps | +0.2826 | +0.1971 | 11.7% |
+| 256&nbsp;kbps | +0.2833 | +0.1971 | 4.1% |
 
 Sources: `metrics/voice_denoise_quality_voip.csv`, `metrics/voice_denoise_timing.csv`, `metrics/voice_denoise_boundary.csv`, and `metrics/voice_denoise_provenance.json`.
 
@@ -291,9 +293,9 @@ Memory uses 256 instances across three processes with FEC and denoising disabled
 
 | State | opuscpp | official Opus | Difference |
 |---:|---:|---:|---:|
-| Encoder mono | 21,328 B | 31,952 B | -33.2% |
+| Encoder mono | 21,392 B | 31,824 B | -32.8% |
 | Encoder stereo | 32,064 B | 49,072 B | -34.7% |
-| Decoder mono | 10,560 B | 18,384 B | -42.6% |
+| Decoder mono | 10,576 B | 18,416 B | -42.6% |
 | Decoder stereo | 18,240 B | 27,408 B | -33.5% |
 
 Source CSV:
@@ -304,5 +306,5 @@ Source CSV:
 
 | Build | Text | Data | Total measured image (text+data+bss) |
 |---:|---:|---:|---:|
-| Host MinGW GCC `-O2` | 419,264 B | 0 B | 434,400 B |
+| Host MinGW GCC `-O2` | 419,268 B | 0 B | 434,404 B |
 | Android arm64 Clang `-O2` | 393,604 B | 344 B | 409,068 B |
