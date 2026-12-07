@@ -3310,9 +3310,10 @@ struct multiframe_encode_params final {
   int lsb_depth;
   int redundancy, celt_to_silk, to_celt, prefill;
   opus_int32 equiv_rate, target_bits;
+  bool quiet_silk_first_pass;
 };
 
-static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, std::span<opus_res> stage_storage, opus_int16* body_bytes = nullptr, opus_int32 range_storage_bytes = 0);
+static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, std::span<opus_res> stage_storage, opus_int16* body_bytes = nullptr, opus_int32 range_storage_bytes = 0, bool quiet_silk_first_pass = false);
 [[nodiscard]] static auto encode_multiframe_packet(OpusEncoder* st, const opus_res* pcm, const int frame_size, unsigned char* data, const opus_int32 max_data_bytes, const multiframe_encode_params& params, const vbr_frame_budget& packet_budget) -> opus_int32 {
   const int enc_frame_size = st->mode != opus_mode_silk_only ? st->Fs / 50
                              : frame_size == 2 * st->Fs / 25 ? st->Fs / 25
@@ -3402,7 +3403,7 @@ template <std::size_t Capacity>
   }
   const auto ret =
       opus_encode_frame_native(st, pcm, frame_size, data, max_data_bytes, frame_budget.allocator_bits, frame_metrics, params.redundancy,
-                               params.celt_to_silk, params.prefill, params.equiv_rate, params.to_celt, false, 1, stage_storage, nullptr, range_storage_bytes);
+                               params.celt_to_silk, params.prefill, params.equiv_rate, params.to_celt, false, 1, stage_storage, nullptr, range_storage_bytes, params.quiet_silk_first_pass);
   commit_packet_budget(st, params.governed_vbr, ret, params.target_bits);
   return ret;
 }
@@ -3539,6 +3540,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
                                     ? std::min(voice_weight, 115 * 115)
                                     : voice_weight;
   bool threshold_requested_silk = false;
+  bool quiet_silk_first_pass = false;
   if (st->application == OPUS_APPLICATION_RESTRICTED_LOWDELAY) {
     st->mode = opus_mode_celt_only;
   } else {
@@ -3680,9 +3682,18 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
                                                                                                      : 13000;
       if (st->bitrate_bps < hybrid_floor_bps) {
         st->bandwidth = std::min(st->bandwidth, 1103);
-      } else if (st->bandwidth <= 1103 &&
-                 !(first && frame_metrics.silent_input && frame_size <= st->Fs / 50 && !st->use_vbr && !st->use_dtx && !st->silk_mode.useInBandFEC)) {
-        st->bandwidth = 1104;
+      } else if (st->bandwidth <= 1103) {
+        quiet_silk_first_pass = st->mode == opus_mode_silk_only && st->stream_channels == 1 && st->channels == 1 &&
+                   frame_size <= st->Fs / 50 && !st->use_vbr && !st->use_dtx && !st->silk_mode.useInBandFEC &&
+                   st->lightweight_analysis_frames >= audio_preprocess_hold_frames &&
+                   detected_bandwidth_limit > 0 && detected_bandwidth_limit <= 1104 &&
+                   voice_est >= 100 && st->lightweight_harmonic_music_Q7 < 80 &&
+                   st->peak_signal_energy < 0.0004f &&
+                   bitrate_to_bits_for_frame_rate(st->bitrate_bps -
+                       compute_silk_rate_for_hybrid(st->bitrate_bps, 1104, false, 1, false), frame_rate) <= 37;
+        if (!quiet_silk_first_pass && !(first && frame_metrics.silent_input && frame_size <= st->Fs / 50 &&
+                                       !st->use_vbr && !st->use_dtx && !st->silk_mode.useInBandFEC))
+          st->bandwidth = 1104;
       }
     }
     st->bandwidth = clamp_detected_bandwidth(st->bandwidth, equiv_rate, false);
@@ -3746,7 +3757,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   const opus_int32 requested_frame_bits =
       governed_vbr ? next_vbr_target_bits(st, frame_size) : bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate);
   const auto frame_budget = governed_vbr ? make_vbr_frame_budget(requested_frame_bits, st->vbr_budget_reservoir_bits) : vbr_frame_budget{.allocator_bits = 0, .max_bytes = max_data_bytes};
-  const multiframe_encode_params params{governed_vbr, lsb_depth, redundancy, celt_to_silk, to_celt, prefill, equiv_rate, requested_frame_bits};
+  const multiframe_encode_params params{governed_vbr, lsb_depth, redundancy, celt_to_silk, to_celt, prefill, equiv_rate, requested_frame_bits, quiet_silk_first_pass};
   if ((frame_size > st->Fs / 50 && (st->mode != opus_mode_silk_only)) || frame_size > 3 * st->Fs / 50) {
     return encode_multiframe_packet(st, pcm, frame_size, data, max_data_bytes, params, frame_budget);
   }
@@ -4047,7 +4058,7 @@ static bool opus_prepare_frame_highpass(OpusEncoder* st, silk_encoder* silk_enc,
   return false;
 }
 
-static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 orig_max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, std::span<opus_res> stage_storage, opus_int16* body_bytes, opus_int32 range_storage_bytes) {
+static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 orig_max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, std::span<opus_res> stage_storage, opus_int16* body_bytes, opus_int32 range_storage_bytes, bool quiet_silk_first_pass) {
   const auto history_samples = static_cast<std::size_t>(st->encoder_buffer * st->channels);
   copy_n_items(encoder_delay_buffer(st), history_samples, stage_storage.data());
   const bool emit_dtx = st->use_dtx && should_emit_dtx(st, metrics, frame_size);
@@ -4169,7 +4180,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
                                                                                                          : 16000;
       st->silk_mode.desiredInternalSampleRate = std::min(st->silk_mode.desiredInternalSampleRate, st->silk_mode.maxInternalSampleRate);
     }
-    st->silk_mode.useCBR = !st->use_vbr && st->mode != opus_mode_hybrid;
+    st->silk_mode.useCBR = !st->use_vbr && st->mode != opus_mode_hybrid && !quiet_silk_first_pass;
     st->silk_mode.packet_cbr = !st->use_vbr;
     st->silk_mode.maxBits = body_cap * 8;
     if (redundancy && redundancy_bytes >= 2) {
