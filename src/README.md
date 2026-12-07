@@ -1,5 +1,7 @@
 # Source API
 
+The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
+
 `src/` contains only the embeddable library:
 
 - `opus_codec.h` - public API declarations and constants.
@@ -23,7 +25,7 @@ from the Android NDK on AArch64. Use `-ffp-contract=off` when comparing
 floating-point results across builds.
 
 The current Windows AVX2 benchmark measures opuscpp ahead of pinned official Opus in
-17/17 encoding cases and 17/17 decoding cases. [Full benchmark
+15/17 encoding cases and 17/17 decoding cases. [Full benchmark
 results](../tests/metrics/README.md).
 
 Separate A9 Pro tests measured 4.13% / 4.66% / 4.05% less encoding CPU time for the NEON

@@ -1,9 +1,9 @@
 label,private_per_instance,working_set_per_instance,official_api_state_bytes
-current_encoder_ch1,18688.0,19104.0,
-official_encoder_ch1,31744.0,31888.0,31668
-current_decoder_ch1,8592.0,8336.0,
-official_decoder_ch1,18432.0,18560.0,18468
-current_encoder_ch2,28992.0,28864.0,
-official_encoder_ch2,48880.0,48736.0,48684
-current_decoder_ch2,17600.0,16224.0,
-official_decoder_ch2,27120.0,27264.0,27236
+current_encoder_ch1,21328.0,21680.0,
+official_encoder_ch1,31952.0,31936.0,31668
+current_decoder_ch1,10560.0,10096.0,
+official_decoder_ch1,18384.0,18560.0,18468
+current_encoder_ch2,32064.0,32032.0,
+official_encoder_ch2,49072.0,48736.0,48684
+current_decoder_ch2,18240.0,18352.0,
+official_decoder_ch2,27408.0,27264.0,27236
