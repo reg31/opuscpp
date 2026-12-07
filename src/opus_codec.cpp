@@ -6691,7 +6691,7 @@ static celt_glog celt_roex_demand_reduction(int start, int end, int band, const 
   return static_cast<celt_glog>(.5 * std::log2(excitation / (amplitude * amplitude)));
 }
 
-static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false) {
+static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr) {
   constexpr int nbEBands = celt_default_nb_ebands;
   const int start = st->start;
   const int end = st->end;
@@ -6804,6 +6804,56 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
       }
       offsets[i] = boost;
       tot_boost += boost * quanta;
+    }
+  }
+  if (C == 2 && start == 0 && source_energy != nullptr && effectiveBytes * 8 < (eband5ms[end] << LM) && st->prefilter_gain > .6f && (!st->vbr || st->vbr_count >= 20) && !isTransient && shapes != nullptr && tot_boost > 0) {
+    const auto quantum = [&](int band) {
+      const int width = C * (eband5ms[band + 1] - eband5ms[band]) << LM;
+      return std::min(width << 3, std::max(6 << 3, width));
+    };
+    const auto power = [&](int band) {
+      const auto left = source_energy[band], right = source_energy[nbEBands + band];
+      return std::min(left * left, right * right);
+    };
+    std::array<float, celt_default_nb_ebands> peaks;
+    peaks.fill(-1.f);
+    const auto peak = [&](int band) {
+      if (peaks[band] < 0.f) {
+        const int start_bin = eband5ms[band] << LM;
+        const int end_bin = eband5ms[band + 1] << LM;
+        const int stride = celt_short_mdct_size << LM;
+        float left = 0.f, right = 0.f;
+        for (int bin = start_bin; bin < end_bin; ++bin) {
+          left = std::max(left, std::abs(shapes[bin]));
+          right = std::max(right, std::abs(shapes[bin + stride]));
+        }
+        const auto weaker = std::min(left, right);
+        peaks[band] = weaker * weaker;
+      }
+      return peaks[band];
+    };
+    const auto demand = [&](int band) {
+      const auto local = power(band);
+      const auto leak = .20f * (band > start ? power(band - 1) : 0.f) +
+                        .08f * (band + 1 < end ? power(band + 1) : 0.f);
+      return peak(band) * std::max(0.f, local - leak) / (1 + offsets[band]);
+    };
+    int take = -1, give = -1;
+    float improvement = 0.f;
+    for (int b = start + 1; b < end; ++b) {
+      if (offsets[b] <= 0 || offsets[b - 1] <= 1 || quantum(b) != quantum(b - 1))
+        continue;
+      const auto receive = demand(b), donate = demand(b - 1);
+      const auto change = receive - 2.f * donate;
+      if (change > improvement) {
+        take = b - 1;
+        give = b;
+        improvement = change;
+      }
+    }
+    if (give >= 0) {
+      --offsets[take];
+      ++offsets[give];
     }
   }
   *tot_boost_ = tot_boost;
@@ -7781,7 +7831,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       ec_enc_bit_logp(enc, isTransient, 3);
     enable_tf_analysis = effectiveBytes >= 15 * C && !hybrid && st->complexity >= 2 && toneishness < .98f;
     maxDepth = dynalloc_analysis(st, bandLogE, bandLogE2, oldBandE, offsets.data(), isTransient, LM, effectiveBytes,
-                                 &tot_boost, C == 1 ? bandE : nullptr, common_source && !second_mdct && LM > 0);
+                                 &tot_boost, bandE, common_source && !second_mdct && LM > 0, freq);
   }
   auto* X = freq;
 
