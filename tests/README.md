@@ -1,5 +1,7 @@
 # Tests and Metrics
 
+The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
+
 This directory contains portable test harnesses and benchmark documentation for `opuscpp`.
 
 ## Voice conditioning release regression
@@ -190,15 +192,15 @@ Both builds use `-O2 -DNDEBUG` with x86 SIMD enabled. Measurements use Windows M
 
 | Bitrate | Encode speed vs official | Decode speed vs official | opuscpp encode real-time | Official encode real-time | opuscpp decode real-time | Official decode real-time |
 |---:|---:|---:|---:|---:|---:|---:|
-| 16&nbsp;kbps | 1.189x | 2.252x | 290x | 244x | 2021x | 897x |
-| 24&nbsp;kbps | 1.270x | 1.602x | 284x | 223x | 1257x | 784x |
-| 32&nbsp;kbps | 1.247x | 1.575x | 281x | 226x | 1230x | 781x |
-| 48&nbsp;kbps | 1.243x | 1.515x | 256x | 206x | 1012x | 668x |
-| 64&nbsp;kbps | 1.247x | 1.450x | 227x | 182x | 849x | 586x |
-| 96&nbsp;kbps | 1.275x | 1.437x | 187x | 146x | 651x | 453x |
-| 128&nbsp;kbps | 1.293x | 1.396x | 171x | 133x | 553x | 396x |
-| 192&nbsp;kbps | 1.239x | 1.347x | 150x | 121x | 460x | 341x |
-| 256&nbsp;kbps | 1.229x | 1.260x | 142x | 116x | 392x | 311x |
+| 16&nbsp;kbps | 1.134x | 2.487x | 251x | 221x | 2006x | 806x |
+| 24&nbsp;kbps | 1.266x | 1.658x | 263x | 207x | 1272x | 767x |
+| 32&nbsp;kbps | 1.203x | 1.688x | 257x | 214x | 1178x | 698x |
+| 48&nbsp;kbps | 1.286x | 1.379x | 243x | 189x | 865x | 627x |
+| 64&nbsp;kbps | 1.276x | 1.547x | 217x | 170x | 793x | 512x |
+| 96&nbsp;kbps | 1.261x | 1.493x | 173x | 137x | 604x | 405x |
+| 128&nbsp;kbps | 1.323x | 1.347x | 166x | 125x | 517x | 383x |
+| 192&nbsp;kbps | 1.210x | 1.466x | 137x | 113x | 436x | 297x |
+| 256&nbsp;kbps | 1.247x | 1.330x | 137x | 110x | 369x | 277x |
 
 ## Quality metrics vs official Opus
 
@@ -206,14 +208,14 @@ AUDIO quality proxies compare both encoders at complexity10 on the same six-seco
 
 | Bitrate | PESQ-style delta | ViSQOL-style delta | CELT proxy delta | opuscpp effective bitrate | official Opus effective bitrate |
 |---:|---:|---:|---:|---:|---:|
-| 16&nbsp;kbps | +0.5554 | +0.3132 | +0.9449 | 16.772 kbps | 17.065 kbps |
+| 16&nbsp;kbps | +0.5554 | +0.3132 | +0.9449 | 16.771 kbps | 17.065 kbps |
 | 24&nbsp;kbps | +0.6136 | +0.1478 | +0.4668 | 25.103 kbps | 25.229 kbps |
-| 32&nbsp;kbps | +0.5208 | +0.0905 | +0.2014 | 33.604 kbps | 33.613 kbps |
-| 48&nbsp;kbps | +0.6595 | +0.0648 | +0.0711 | 48.457 kbps | 48.560 kbps |
-| 64&nbsp;kbps | +0.6615 | +0.0498 | +0.0443 | 64.485 kbps | 64.613 kbps |
-| 96&nbsp;kbps | +0.3992 | +0.0383 | +0.0624 | 96.408 kbps | 96.697 kbps |
-| 128&nbsp;kbps | +0.2716 | +0.0293 | +0.0459 | 128.407 kbps | 128.759 kbps |
-| 192&nbsp;kbps | +0.0753 | +0.0182 | +0.0236 | 192.404 kbps | 192.900 kbps |
+| 32&nbsp;kbps | +0.5224 | +0.0940 | +0.1021 | 33.603 kbps | 33.613 kbps |
+| 48&nbsp;kbps | +0.6600 | +0.0649 | +0.0711 | 48.457 kbps | 48.560 kbps |
+| 64&nbsp;kbps | +0.6615 | +0.0497 | +0.0443 | 64.485 kbps | 64.613 kbps |
+| 96&nbsp;kbps | +0.3992 | +0.0383 | +0.0617 | 96.408 kbps | 96.697 kbps |
+| 128&nbsp;kbps | +0.2713 | +0.0293 | +0.0459 | 128.407 kbps | 128.759 kbps |
+| 192&nbsp;kbps | +0.0754 | +0.0182 | +0.0215 | 192.404 kbps | 192.900 kbps |
 | 256&nbsp;kbps | +0.0359 | +0.0139 | +0.0213 | 256.400 kbps | 256.737 kbps |
 
 ## VOIP quality metrics vs official Opus
@@ -222,10 +224,10 @@ VOIP uses a separate synthetic mono speech-like validation sample because its mo
 
 | Bitrate | PESQ-style delta | ViSQOL-style delta | CELT proxy delta | opuscpp effective bitrate | official Opus effective bitrate |
 |---:|---:|---:|---:|---:|---:|
-| 16&nbsp;kbps | +0.1914 | +0.0348 | +0.3313 | 15.693 kbps | 12.072 kbps |
+| 16&nbsp;kbps | +0.1911 | +0.0372 | +0.3349 | 15.675 kbps | 12.072 kbps |
 | 24&nbsp;kbps | +0.1772 | +0.0131 | +0.1009 | 24.167 kbps | 24.020 kbps |
 | 32&nbsp;kbps | +0.2084 | +0.0133 | +0.2772 | 32.188 kbps | 32.088 kbps |
-| 48&nbsp;kbps | +0.2927 | +0.0061 | +0.2382 | 48.221 kbps | 48.409 kbps |
+| 48&nbsp;kbps | +0.2925 | +0.0063 | +0.2383 | 48.221 kbps | 48.409 kbps |
 | 64&nbsp;kbps | +0.3821 | +0.0072 | +0.0142 | 64.253 kbps | 64.515 kbps |
 | 96&nbsp;kbps | +0.7488 | +0.0097 | +0.3960 | 96.153 kbps | 96.499 kbps |
 | 128&nbsp;kbps | +0.9389 | +0.0068 | +0.3929 | 128.112 kbps | 128.489 kbps |
@@ -240,9 +242,9 @@ Coverage includes the broad ladder, stereo/content holdouts, four mono speech re
 
 | Set | Comparisons | Negative PESQ-style | Negative ViSQOL-style | Negative CELT proxy |
 |---:|---:|---:|---:|---:|
-| Broad ladder | 99 | 6 | 9 | 20 |
-| Stereo/content holdouts | 30 | 7 | 2 | 6 |
-| Mono speech recordings | 36 | 0 | 0 | 0 |
+| Broad ladder | 99 | 3 | 6 | 9 |
+| Stereo/content holdouts | 30 | 2 | 5 | 10 |
+| Mono speech recordings | 36 | 0 | 0 | 3 |
 | Retained tonal stress | 9 | 0 | 0 | 0 |
 
 All signed deltas and effective bitrates are in [quality_broad.csv](metrics/quality_broad.csv).
@@ -253,26 +255,26 @@ The optional encoder denoiser targets sustained broadband noise in mono VOIP cap
 
 The on/off comparison uses mono speech mixed with sustained 6 dB white noise and is scored against clean speech after codec-delay alignment.
 
-The 15.5/20 kbps cases have PESQ-style gains +0.1725/+0.2049 and ViSQOL-style gains +0.1200/+0.1225. The boundary benchmark passes 25/25 rates.
+The 15.5/20 kbps cases have PESQ-style gains +0.2539/+0.3045 and ViSQOL-style gains +0.1597/+0.1674. The boundary benchmark passes 25/25 rates.
 
-Across 246 on/off comparisons covering 41 clean/noisy/content conditions at 6 rates, 27 have negative PESQ-style deltas, 34 negative ViSQOL-style deltas, and 41 negative CELT-proxy deltas. All 12 fields are retained in `metrics/voice_denoise_broad.csv`.
+Across 246 on/off comparisons covering 41 clean/noisy/content conditions at 6 rates, 39 have negative PESQ-style deltas, 38 negative ViSQOL-style deltas, and 52 negative CELT-proxy deltas. All 12 fields are retained in `metrics/voice_denoise_broad.csv`.
 
 
-Encode overhead includes downstream coding work; timings are medians of nine 60-second runs after one warm-up.
+Encode overhead includes downstream coding work. Timings are medians of five paired runs on the same 3.68-second input, alternating which setting runs first.
 
 Optional denoiser state: 76 bytes; state/bounds/reset coverage: 90 configurations.
 
 | Bitrate | PESQ-style gain | ViSQOL-style gain | Encode overhead |
 |---:|---:|---:|---:|
-| 16&nbsp;kbps | +0.1904 | +0.1264 | 7.5% |
-| 24&nbsp;kbps | +0.2198 | +0.1198 | 8.0% |
-| 32&nbsp;kbps | +0.2053 | +0.1211 | 7.5% |
-| 48&nbsp;kbps | +0.2175 | +0.1209 | 2.2% |
-| 64&nbsp;kbps | +0.2095 | +0.1308 | 6.4% |
-| 96&nbsp;kbps | +0.2113 | +0.1597 | 6.8% |
-| 128&nbsp;kbps | +0.2127 | +0.1576 | 6.6% |
-| 192&nbsp;kbps | +0.2155 | +0.1583 | 6.7% |
-| 256&nbsp;kbps | +0.2156 | +0.1595 | 5.6% |
+| 16&nbsp;kbps | +0.2806 | +0.1558 | -5.5% |
+| 24&nbsp;kbps | +0.3138 | +0.1631 | 14.0% |
+| 32&nbsp;kbps | +0.2796 | +0.1551 | 21.7% |
+| 48&nbsp;kbps | +0.2877 | +0.1596 | 8.3% |
+| 64&nbsp;kbps | +0.2667 | +0.1771 | 12.0% |
+| 96&nbsp;kbps | +0.2772 | +0.1913 | 8.3% |
+| 128&nbsp;kbps | +0.2801 | +0.1947 | 22.0% |
+| 192&nbsp;kbps | +0.2826 | +0.1971 | 9.1% |
+| 256&nbsp;kbps | +0.2833 | +0.1971 | -1.5% |
 
 Sources: `metrics/voice_denoise_quality_voip.csv`, `metrics/voice_denoise_timing.csv`, `metrics/voice_denoise_boundary.csv`, and `metrics/voice_denoise_provenance.json`.
 
@@ -289,10 +291,10 @@ Memory uses 256 instances across three processes with FEC and denoising disabled
 
 | State | opuscpp | official Opus | Difference |
 |---:|---:|---:|---:|
-| Encoder mono | 18,688 B | 31,744 B | -41.1% |
-| Encoder stereo | 28,992 B | 48,880 B | -40.7% |
-| Decoder mono | 8,592 B | 18,432 B | -53.4% |
-| Decoder stereo | 17,600 B | 27,120 B | -35.1% |
+| Encoder mono | 21,328 B | 31,952 B | -33.2% |
+| Encoder stereo | 32,064 B | 49,072 B | -34.7% |
+| Decoder mono | 10,560 B | 18,384 B | -42.6% |
+| Decoder stereo | 18,240 B | 27,408 B | -33.5% |
 
 Source CSV:
 
@@ -302,5 +304,5 @@ Source CSV:
 
 | Build | Text | Data | Total measured image (text+data+bss) |
 |---:|---:|---:|---:|
-| Host MinGW GCC `-O2` | 434,768 B | 0 B | 455,440 B |
-| Android arm64 Clang `-O2` | 404,615 B | 152 B | 425,391 B |
+| Host MinGW GCC `-O2` | 419,264 B | 0 B | 434,400 B |
+| Android arm64 Clang `-O2` | 393,604 B | 344 B | 409,068 B |

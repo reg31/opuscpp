@@ -1,12 +1,12 @@
 {
-  "source_commit": "032ce4440c809d56001c877282cafc9027b26fdd",
-  "source_blob": "79356222d8e97dd91675658e8fa62c89ae8c74ea",
-  "source_sha256": "2e999bafbdc0aa815f4c71dc45636bc3f3dd58a12164c2ff23b500ec8117cdc2",
+  "source_commit": "b67575de140ec5fd0d9f9f4db1cb7e7ba0eeee7e",
+  "source_blob": "907d13d15ef4a9b760b9844c16d7b078b17b3687",
+  "source_sha256": "9d95743b8483cd97d5a1d47caac998729c62d6c94cff534b948919757bca3fc2",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
   "harness_sha256": "7c934cb1b7bfd959d5ffb51a01e62cad1b20bc90ab750c6608983343271268eb",
-  "binary_sha256": "511582a91f92fc8477f07a4f2f67e6ba722dec0401f582a0d6dc42609d6a58cb",
+  "binary_sha256": "8da2baeb98e27e9e668ac4ad443910ea25dd80ab33200bde4ba3850518031de8",
   "application": "AUDIO",
   "channels": 2,
   "complexity": 10,
@@ -18,1505 +18,245 @@
   "decoder_packets": "Same official packets for both decoders",
   "official_source_tree": "40b491d5e2ffd34f7b22c7592fb92ff2c66eb688",
   "official_flags": "CMake Release -O2 -DNDEBUG with SIMD enabled; upstream AVX2 runtime selection",
-  "encode_recheck_vs_pre_simd_source": {
-    "reference_readme_commit": "ed97701e74b12afccd89e65dcccb8f35e53b9090",
-    "baseline_measured_source": "7181c40203cbb8d70e5f07c07af1bdfab782dbd3",
-    "source": "032ce4440c809d56001c877282cafc9027b26fdd",
-    "windows_baseline_object_sha256": "1628eef342149b1e6b3a6dbaa6740b0599f9b5d6e3ab8bdf9f1213cbc7f23cd7",
-    "windows_source_object_sha256": "d4cd35b099703829be7a6efc5f8f9ff3f4de979747d990f2c74380cea7cd1994",
-    "baseline_dll_sha256": "cf456beebef7ca41e9bc982cf4a3025358c3e19533b2bad35cb5d96e4652102b",
-    "source_dll_sha256": "977f057d562f414485306f69297461feb46208079592eb27d4f085bb665f21f0",
-    "driver_binary_sha256": "9ad883fcd5b5870b6fd1dccb8a6690fa267acfdd1ef79111f43d05895702ebae",
-    "fixture_pins": {
-      "hazel_fec60.pcm": "0cced3652be3f8d09bc3c79f8b77c0fd49ff345210f52133a2e91103f8b07c96",
-      "music-stereo.pcm": "55c52076c6c5a6040256825d2656e285b9027dfb9458c1caf7ccc0f937a45af0"
-    },
-    "duration_per_input_seconds": 6,
-    "timed_block_repetitions": 8,
-    "paired_rounds_per_trial": 12,
-    "thread_affinity_logical_cpu": [
-      8,
-      12,
-      4
-    ],
-    "fixture_notes": "Hazel mono VOIP at 24 kbps with FEC and 60 ms frames; Music stereo AUDIO at 128 kbps with 20 ms frames.",
-    "delta_direction": "Positive means the new codec took more time or thread cycles.",
-    "exact_packet_pcm_range_and_fenv": true,
-    "cases": {
-      "HazelFEC60": {
-        "candidate": [
+  "fec60_focused_recheck": {
+    "scope": "FEC60 at 24 kbps, same frozen Windows executable, inputs, affinity and priority",
+    "reason": "Initial encode ratios within 5% of official",
+    "selection": "Headline medians retain the first complete suite. Focused repeats are reported separately.",
+    "source_commit": "b67575de140ec5fd0d9f9f4db1cb7e7ba0eeee7e",
+    "harness_sha256": "93147730cac561a79f39dfadb81aa35d7ac50fd87dfc67c1cca319a9c90087bc",
+    "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
+    "cohorts": {
+      "hazel": {
+        "runs": [
           {
-            "trial": 1,
-            "cpu": 8,
-            "median_cycle_delta_pct": 0.5797367611511839,
-            "median_wall_delta_pct": 0.5957396110129243,
-            "cycle_slower_pairs": 7,
-            "first_or_second_medians": {
-              "0": 0.04117564965511189,
-              "1": 0.8007405869464579
-            },
-            "paired_rows": [
-              {
-                "case": "HazelFEC60",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "516.337",
-                "candidate_ms": "521.671",
-                "base_cycles": "1697814883",
-                "candidate_cycles": "1714931833"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "508.523",
-                "candidate_ms": "505.602",
-                "base_cycles": "1671768560",
-                "candidate_cycles": "1662520007"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "504.187",
-                "candidate_ms": "508.845",
-                "base_cycles": "1657759537",
-                "candidate_cycles": "1673161925"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "507.44",
-                "candidate_ms": "506.148",
-                "base_cycles": "1668302307",
-                "candidate_cycles": "1664213121"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "505.357",
-                "candidate_ms": "507.67",
-                "base_cycles": "1661565741",
-                "candidate_cycles": "1669010847"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "504.209",
-                "candidate_ms": "508.928",
-                "base_cycles": "1657603396",
-                "candidate_cycles": "1673262733"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "508.662",
-                "candidate_ms": "504.6",
-                "base_cycles": "1672199765",
-                "candidate_cycles": "1658976656"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "504.1",
-                "candidate_ms": "507.799",
-                "base_cycles": "1657381035",
-                "candidate_cycles": "1669171574"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "509.275",
-                "candidate_ms": "505.584",
-                "base_cycles": "1674370833",
-                "candidate_cycles": "1662106267"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "503.972",
-                "candidate_ms": "508.476",
-                "base_cycles": "1656980820",
-                "candidate_cycles": "1671729364"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "507.68",
-                "candidate_ms": "505.806",
-                "base_cycles": "1669215715",
-                "candidate_cycles": "1663110952"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "505.178",
-                "candidate_ms": "514.696",
-                "base_cycles": "1660896405",
-                "candidate_cycles": "1692204221"
-              }
-            ]
+            "bitrate": "24000",
+            "encode_speedx": "0.971590",
+            "current_encode_ms": "152.635100",
+            "official_encode_ms": "148.298700",
+            "opuscpp_effective_kbps": "22.262500",
+            "official_effective_kbps": "19.952976",
+            "decode_speedx": "2.008568",
+            "current_decode_ms": "6.886400",
+            "official_decode_ms": "13.831800"
           },
           {
-            "trial": 2,
-            "cpu": 12,
-            "median_cycle_delta_pct": 0.38403682717237375,
-            "median_wall_delta_pct": 0.3903055329378846,
-            "cycle_slower_pairs": 8,
-            "first_or_second_medians": {
-              "0": -0.20654318856547782,
-              "1": 0.5392523428155993
-            },
-            "paired_rows": [
-              {
-                "case": "HazelFEC60",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "506.661",
-                "candidate_ms": "511.098",
-                "base_cycles": "1665796883",
-                "candidate_cycles": "1680235470"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "508.134",
-                "candidate_ms": "510.569",
-                "base_cycles": "1670336665",
-                "candidate_cycles": "1678491636"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "506.459",
-                "candidate_ms": "514.334",
-                "base_cycles": "1665171671",
-                "candidate_cycles": "1690656711"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "507.609",
-                "candidate_ms": "507.719",
-                "base_cycles": "1668674185",
-                "candidate_cycles": "1669155778"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "510.462",
-                "candidate_ms": "509.102",
-                "base_cycles": "1678411587",
-                "candidate_cycles": "1673564795"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "508.615",
-                "candidate_ms": "510.148",
-                "base_cycles": "1672249164",
-                "candidate_cycles": "1676928961"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "507.907",
-                "candidate_ms": "506.538",
-                "base_cycles": "1669669637",
-                "candidate_cycles": "1665320888"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "506.59",
-                "candidate_ms": "509.593",
-                "base_cycles": "1665356804",
-                "candidate_cycles": "1675187097"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "511.664",
-                "candidate_ms": "508.611",
-                "base_cycles": "1682070565",
-                "candidate_cycles": "1671870037"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "519.747",
-                "candidate_ms": "522.987",
-                "base_cycles": "1708492064",
-                "candidate_cycles": "1719755257"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "553.594",
-                "candidate_ms": "552.878",
-                "base_cycles": "1821491750",
-                "candidate_cycles": "1818711594"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "521.777",
-                "candidate_ms": "527.138",
-                "base_cycles": "1715486223",
-                "candidate_cycles": "1733629905"
-              }
-            ]
+            "bitrate": "24000",
+            "encode_speedx": "1.031182",
+            "current_encode_ms": "136.259900",
+            "official_encode_ms": "140.508800",
+            "opuscpp_effective_kbps": "22.262500",
+            "official_effective_kbps": "19.952976",
+            "decode_speedx": "1.995324",
+            "current_decode_ms": "6.843000",
+            "official_decode_ms": "13.654000"
           },
           {
-            "trial": 3,
-            "cpu": 4,
-            "median_cycle_delta_pct": 0.4400655288030797,
-            "median_wall_delta_pct": 0.4490098458358238,
-            "cycle_slower_pairs": 9,
-            "first_or_second_medians": {
-              "0": 0.06580819233331647,
-              "1": 0.5905978031215287
-            },
-            "paired_rows": [
-              {
-                "case": "HazelFEC60",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "505.405",
-                "candidate_ms": "511.495",
-                "base_cycles": "1661693871",
-                "candidate_cycles": "1681538594"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "507.919",
-                "candidate_ms": "509.886",
-                "base_cycles": "1669773060",
-                "candidate_cycles": "1676350856"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "503.82",
-                "candidate_ms": "515.419",
-                "base_cycles": "1656574995",
-                "candidate_cycles": "1694310399"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "504.326",
-                "candidate_ms": "508.941",
-                "base_cycles": "1658255928",
-                "candidate_cycles": "1673169194"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "508.512",
-                "candidate_ms": "507.4",
-                "base_cycles": "1671353525",
-                "candidate_cycles": "1668287155"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "503.358",
-                "candidate_ms": "509.465",
-                "base_cycles": "1654956654",
-                "candidate_cycles": "1675234848"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "509.189",
-                "candidate_ms": "507.371",
-                "base_cycles": "1674136953",
-                "candidate_cycles": "1668221923"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "512.497",
-                "candidate_ms": "516.138",
-                "base_cycles": "1684875731",
-                "candidate_cycles": "1696585585"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "513",
-                "candidate_ms": "513.4",
-                "base_cycles": "1686554029",
-                "candidate_cycles": "1687867660"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "507.29",
-                "candidate_ms": "509.881",
-                "base_cycles": "1668083563",
-                "candidate_cycles": "1676193744"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "510.527",
-                "candidate_ms": "510.726",
-                "base_cycles": "1678017614",
-                "candidate_cycles": "1678919178"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "510.145",
-                "candidate_ms": "508.565",
-                "base_cycles": "1677250117",
-                "candidate_cycles": "1671995861"
-              }
-            ]
+            "bitrate": "24000",
+            "encode_speedx": "1.025215",
+            "current_encode_ms": "141.631500",
+            "official_encode_ms": "145.202800",
+            "opuscpp_effective_kbps": "22.262500",
+            "official_effective_kbps": "19.952976",
+            "decode_speedx": "1.517407",
+            "current_decode_ms": "9.122800",
+            "official_decode_ms": "13.843000"
           }
         ],
-        "control": [
-          {
-            "trial": 1,
-            "cpu": 8,
-            "median_cycle_delta_pct": 0.7462158046243617,
-            "median_wall_delta_pct": 0.7470174405417751,
-            "cycle_slower_pairs": 7,
-            "first_or_second_medians": {
-              "0": 1.3722191853340338,
-              "1": -0.3878621416208261
-            },
-            "paired_rows": [
-              {
-                "case": "HazelFEC60",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "516.027",
-                "candidate_ms": "524.192",
-                "base_cycles": "1696350695",
-                "candidate_cycles": "1723328579"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "526.7",
-                "candidate_ms": "511.476",
-                "base_cycles": "1730665284",
-                "candidate_cycles": "1681792204"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "534.416",
-                "candidate_ms": "517.9",
-                "base_cycles": "1757302896",
-                "candidate_cycles": "1702782231"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "548.628",
-                "candidate_ms": "555.933",
-                "base_cycles": "1804716057",
-                "candidate_cycles": "1828919712"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "511.042",
-                "candidate_ms": "522.85",
-                "base_cycles": "1680346809",
-                "candidate_cycles": "1719158033"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "508.587",
-                "candidate_ms": "510.334",
-                "base_cycles": "1672010022",
-                "candidate_cycles": "1677667126"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "504.809",
-                "candidate_ms": "510.617",
-                "base_cycles": "1659601192",
-                "candidate_cycles": "1678754485"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "510.794",
-                "candidate_ms": "505.066",
-                "base_cycles": "1679307548",
-                "candidate_cycles": "1660598957"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "504.859",
-                "candidate_ms": "513.538",
-                "base_cycles": "1660126589",
-                "candidate_cycles": "1688001061"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "514.66",
-                "candidate_ms": "507.002",
-                "base_cycles": "1691691345",
-                "candidate_cycles": "1666885220"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "507.502",
-                "candidate_ms": "506.783",
-                "base_cycles": "1668802323",
-                "candidate_cycles": "1665994854"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "513.93",
-                "candidate_ms": "525.667",
-                "base_cycles": "1689150357",
-                "candidate_cycles": "1728165806"
-              }
-            ]
-          },
-          {
-            "trial": 2,
-            "cpu": 12,
-            "median_cycle_delta_pct": 0.5067034944392201,
-            "median_wall_delta_pct": 0.5160181711928447,
-            "cycle_slower_pairs": 9,
-            "first_or_second_medians": {
-              "0": 0.7391116036500445,
-              "1": 0.4109568855915957
-            },
-            "paired_rows": [
-              {
-                "case": "HazelFEC60",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "507.431",
-                "candidate_ms": "518.134",
-                "base_cycles": "1667849050",
-                "candidate_cycles": "1703307622"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "507.542",
-                "candidate_ms": "510.848",
-                "base_cycles": "1668167236",
-                "candidate_cycles": "1679102002"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "507.054",
-                "candidate_ms": "506.974",
-                "base_cycles": "1666978775",
-                "candidate_cycles": "1666663865"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "505.012",
-                "candidate_ms": "505.827",
-                "base_cycles": "1660282728",
-                "candidate_cycles": "1663045737"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "506.959",
-                "candidate_ms": "507.521",
-                "base_cycles": "1666675069",
-                "candidate_cycles": "1668476226"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "514.363",
-                "candidate_ms": "534.674",
-                "base_cycles": "1691154418",
-                "candidate_cycles": "1758048982"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "550.719",
-                "candidate_ms": "569.525",
-                "base_cycles": "1812195093",
-                "candidate_cycles": "1873591306"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "523.855",
-                "candidate_ms": "532.622",
-                "base_cycles": "1722495843",
-                "candidate_cycles": "1751647402"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "507.8",
-                "candidate_ms": "509.733",
-                "base_cycles": "1669500987",
-                "candidate_cycles": "1675476318"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "508.356",
-                "candidate_ms": "506.138",
-                "base_cycles": "1671444122",
-                "candidate_cycles": "1663903805"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "504.11",
-                "candidate_ms": "509.724",
-                "base_cycles": "1657244666",
-                "candidate_cycles": "1675810977"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "510.017",
-                "candidate_ms": "504.718",
-                "base_cycles": "1676171007",
-                "candidate_cycles": "1659512257"
-              }
-            ]
-          },
-          {
-            "trial": 3,
-            "cpu": 4,
-            "median_cycle_delta_pct": -0.21383317245521338,
-            "median_wall_delta_pct": -0.22246848907507832,
-            "cycle_slower_pairs": 6,
-            "first_or_second_medians": {
-              "0": 0.21045536613538696,
-              "1": -0.5689879816361931
-            },
-            "paired_rows": [
-              {
-                "case": "HazelFEC60",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "510.826",
-                "candidate_ms": "513.66",
-                "base_cycles": "1679194571",
-                "candidate_cycles": "1688870695"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "517.592",
-                "candidate_ms": "513.949",
-                "base_cycles": "1701572353",
-                "candidate_cycles": "1689637851"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "561.705",
-                "candidate_ms": "550.914",
-                "base_cycles": "1847998557",
-                "candidate_cycles": "1812766932"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "529.095",
-                "candidate_ms": "522.014",
-                "base_cycles": "1740120393",
-                "candidate_cycles": "1717012976"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "505.907",
-                "candidate_ms": "507.822",
-                "base_cycles": "1663454847",
-                "candidate_cycles": "1669677225"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "508.438",
-                "candidate_ms": "505.892",
-                "base_cycles": "1671317948",
-                "candidate_cycles": "1663387318"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "506.912",
-                "candidate_ms": "510.092",
-                "base_cycles": "1666776495",
-                "candidate_cycles": "1677171732"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "509.462",
-                "candidate_ms": "506.045",
-                "base_cycles": "1675096833",
-                "candidate_cycles": "1663983195"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "507.056",
-                "candidate_ms": "507.339",
-                "base_cycles": "1667147752",
-                "candidate_cycles": "1667928764"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "505.941",
-                "candidate_ms": "509.279",
-                "base_cycles": "1663364915",
-                "candidate_cycles": "1674625804"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "509.964",
-                "candidate_ms": "505.304",
-                "base_cycles": "1676488559",
-                "candidate_cycles": "1661454083"
-              },
-              {
-                "case": "HazelFEC60",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "506.343",
-                "candidate_ms": "509.364",
-                "base_cycles": "1664944055",
-                "candidate_cycles": "1674607992"
-              }
-            ]
-          }
-        ],
-        "mean_of_candidate_trial_cycle_medians_pct": 0.46794637237554576,
-        "mean_of_candidate_trial_wall_medians_pct": 0.4783516632622109,
-        "candidate_slower_pairs": 24,
-        "matched_pairs": 36,
-        "mean_of_identical_code_trial_cycle_medians_pct": 0.3463620422027895
+        "mean_encode_ratio": 1.009329,
+        "mean_decode_ratio": 1.840433,
+        "encode_wins": 2,
+        "decode_wins": 3
       },
-      "Music128": {
-        "candidate": [
+      "david": {
+        "runs": [
           {
-            "trial": 1,
-            "cpu": 8,
-            "median_cycle_delta_pct": -0.047251569839590335,
-            "median_wall_delta_pct": -0.042953791804661856,
-            "cycle_slower_pairs": 6,
-            "first_or_second_medians": {
-              "0": -0.42374023351378076,
-              "1": 0.036286691010323224
-            },
-            "paired_rows": [
-              {
-                "case": "Music128",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "277.834",
-                "candidate_ms": "277.938",
-                "base_cycles": "913403133",
-                "candidate_cycles": "913620553"
-              },
-              {
-                "case": "Music128",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "277.219",
-                "candidate_ms": "280.193",
-                "base_cycles": "911361524",
-                "candidate_cycles": "921263945"
-              },
-              {
-                "case": "Music128",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "278.944",
-                "candidate_ms": "281.303",
-                "base_cycles": "917042024",
-                "candidate_cycles": "924939714"
-              },
-              {
-                "case": "Music128",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "299.173",
-                "candidate_ms": "298.804",
-                "base_cycles": "983976103",
-                "candidate_cycles": "982811996"
-              },
-              {
-                "case": "Music128",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "300.893",
-                "candidate_ms": "298.308",
-                "base_cycles": "989806814",
-                "candidate_cycles": "981182788"
-              },
-              {
-                "case": "Music128",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "297.455",
-                "candidate_ms": "291.757",
-                "base_cycles": "978433617",
-                "candidate_cycles": "959638055"
-              },
-              {
-                "case": "Music128",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "280.56",
-                "candidate_ms": "276.918",
-                "base_cycles": "922552891",
-                "candidate_cycles": "910443158"
-              },
-              {
-                "case": "Music128",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "279.046",
-                "candidate_ms": "277.127",
-                "base_cycles": "917410941",
-                "candidate_cycles": "911132268"
-              },
-              {
-                "case": "Music128",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "277.049",
-                "candidate_ms": "278.125",
-                "base_cycles": "910885211",
-                "candidate_cycles": "914284619"
-              },
-              {
-                "case": "Music128",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "276.042",
-                "candidate_ms": "276.94",
-                "base_cycles": "907697604",
-                "candidate_cycles": "910447756"
-              },
-              {
-                "case": "Music128",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "280.626",
-                "candidate_ms": "276.186",
-                "base_cycles": "922694183",
-                "candidate_cycles": "908084968"
-              },
-              {
-                "case": "Music128",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "276.095",
-                "candidate_ms": "276.528",
-                "base_cycles": "907721975",
-                "candidate_cycles": "909454633"
-              }
-            ]
+            "bitrate": "24000",
+            "encode_speedx": "0.988081",
+            "current_encode_ms": "127.822800",
+            "official_encode_ms": "126.299300",
+            "opuscpp_effective_kbps": "21.187755",
+            "official_effective_kbps": "19.123129",
+            "decode_speedx": "2.295633",
+            "current_decode_ms": "5.859300",
+            "official_decode_ms": "13.450800"
           },
           {
-            "trial": 2,
-            "cpu": 12,
-            "median_cycle_delta_pct": -0.43684275302390274,
-            "median_wall_delta_pct": -0.42743364345094736,
-            "cycle_slower_pairs": 4,
-            "first_or_second_medians": {
-              "0": 0.38891522332865636,
-              "1": -0.4952064595539707
-            },
-            "paired_rows": [
-              {
-                "case": "Music128",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "276.177",
-                "candidate_ms": "276.337",
-                "base_cycles": "908041828",
-                "candidate_cycles": "908487504"
-              },
-              {
-                "case": "Music128",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "279.327",
-                "candidate_ms": "277.289",
-                "base_cycles": "918273987",
-                "candidate_cycles": "911616466"
-              },
-              {
-                "case": "Music128",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "278.084",
-                "candidate_ms": "280.464",
-                "base_cycles": "913961472",
-                "candidate_cycles": "922001800"
-              },
-              {
-                "case": "Music128",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "277.44",
-                "candidate_ms": "277.004",
-                "base_cycles": "912236076",
-                "candidate_cycles": "910711286"
-              },
-              {
-                "case": "Music128",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "279.232",
-                "candidate_ms": "277.029",
-                "base_cycles": "917863223",
-                "candidate_cycles": "910819987"
-              },
-              {
-                "case": "Music128",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "277.92",
-                "candidate_ms": "276.66",
-                "base_cycles": "913843541",
-                "candidate_cycles": "909493161"
-              },
-              {
-                "case": "Music128",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "280.096",
-                "candidate_ms": "276.551",
-                "base_cycles": "920834406",
-                "candidate_cycles": "909139057"
-              },
-              {
-                "case": "Music128",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "278.366",
-                "candidate_ms": "276.957",
-                "base_cycles": "915271823",
-                "candidate_cycles": "910564032"
-              },
-              {
-                "case": "Music128",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "276.675",
-                "candidate_ms": "278.765",
-                "base_cycles": "909620312",
-                "candidate_cycles": "916249165"
-              },
-              {
-                "case": "Music128",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "282.183",
-                "candidate_ms": "278.314",
-                "base_cycles": "927632557",
-                "candidate_cycles": "914923649"
-              },
-              {
-                "case": "Music128",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "277.645",
-                "candidate_ms": "280.4",
-                "base_cycles": "912723922",
-                "candidate_cycles": "921530424"
-              },
-              {
-                "case": "Music128",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "277.709",
-                "candidate_ms": "276.594",
-                "base_cycles": "913147530",
-                "candidate_cycles": "909516559"
-              }
-            ]
+            "bitrate": "24000",
+            "encode_speedx": "1.049117",
+            "current_encode_ms": "117.782900",
+            "official_encode_ms": "123.568000",
+            "opuscpp_effective_kbps": "21.187755",
+            "official_effective_kbps": "19.123129",
+            "decode_speedx": "2.099071",
+            "current_decode_ms": "5.879600",
+            "official_decode_ms": "12.341700"
           },
           {
-            "trial": 3,
-            "cpu": 4,
-            "median_cycle_delta_pct": 0.5146778015163722,
-            "median_wall_delta_pct": 0.5207342285205918,
-            "cycle_slower_pairs": 8,
-            "first_or_second_medians": {
-              "0": 0.5146778015163722,
-              "1": 0.49092977272576777
-            },
-            "paired_rows": [
-              {
-                "case": "Music128",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "283.062",
-                "candidate_ms": "276.897",
-                "base_cycles": "930595194",
-                "candidate_cycles": "910383856"
-              },
-              {
-                "case": "Music128",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "289.15",
-                "candidate_ms": "294.063",
-                "base_cycles": "950867772",
-                "candidate_cycles": "967134854"
-              },
-              {
-                "case": "Music128",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "298.541",
-                "candidate_ms": "302.839",
-                "base_cycles": "982377194",
-                "candidate_cycles": "996495619"
-              },
-              {
-                "case": "Music128",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "300.755",
-                "candidate_ms": "300.282",
-                "base_cycles": "989624326",
-                "candidate_cycles": "988137410"
-              },
-              {
-                "case": "Music128",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "283.985",
-                "candidate_ms": "283.787",
-                "base_cycles": "933967919",
-                "candidate_cycles": "933107850"
-              },
-              {
-                "case": "Music128",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "276.674",
-                "candidate_ms": "277.344",
-                "base_cycles": "909678959",
-                "candidate_cycles": "912036128"
-              },
-              {
-                "case": "Music128",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "277.19",
-                "candidate_ms": "279.221",
-                "base_cycles": "911457380",
-                "candidate_cycles": "917772630"
-              },
-              {
-                "case": "Music128",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "276.592",
-                "candidate_ms": "281.869",
-                "base_cycles": "909427946",
-                "candidate_cycles": "926562339"
-              },
-              {
-                "case": "Music128",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "276.045",
-                "candidate_ms": "277.694",
-                "base_cycles": "907619216",
-                "candidate_cycles": "912814837"
-              },
-              {
-                "case": "Music128",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "276.731",
-                "candidate_ms": "278.786",
-                "base_cycles": "910072920",
-                "candidate_cycles": "916650368"
-              },
-              {
-                "case": "Music128",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "276.513",
-                "candidate_ms": "277.741",
-                "base_cycles": "908876518",
-                "candidate_cycles": "913029271"
-              },
-              {
-                "case": "Music128",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "279.052",
-                "candidate_ms": "276.607",
-                "base_cycles": "917549954",
-                "candidate_cycles": "909623947"
-              }
-            ]
+            "bitrate": "24000",
+            "encode_speedx": "1.060818",
+            "current_encode_ms": "119.113400",
+            "official_encode_ms": "126.357600",
+            "opuscpp_effective_kbps": "21.187755",
+            "official_effective_kbps": "19.123129",
+            "decode_speedx": "2.054771",
+            "current_decode_ms": "5.818800",
+            "official_decode_ms": "11.956300"
           }
         ],
-        "control": [
-          {
-            "trial": 1,
-            "cpu": 8,
-            "median_cycle_delta_pct": -0.7696410987400537,
-            "median_wall_delta_pct": -0.7807500561876402,
-            "cycle_slower_pairs": 3,
-            "first_or_second_medians": {
-              "0": -0.7952617970972131,
-              "1": -0.5762686582359844
-            },
-            "paired_rows": [
-              {
-                "case": "Music128",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "279.176",
-                "candidate_ms": "277.36",
-                "base_cycles": "917803596",
-                "candidate_cycles": "911987046"
-              },
-              {
-                "case": "Music128",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "278.808",
-                "candidate_ms": "277.821",
-                "base_cycles": "916638848",
-                "candidate_cycles": "913512828"
-              },
-              {
-                "case": "Music128",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "281.304",
-                "candidate_ms": "276.936",
-                "base_cycles": "924613605",
-                "candidate_cycles": "910594664"
-              },
-              {
-                "case": "Music128",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "276.483",
-                "candidate_ms": "277.288",
-                "base_cycles": "908939443",
-                "candidate_cycles": "911784134"
-              },
-              {
-                "case": "Music128",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "279.184",
-                "candidate_ms": "277.088",
-                "base_cycles": "917853670",
-                "candidate_cycles": "911173755"
-              },
-              {
-                "case": "Music128",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "276.393",
-                "candidate_ms": "277.312",
-                "base_cycles": "908747067",
-                "candidate_cycles": "911954435"
-              },
-              {
-                "case": "Music128",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "278.234",
-                "candidate_ms": "279.358",
-                "base_cycles": "914927607",
-                "candidate_cycles": "918343151"
-              },
-              {
-                "case": "Music128",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "280.136",
-                "candidate_ms": "277.648",
-                "base_cycles": "920879535",
-                "candidate_cycles": "913090876"
-              },
-              {
-                "case": "Music128",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "279.496",
-                "candidate_ms": "277.081",
-                "base_cycles": "918922559",
-                "candidate_cycles": "910994573"
-              },
-              {
-                "case": "Music128",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "284.88",
-                "candidate_ms": "280.075",
-                "base_cycles": "936357381",
-                "candidate_cycles": "920791911"
-              },
-              {
-                "case": "Music128",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "300.853",
-                "candidate_ms": "296.948",
-                "base_cycles": "989824600",
-                "candidate_cycles": "977129205"
-              },
-              {
-                "case": "Music128",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "304.783",
-                "candidate_ms": "302.312",
-                "base_cycles": "1002520000",
-                "candidate_cycles": "994384484"
-              }
-            ]
-          },
-          {
-            "trial": 2,
-            "cpu": 12,
-            "median_cycle_delta_pct": -0.17456425128782316,
-            "median_wall_delta_pct": -0.1817825290942321,
-            "cycle_slower_pairs": 3,
-            "first_or_second_medians": {
-              "0": -0.4208148958834035,
-              "1": -0.09852385308339873
-            },
-            "paired_rows": [
-              {
-                "case": "Music128",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "278.186",
-                "candidate_ms": "278.386",
-                "base_cycles": "914574164",
-                "candidate_cycles": "915306746"
-              },
-              {
-                "case": "Music128",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "276.386",
-                "candidate_ms": "276.377",
-                "base_cycles": "908762878",
-                "candidate_cycles": "908699324"
-              },
-              {
-                "case": "Music128",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "279.343",
-                "candidate_ms": "277.45",
-                "base_cycles": "918160328",
-                "candidate_cycles": "912191937"
-              },
-              {
-                "case": "Music128",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "276.912",
-                "candidate_ms": "276.193",
-                "base_cycles": "910391778",
-                "candidate_cycles": "908194338"
-              },
-              {
-                "case": "Music128",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "287.803",
-                "candidate_ms": "287.9",
-                "base_cycles": "946020659",
-                "candidate_cycles": "946321732"
-              },
-              {
-                "case": "Music128",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "277.138",
-                "candidate_ms": "277.036",
-                "base_cycles": "911207030",
-                "candidate_cycles": "910847003"
-              },
-              {
-                "case": "Music128",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "277.985",
-                "candidate_ms": "275.794",
-                "base_cycles": "913796120",
-                "candidate_cycles": "906905399"
-              },
-              {
-                "case": "Music128",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "284.238",
-                "candidate_ms": "285.772",
-                "base_cycles": "934098021",
-                "candidate_cycles": "938966557"
-              },
-              {
-                "case": "Music128",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "279.687",
-                "candidate_ms": "276.137",
-                "base_cycles": "919618256",
-                "candidate_cycles": "908000001"
-              },
-              {
-                "case": "Music128",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "282.98",
-                "candidate_ms": "279.304",
-                "base_cycles": "930115578",
-                "candidate_cycles": "918287481"
-              },
-              {
-                "case": "Music128",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "276.726",
-                "candidate_ms": "276.194",
-                "base_cycles": "909841675",
-                "candidate_cycles": "908098493"
-              },
-              {
-                "case": "Music128",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "278.431",
-                "candidate_ms": "277.954",
-                "base_cycles": "915200670",
-                "candidate_cycles": "913758893"
-              }
-            ]
-          },
-          {
-            "trial": 3,
-            "cpu": 4,
-            "median_cycle_delta_pct": -0.49021792945226905,
-            "median_wall_delta_pct": -0.5061840100127168,
-            "cycle_slower_pairs": 3,
-            "first_or_second_medians": {
-              "0": -0.11658464920202838,
-              "1": -1.040706884058945
-            },
-            "paired_rows": [
-              {
-                "case": "Music128",
-                "round": "0",
-                "arm_first": "0",
-                "base_ms": "280.764",
-                "candidate_ms": "280.264",
-                "base_cycles": "922921817",
-                "candidate_cycles": "921523514"
-              },
-              {
-                "case": "Music128",
-                "round": "1",
-                "arm_first": "1",
-                "base_ms": "284.883",
-                "candidate_ms": "277.205",
-                "base_cycles": "936490128",
-                "candidate_cycles": "911328574"
-              },
-              {
-                "case": "Music128",
-                "round": "2",
-                "arm_first": "0",
-                "base_ms": "279.156",
-                "candidate_ms": "278.173",
-                "base_cycles": "917844451",
-                "candidate_cycles": "914748749"
-              },
-              {
-                "case": "Music128",
-                "round": "3",
-                "arm_first": "1",
-                "base_ms": "280.581",
-                "candidate_ms": "293.576",
-                "base_cycles": "922194832",
-                "candidate_cycles": "965408484"
-              },
-              {
-                "case": "Music128",
-                "round": "4",
-                "arm_first": "0",
-                "base_ms": "276.398",
-                "candidate_ms": "276.164",
-                "base_cycles": "908819218",
-                "candidate_cycles": "908077067"
-              },
-              {
-                "case": "Music128",
-                "round": "5",
-                "arm_first": "1",
-                "base_ms": "279.643",
-                "candidate_ms": "276.346",
-                "base_cycles": "919464439",
-                "candidate_cycles": "908632439"
-              },
-              {
-                "case": "Music128",
-                "round": "6",
-                "arm_first": "0",
-                "base_ms": "278.449",
-                "candidate_ms": "276.607",
-                "base_cycles": "915490882",
-                "candidate_cycles": "909602845"
-              },
-              {
-                "case": "Music128",
-                "round": "7",
-                "arm_first": "1",
-                "base_ms": "279.057",
-                "candidate_ms": "276.326",
-                "base_cycles": "917053552",
-                "candidate_cycles": "908769471"
-              },
-              {
-                "case": "Music128",
-                "round": "8",
-                "arm_first": "0",
-                "base_ms": "284.028",
-                "candidate_ms": "286.393",
-                "base_cycles": "933979767",
-                "candidate_cycles": "941969030"
-              },
-              {
-                "case": "Music128",
-                "round": "9",
-                "arm_first": "1",
-                "base_ms": "296.561",
-                "candidate_ms": "294.603",
-                "base_cycles": "975912727",
-                "candidate_cycles": "969463731"
-              },
-              {
-                "case": "Music128",
-                "round": "10",
-                "arm_first": "0",
-                "base_ms": "302.537",
-                "candidate_ms": "306.594",
-                "base_cycles": "995488960",
-                "candidate_cycles": "1008717012"
-              },
-              {
-                "case": "Music128",
-                "round": "11",
-                "arm_first": "1",
-                "base_ms": "289.556",
-                "candidate_ms": "285.999",
-                "base_cycles": "952418599",
-                "candidate_cycles": "940570404"
-              }
-            ]
-          }
-        ],
-        "mean_of_candidate_trial_cycle_medians_pct": 0.010194492884293046,
-        "mean_of_candidate_trial_wall_medians_pct": 0.016782264421660864,
-        "candidate_slower_pairs": 18,
-        "matched_pairs": 36,
-        "mean_of_identical_code_trial_cycle_medians_pct": -0.47814109316004866
+        "mean_encode_ratio": 1.032672,
+        "mean_decode_ratio": 2.149825,
+        "encode_wins": 2,
+        "decode_wins": 3
       }
     }
+  },
+  "audio_median_consistency": {
+    "rows": [
+      {
+        "rate_bps": 16000,
+        "lane": "encode",
+        "paired_ratio_median": 1.134088608971303,
+        "published_ratio_of_medians": 1.134086,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 16000,
+        "lane": "decode",
+        "paired_ratio_median": 2.4404878114009865,
+        "published_ratio_of_medians": 2.487146,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 24000,
+        "lane": "encode",
+        "paired_ratio_median": 1.2693578174831217,
+        "published_ratio_of_medians": 1.266288,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 24000,
+        "lane": "decode",
+        "paired_ratio_median": 1.6769668049264053,
+        "published_ratio_of_medians": 1.658187,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 32000,
+        "lane": "encode",
+        "paired_ratio_median": 1.1895432947308164,
+        "published_ratio_of_medians": 1.20279,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 32000,
+        "lane": "decode",
+        "paired_ratio_median": 1.5752276260270932,
+        "published_ratio_of_medians": 1.688003,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 48000,
+        "lane": "encode",
+        "paired_ratio_median": 1.2248526807523203,
+        "published_ratio_of_medians": 1.286278,
+        "wins": 8,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 48000,
+        "lane": "decode",
+        "paired_ratio_median": 1.3700898982007266,
+        "published_ratio_of_medians": 1.379366,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 64000,
+        "lane": "encode",
+        "paired_ratio_median": 1.2833075375574843,
+        "published_ratio_of_medians": 1.275573,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 64000,
+        "lane": "decode",
+        "paired_ratio_median": 1.5829658669727766,
+        "published_ratio_of_medians": 1.546987,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 96000,
+        "lane": "encode",
+        "paired_ratio_median": 1.2558070453202181,
+        "published_ratio_of_medians": 1.26068,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 96000,
+        "lane": "decode",
+        "paired_ratio_median": 1.512289932885906,
+        "published_ratio_of_medians": 1.493085,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 128000,
+        "lane": "encode",
+        "paired_ratio_median": 1.321204718945177,
+        "published_ratio_of_medians": 1.322924,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 128000,
+        "lane": "decode",
+        "paired_ratio_median": 1.3771468418288724,
+        "published_ratio_of_medians": 1.346912,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 192000,
+        "lane": "encode",
+        "paired_ratio_median": 1.1785491322262456,
+        "published_ratio_of_medians": 1.210489,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 192000,
+        "lane": "decode",
+        "paired_ratio_median": 1.430524598132139,
+        "published_ratio_of_medians": 1.466199,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 256000,
+        "lane": "encode",
+        "paired_ratio_median": 1.2440411700975083,
+        "published_ratio_of_medians": 1.247159,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 256000,
+        "lane": "decode",
+        "paired_ratio_median": 1.2888992930998102,
+        "published_ratio_of_medians": 1.329952,
+        "wins": 9,
+        "pairs": 9
+      }
+    ],
+    "outliers": []
   }
 }
