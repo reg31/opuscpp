@@ -2,8 +2,6 @@
 
 The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
 
-The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
-
 These benchmarks compare Opuscpp with official Opus.
 
 ## Quality
@@ -36,12 +34,12 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Workload | Encode ratios | Decode ratios |
 |---|---:|---:|
-| AUDIO | 1.18x to 1.33x | 1.23x to 2.05x |
-| Speech and FEC60 | 1.05x to 1.33x | 1.53x to 2.27x |
+| AUDIO | 1.18x to 1.28x | 1.37x to 2.38x |
+| Speech and FEC60 | 1.02x to 1.41x | 1.59x to 2.35x |
 
 [Durations, ratios and payload rates](speed_vs_official_intrinsics_60s.csv) · [Encode](encode_speed_vs_official.csv) · [Decode](decode_speed_vs_official.csv) · [Speech and FEC60 data](voice_speed_vs_official.csv).
 
-Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.065x for Hazel and 1.071x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
+Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.035x for Hazel and 1.048x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
 
 [Denoiser timing](voice_denoise_timing.csv) · [Raw timing samples](run_metadata.json).
 
@@ -49,14 +47,14 @@ Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three
 
 | State | Private bytes/instance | Working-set bytes/instance | Official API bytes |
 |---|---:|---:|---:|
-| current_encoder_ch1 | 21392 | 21696 | Not exposed |
-| official_encoder_ch1 | 31824 | 31904 | 31668 |
-| current_decoder_ch1 | 10576 | 10096 | Not exposed |
-| official_decoder_ch1 | 18416 | 18576 | 18468 |
+| current_encoder_ch1 | 21328 | 21680 | Not exposed |
+| official_encoder_ch1 | 31952 | 31936 | 31668 |
+| current_decoder_ch1 | 10560 | 10080 | Not exposed |
+| official_decoder_ch1 | 18400 | 18560 | 18468 |
 | current_encoder_ch2 | 32064 | 32032 | Not exposed |
-| official_encoder_ch2 | 49072 | 48720 | 48684 |
+| official_encoder_ch2 | 49072 | 48736 | 48684 |
 | current_decoder_ch2 | 18240 | 18352 | Not exposed |
-| official_decoder_ch2 | 27408 | 27264 | 27236 |
+| official_decoder_ch2 | 27392 | 27264 | 27236 |
 
 [Memory data](memory_vs_official.csv).
 
@@ -67,7 +65,7 @@ Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three
 | Object | Text bytes | Data bytes | BSS bytes | Total bytes |
 |---|---:|---:|---:|---:|
 | host | 419268 | 0 | 15136 | 434404 |
-| android | 393604 | 344 | 15120 | 409068 |
+| android | 393596 | 344 | 15120 | 409060 |
 
 [Object-size data](binary_size.csv).
 
