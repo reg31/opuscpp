@@ -734,6 +734,7 @@ struct classical_leak_state {
   opus_uint8 E_count;
   float prev_band_tonality[18];
   float prev_tonality;
+  int plucked_evidence_Q7;
   int prev_bandwidth;
   float E[8][18];
   float logE[8][18];
@@ -2641,7 +2642,7 @@ struct OpusEncoder {
       lightweight_music_score_Q7, lightweight_vad_score_Q7, lightweight_analysis_frames;
   int lightweight_harmonic_music_Q7, lightweight_high_z_tonal_Q7, audio_preprocess_mode, audio_preprocess_hold;
   int centred_harmonic_music_Q7;
-  bool centred_counter_evidence, harmonic_lower_arm;
+  bool centred_counter_evidence, harmonic_lower_arm, plucked_lower_arm;
   int preprocess_filter_state;
   StereoWidthState width_mem;
   opus_val32 peak_signal_energy;
@@ -3462,7 +3463,9 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   const bool voip_style = st->application == OPUS_APPLICATION_VOIP;
   const bool first = st->prev_mode == 0;
   const bool harmonic_lower_arm_held = st->harmonic_lower_arm && st->prev_mode == opus_mode_celt_only;
+  const bool plucked_lower_arm_held = st->plucked_lower_arm && st->prev_mode == opus_mode_celt_only;
   st->harmonic_lower_arm = false;
+  st->plucked_lower_arm = false;
   if (!st->use_vbr) {
     const opus_int32 cbr_budget_bytes = (bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate) + 4) / 8;
     const auto cbr_bytes = std::min(cbr_budget_bytes, max_data_bytes);
@@ -3552,8 +3555,15 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
       const bool mono_cbr = st->channels == 1 && !st->use_vbr && !(st->silk_mode.useInBandFEC && st->silk_mode.packetLossPercentage > 0);
       const bool lower_arm = mono_cbr && (harmonic_lower_arm_held ? !(st->centred_counter_evidence && st->centred_harmonic_music_Q7 < 32)
                                                                   : st->centred_harmonic_music_Q7 >= 64);
-      st->mode = st->bitrate_bps >= (lower_arm ? 12000 : 15000) ? opus_mode_celt_only : opus_mode_silk_only;
+      // A plucked or struck note is a set of partials decaying from a sharp attack. At the same bytes CELT codes those
+      // partials and their decay envelope directly, where SILK's speech model (LPC envelope, one pitch lag) leaves them to
+      // the residual. Independent analysis evidence of such decays, mostly above CELT's lowest band, also lowers the
+      // threshold, but only where the centred arm leaves the frame in SILK. It enters at 64 and holds at 32 on its own latch,
+      // set only by its own CELT below 15 kb/s, so neither arm's CELT (nor any other cause) stands in for the other's entry.
+      const bool plucked_arm = mono_cbr && !lower_arm && st->classical_leak.plucked_evidence_Q7 >= (plucked_lower_arm_held ? 32 : 64);
+      st->mode = st->bitrate_bps >= (lower_arm || plucked_arm ? 12000 : 15000) ? opus_mode_celt_only : opus_mode_silk_only;
       st->harmonic_lower_arm = lower_arm && st->mode == opus_mode_celt_only;
+      st->plucked_lower_arm = plucked_arm && st->bitrate_bps < 15000 && st->mode == opus_mode_celt_only;
     }
     if (max_data_bytes < bitrate_to_bits_for_frame_rate(frame_rate > 50 ? 9000 : 6000, frame_rate) / 8) {
       st->mode = opus_mode_celt_only;
@@ -10881,6 +10891,7 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
   float frame_stationarity = 0;
   float relativeE = 0;
   float frame_loudness = 0;
+  float low_band_E;
   {
     const float X1r = 2 * out[0];
     const float X2r = 2 * out[N];
@@ -10890,6 +10901,7 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
       E += binE;
     }
     E = (1.f / 32768.f / 32768.f) * E;
+    low_band_E = E;
     [[maybe_unused]] const volatile float scaled_log = .5f * 1.442695f * static_cast<float>(std::log(static_cast<double>(E + 1e-10f)));
   }
   for (int b = 0; b < 18; ++b) {
@@ -11049,6 +11061,18 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
 
   tonal->E_count = (tonal->E_count + 1) % 8;
   tonal->count = std::min(tonal->count + 1, 10000);
+  {
+    // Plucked/struck evidence for the mono music lower arm: a tonal, non-stationary frame (a struck or plucked decay) whose
+    // analysed energy lies mostly above 200 Hz. CELT's lowest band carries DC and bass together; frames dominated by it
+    // (bass lines, hum, a DC pedestal under speech) are not evidence. Reads only this frame's finished analysis.
+    float band_E = 0;
+    for (int b = 0; b < 18; ++b) {
+      band_E += tonal->E[(tonal->E_count + 7) % 8][b];
+    }
+    const bool evidence = tonal->count >= 8 && tonal->prev_tonality >= .4f && frame_stationarity <= .6f && low_band_E <= band_E;
+    auto& score = tonal->plucked_evidence_Q7;
+    score = std::clamp(evidence ? score + std::max(1, (115 - score) / 8) : (score * 104) >> 7, 0, 115);
+  }
 
   for (int i = 0; i < 4; ++i) {
     features[i] = -0.12299f * (BFCC[i] + tonal->bfcc_history[3][i]) + 0.49195f * (tonal->bfcc_history[0][i] + tonal->bfcc_history[2][i]) + 0.69693f * tonal->bfcc_history[1][i] - 1.4349f * tonal->cmean[i];
