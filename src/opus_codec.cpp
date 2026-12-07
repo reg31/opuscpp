@@ -4914,12 +4914,27 @@ static inline void haar_band_pairs(celt_norm* X, int pairs, int runtime_stride =
   }
 }
 
+static inline void haar_stride4_pairs(celt_norm* X, int pairs) {
+#if defined(__clang__)
+#pragma clang loop vectorize(disable)
+#endif
+  for (int pair = 0; pair < pairs; ++pair) {
+    auto* low = X + 8 * pair;
+    auto* high = low + 4;
+    for (int lane = 0; lane < 4; ++lane) {
+      const opus_val32 left = .70710678f * low[lane], right = .70710678f * high[lane];
+      low[lane] = left + right;
+      high[lane] = left - right;
+    }
+  }
+}
+
 static void haar1(celt_norm* X, int N0, int stride) {
   const auto pairs = N0 >> 1;
   switch (stride) {
   case 1: haar_band_pairs<1>(X, pairs); break;
   case 2: haar_band_pairs<2>(X, pairs); break;
-  case 4: haar_band_pairs<4>(X, pairs); break;
+  case 4: haar_stride4_pairs(X, pairs); break;
   case 8: haar_band_pairs<8>(X, pairs); break;
   default: haar_band_pairs<0>(X, pairs, stride); break;
   }
