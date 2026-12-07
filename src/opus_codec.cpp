@@ -4900,7 +4900,7 @@ static void remap_hadamard(celt_norm* X, int N0, int stride, int hadamard, const
 }
 
 #if defined(OPUSCPP_SIMD_NEON)
-template<int Stride>
+template <int Stride>
 static inline void haar_band_pairs(celt_norm* X, int pairs, int runtime_stride = Stride) {
   const int stride = Stride != 0 ? Stride : runtime_stride;
   for (int pair = 0; pair < pairs; ++pair) {
@@ -4932,11 +4932,21 @@ static inline void haar_stride4_pairs(celt_norm* X, int pairs) {
 static void haar1(celt_norm* X, int N0, int stride) {
   const auto pairs = N0 >> 1;
   switch (stride) {
-  case 1: haar_band_pairs<1>(X, pairs); break;
-  case 2: haar_band_pairs<2>(X, pairs); break;
-  case 4: haar_stride4_pairs(X, pairs); break;
-  case 8: haar_band_pairs<8>(X, pairs); break;
-  default: haar_band_pairs<0>(X, pairs, stride); break;
+  case 1:
+    haar_band_pairs<1>(X, pairs);
+    break;
+  case 2:
+    haar_band_pairs<2>(X, pairs);
+    break;
+  case 4:
+    haar_stride4_pairs(X, pairs);
+    break;
+  case 8:
+    haar_band_pairs<8>(X, pairs);
+    break;
+  default:
+    haar_band_pairs<0>(X, pairs, stride);
+    break;
   }
 }
 #else
