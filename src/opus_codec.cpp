@@ -13218,6 +13218,40 @@ static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, con
   out = _mm_add_ps(out, _mm_mul_ps(odd, _mm_set1_ps(coefficients[order - 1])));
   return silk_nsq_shaping_integer4(_mm_mul_ps(_mm_set1_ps(2.f), out));
 }
+#elif defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
+// Statement-for-statement copy of the scalar form below on float32x4_t operators, so Clang's -ffp-contract mode fuses
+// exactly the same multiply/add pairs; vcvtq_s32_f32 saturates and truncates like silk_nsq_shaping_integer.
+static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, const float* coefficients, int order, float warping) noexcept {
+  const auto warping_squared = warping * warping;
+  const auto old = vld1q_f32(state);
+  auto carried = vld1q_f32(state + 4);
+  auto even = vcvtq_f32_s32(vld1q_s32(diff)) + warping * old;
+  vst1q_f32(state, even);
+  auto odd = old + warping * (carried - even);
+  auto out = even * coefficients[0];
+  for (int index = 2; index < order; index += 2) {
+    even = carried;
+    const auto current = vld1q_f32(state + index * 4);
+    const auto difference = current - odd;
+    carried = vld1q_f32(state + (index + 1) * 4);
+    const auto ahead = current + warping * (carried - even);
+    even += warping * difference;
+    vst1q_f32(state + (index - 1) * 4, odd);
+    out += odd * coefficients[index - 1];
+    odd = ahead - warping_squared * difference;
+    vst1q_f32(state + index * 4, even);
+    out += even * coefficients[index];
+  }
+  vst1q_f32(state + (order - 1) * 4, odd);
+  out += odd * coefficients[order - 1];
+  std::array<opus_int32, 4> result;
+  const auto value = 2.f * out;
+  const auto high = vdupq_n_f32(0x1.fffffep30f);
+  const auto clamped = vminq_f32(vmaxq_f32(value, vdupq_n_f32(-0x1p31f)), high);
+  const auto above = vshrq_n_u32(vcgtq_f32(value, high), 1);
+  vst1q_s32(result.data(), vreinterpretq_s32_u32(vorrq_u32(vreinterpretq_u32_s32(vcvtq_s32_f32(clamped)), above)));
+  return result;
+}
 #else
 static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, const float* coefficients, int order, float warping) noexcept {
   float even[4], odd[4], out[4], ahead[4], difference[4], carried[4];
