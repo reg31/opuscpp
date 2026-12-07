@@ -4899,6 +4899,32 @@ static void remap_hadamard(celt_norm* X, int N0, int stride, int hadamard, const
   copy_n_items(tmp.data(), static_cast<std::size_t>(N0 * stride), X);
 }
 
+#if defined(OPUSCPP_SIMD_NEON)
+template<int Stride>
+static inline void haar_band_pairs(celt_norm* X, int pairs, int runtime_stride = Stride) {
+  const int stride = Stride != 0 ? Stride : runtime_stride;
+  for (int pair = 0; pair < pairs; ++pair) {
+    auto* low = X + 2 * pair * stride;
+    auto* high = low + stride;
+    for (int lane = 0; lane < stride; ++lane) {
+      const opus_val32 left = .70710678f * low[lane], right = .70710678f * high[lane];
+      low[lane] = left + right;
+      high[lane] = left - right;
+    }
+  }
+}
+
+static void haar1(celt_norm* X, int N0, int stride) {
+  const auto pairs = N0 >> 1;
+  switch (stride) {
+  case 1: haar_band_pairs<1>(X, pairs); break;
+  case 2: haar_band_pairs<2>(X, pairs); break;
+  case 4: haar_band_pairs<4>(X, pairs); break;
+  case 8: haar_band_pairs<8>(X, pairs); break;
+  default: haar_band_pairs<0>(X, pairs, stride); break;
+  }
+}
+#else
 static void haar1(celt_norm* X, int N0, int stride) {
   for (int i = 0; i < stride; i++) {
     for (int j = 0; j < N0 >> 1; j++) {
@@ -4909,6 +4935,7 @@ static void haar1(celt_norm* X, int N0, int stride) {
     }
   }
 }
+#endif
 
 static constexpr auto celt_qn_table = numeric_blob_array<opus_uint8>(
     R"blob(01010101020202020202020202040404040404060606060808080A0A0C0C0E0E1012141416181A1E2022262A2E32363A40464C525A626C76808C98A6B6C6D8EA00)blob");
