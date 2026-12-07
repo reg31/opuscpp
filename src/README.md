@@ -2,8 +2,6 @@
 
 The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
 
-The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
-
 `src/` contains only the embeddable library:
 
 - `opus_codec.h` - public API declarations and constants.
