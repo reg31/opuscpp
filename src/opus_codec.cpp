@@ -3684,15 +3684,16 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
         st->bandwidth = std::min(st->bandwidth, 1103);
       } else if (st->bandwidth <= 1103) {
         quiet_silk_first_pass = st->mode == opus_mode_silk_only && st->stream_channels == 1 && st->channels == 1 &&
-                   frame_size <= st->Fs / 50 && !st->use_vbr && !st->use_dtx && !st->silk_mode.useInBandFEC &&
-                   st->lightweight_analysis_frames >= audio_preprocess_hold_frames &&
-                   detected_bandwidth_limit > 0 && detected_bandwidth_limit <= 1104 &&
-                   voice_est >= 100 && st->lightweight_harmonic_music_Q7 < 80 &&
-                   st->peak_signal_energy < 0.0004f &&
-                   bitrate_to_bits_for_frame_rate(st->bitrate_bps -
-                       compute_silk_rate_for_hybrid(st->bitrate_bps, 1104, false, 1, false), frame_rate) <= 37;
+                                frame_size <= st->Fs / 50 && !st->use_vbr && !st->use_dtx && !st->silk_mode.useInBandFEC &&
+                                st->lightweight_analysis_frames >= audio_preprocess_hold_frames &&
+                                detected_bandwidth_limit > 0 && detected_bandwidth_limit <= 1104 &&
+                                voice_est >= 100 && st->lightweight_harmonic_music_Q7 < 80 &&
+                                st->peak_signal_energy < 0.0004f &&
+                                bitrate_to_bits_for_frame_rate(st->bitrate_bps -
+                                                                   compute_silk_rate_for_hybrid(st->bitrate_bps, 1104, false, 1, false),
+                                                               frame_rate) <= 37;
         if (!quiet_silk_first_pass && !(first && frame_metrics.silent_input && frame_size <= st->Fs / 50 &&
-                                       !st->use_vbr && !st->use_dtx && !st->silk_mode.useInBandFEC))
+                                        !st->use_vbr && !st->use_dtx && !st->silk_mode.useInBandFEC))
           st->bandwidth = 1104;
       }
     }
