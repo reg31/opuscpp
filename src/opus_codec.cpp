@@ -13180,6 +13180,45 @@ static auto silk_nsq_noise_shape_feedback(const opus_int32* diff, opus_int32* st
     return wrap_shift_left(silk_mla_wb(out, odd[0], coefficients[order - 1]), 1);
 }
 
+#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
+[[nodiscard]] static inline auto silk_nsq_shaping_integer4(__m128 value) noexcept -> std::array<opus_int32, 4> {
+  const auto high = _mm_set1_ps(0x1.fffffep30f);
+  const auto clamped = _mm_min_ps(_mm_max_ps(value, _mm_set1_ps(-0x1p31f)), high);
+  const auto above = _mm_srli_epi32(_mm_castps_si128(_mm_cmpgt_ps(value, high)), 1);
+  std::array<opus_int32, 4> result;
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(result.data()), _mm_or_si128(_mm_cvttps_epi32(clamped), above));
+  return result;
+}
+
+// Same per-lane operations, parenthesization, accumulation order and load/store order as the scalar form below;
+// odd, carried and the accumulator stay __m128 values for the whole loop.
+static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, const float* coefficients, int order, float warping) noexcept {
+  const auto warp = _mm_set1_ps(warping);
+  const auto warp_squared = _mm_set1_ps(warping * warping);
+  const auto old = _mm_loadu_ps(state);
+  auto carried = _mm_loadu_ps(state + 4);
+  auto even = _mm_add_ps(_mm_cvtepi32_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(diff))), _mm_mul_ps(warp, old));
+  _mm_storeu_ps(state, even);
+  auto odd = _mm_add_ps(old, _mm_mul_ps(warp, _mm_sub_ps(carried, even)));
+  auto out = _mm_mul_ps(even, _mm_set1_ps(coefficients[0]));
+  for (int index = 2; index < order; index += 2) {
+    even = carried;
+    const auto current = _mm_loadu_ps(state + index * 4);
+    const auto difference = _mm_sub_ps(current, odd);
+    carried = _mm_loadu_ps(state + (index + 1) * 4);
+    const auto ahead = _mm_add_ps(current, _mm_mul_ps(warp, _mm_sub_ps(carried, even)));
+    even = _mm_add_ps(even, _mm_mul_ps(warp, difference));
+    _mm_storeu_ps(state + (index - 1) * 4, odd);
+    out = _mm_add_ps(out, _mm_mul_ps(odd, _mm_set1_ps(coefficients[index - 1])));
+    odd = _mm_sub_ps(ahead, _mm_mul_ps(warp_squared, difference));
+    _mm_storeu_ps(state + index * 4, even);
+    out = _mm_add_ps(out, _mm_mul_ps(even, _mm_set1_ps(coefficients[index])));
+  }
+  _mm_storeu_ps(state + (order - 1) * 4, odd);
+  out = _mm_add_ps(out, _mm_mul_ps(odd, _mm_set1_ps(coefficients[order - 1])));
+  return silk_nsq_shaping_integer4(_mm_mul_ps(_mm_set1_ps(2.f), out));
+}
+#else
 static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, const float* coefficients, int order, float warping) noexcept {
   float even[4], odd[4], out[4], ahead[4], difference[4], carried[4];
   const auto warping_squared = warping * warping;
@@ -13215,6 +13254,7 @@ static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, con
   }
   return result;
 }
+#endif
 
 [[nodiscard]] static auto silk_harmonic_shaping(const opus_int32* shp_lag_ptr, opus_int32 HarmShapeFIRPacked_Q14) noexcept -> opus_int32 {
   const auto outer = silk_mul_wb(saturating_add_int32(shp_lag_ptr[0], shp_lag_ptr[-2]), HarmShapeFIRPacked_Q14);
