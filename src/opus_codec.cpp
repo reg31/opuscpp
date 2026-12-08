@@ -779,6 +779,7 @@ struct CeltEncoderInternal {
   opus_uint16 prefilter_period;
   opus_uint8 high_z_tonal_Q7, consec_transient, lastCodedBands;
   bool lowrate_refinement, content_vbr;
+  opus_uint8 coarse_rd_succ_lm = 0, coarse_rd_succ_end = 0, coarse_rd_succ_c = 0;
   opus_val32 delayedIntra, prefilter_gain;
   SILKInfo silk_info;
   opus_val32 preemph_memE[2];
@@ -3314,6 +3315,12 @@ struct multiframe_encode_params final {
 };
 
 static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm, int frame_size, unsigned char* data, opus_int32 max_data_bytes, opus_int32 allocator_target_bits, const frame_activity_metrics& metrics, int redundancy, int celt_to_silk, int prefill, opus_int32 equiv_rate, int to_celt, bool nonfinal_frame, int rate_servo_frames, std::span<opus_res> stage_storage, opus_int16* body_bytes = nullptr, opus_int32 range_storage_bytes = 0, bool quiet_silk_first_pass = false);
+static inline void clear_coarse_rd_successor(CeltEncoderInternal* st) noexcept {
+  st->coarse_rd_succ_lm = 0;
+  st->coarse_rd_succ_end = 0;
+  st->coarse_rd_succ_c = 0;
+}
+
 [[nodiscard]] static auto encode_multiframe_packet(OpusEncoder* st, const opus_res* pcm, const int frame_size, unsigned char* data, const opus_int32 max_data_bytes, const multiframe_encode_params& params, const vbr_frame_budget& packet_budget) -> opus_int32 {
   const int enc_frame_size = st->mode != opus_mode_silk_only ? st->Fs / 50
                              : frame_size == 2 * st->Fs / 25 ? st->Fs / 25
@@ -3482,6 +3489,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
     if (st->voice_denoise != nullptr && frame_metrics.is_silence) {
       reset_voice_denoise_state(*st->voice_denoise);
     }
+    clear_coarse_rd_successor(celt_enc);
     return encode_low_rate_packet(st, frame_size, out_data_bytes, max_data_bytes, data);
   }
   if (first) {
@@ -4320,10 +4328,12 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     }
     if (st->prev_channels != st->stream_channels) {
       reset_signal_bandwidth(celt_enc);
+      clear_coarse_rd_successor(celt_enc);
     }
     if (skip_celt_for_dtx || ec_tell(&enc) > 8 * nb_compr_bytes ||
         (ret = celt_encode_with_ec(celt_enc, celt_pcm.data(), frame_size, nullptr, nb_compr_bytes, &enc, st->mode == opus_mode_hybrid && allow_stereo_policy(st, frame_size) && st->stereo_recovery_frames > 0 && st->stereo_recovery_frames < 255, funding.reserved_bytes, funding.prefix_frac)) < 0) {
       reset_signal_bandwidth(celt_enc);
+      clear_coarse_rd_successor(celt_enc);
       if (ret < 0)
         return -3;
     } else if (redundancy && celt_to_silk && st->mode == opus_mode_hybrid && nb_compr_bytes != ret) {
@@ -4333,6 +4343,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     celt_history_current = encode_celt_frame;
     st->rangeFinal = celt_enc->rng;
   } else {
+    clear_coarse_rd_successor(celt_enc);
     st->rangeFinal = enc.rng;
   }
   if (redundancy && !celt_to_silk) {
@@ -4360,6 +4371,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       ret = body_cap;
     } else {
       reset_signal_bandwidth(celt_enc);
+      clear_coarse_rd_successor(celt_enc);
       if (max_data_bytes < 2) {
         return -2;
       }
@@ -4644,7 +4656,6 @@ constexpr auto eMeans = numeric_blob_array<opus_val16>(
 extern constinit const std::array<opus_val16, celt_default_nb_ebands> celt_noise_floor_base;
 }
 
-static inline void quant_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes);
 template <bool Encode>
 static int process_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_int32 budget, opus_int32 tell, celt_glog* error, ec_ctx* coder, int C, int LM, int intra, celt_glog max_decay, const bool* empty_channel, const int* fine_quant, bool full_budget);
 template <bool Encode, bool Finalise>
@@ -6691,6 +6702,16 @@ static celt_glog celt_roex_demand_reduction(int start, int end, int band, const 
   return static_cast<celt_glog>(.5 * std::log2(excitation / (amplitude * amplitude)));
 }
 
+#if defined(_MSC_VER)
+#define OPUSCPP_COLD_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define OPUSCPP_COLD_NOINLINE __attribute__((noinline))
+#else
+#define OPUSCPP_COLD_NOINLINE
+#endif
+
+static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes, bool allow_coarse_rd);
+
 static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr) {
   constexpr int nbEBands = celt_default_nb_ebands;
   const int start = st->start;
@@ -7834,6 +7855,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                                  &tot_boost, bandE, common_source && !second_mdct && LM > 0, freq);
   }
   auto* X = freq;
+  const bool coarse_rd_geom_match =
+      st->coarse_rd_succ_lm == static_cast<opus_uint8>(LM + 1) &&
+      st->coarse_rd_succ_end == static_cast<opus_uint8>(end) &&
+      st->coarse_rd_succ_c == static_cast<opus_uint8>(C);
+  clear_coarse_rd_successor(st);
 
   bool empty_channel[2];
   for (int c = 0; c < 2; ++c)
@@ -7953,9 +7979,231 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       distortion[i] = {power[i] / mask, peak_square / C, entry, .125f / std::max(width - 1, 1), left};
     }
   }
+  const bool allow_successor_coarse_rd =
+      coarse_rd_geom_match && signal_bw_main && !hybrid && !silence && vbr_rate > 0 && st->constrained_vbr && start == 0;
+  bool upper_exchange_applied = false;
+  int upper_exchange_stock_coded = 0;
+  opus_int32 upper_exchange_tell_delta = 0;
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
-    quant_coarse_energy(start, end, bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
-                        &st->delayedIntra, st->complexity >= 4, st->loss_rate, empty_channel, energy_round == 0 ? nullptr : fine_quant.data(), coarse_trial_bytes);
+    upper_exchange_applied = false;
+    upper_exchange_stock_coded = 0;
+    upper_exchange_tell_delta = 0;
+    quant_coarse_energy_rd(start, end, bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
+                           &st->delayedIntra, st->complexity >= 4, st->loss_rate, empty_channel,
+                           energy_round == 0 ? nullptr : fine_quant.data(), coarse_trial_bytes, allow_successor_coarse_rd);
+    if (signal_bw_main && !hybrid && !silence && isTransient != 0 && C == 2 &&
+        start == 0 && LM == 3 && end >= 21 && effectiveBytes >= 45 && effectiveBytes * 8 < (eband5ms[end] << LM) &&
+        enc->storage <= 1275) {
+      std::array<double, nbEBands> bp;
+      double tot_p = 0.0;
+      for (int b = start; b < end; ++b) {
+        const double eL = static_cast<double>(bandE[b]);
+        const double eR = static_cast<double>(bandE[nbEBands + b]);
+        const double p = (std::isfinite(eL) ? eL * eL : 0.0) + (std::isfinite(eR) ? eR * eR : 0.0);
+        bp[static_cast<std::size_t>(b)] = p;
+        tot_p += p;
+      }
+      const int b_hi = end - 1;
+      const auto biu = static_cast<std::size_t>(b_hi);
+      if (tot_p > 0.0 && offsets[biu] == 0 && bp[biu] >= 0.50 * tot_p) {
+        const double cap27 = 0.002 * tot_p;
+        bool any_recl = false;
+        for (int b = start; b < b_hi; ++b) {
+          const auto idx = static_cast<std::size_t>(b);
+          if (offsets[idx] > 0 && bp[idx] <= cap27) {
+            any_recl = true;
+            break;
+          }
+        }
+        if (any_recl) {
+          struct UpperBandExchange {
+            OPUSCPP_COLD_NOINLINE static void try_apply(
+                int start, int end, int C, int LM, int N, int isTransient, int shortBlocks, int tf_select,
+                int input_spread, opus_int32 total_bits, int nbCompressedBytes, opus_int32 vbr_rate,
+                int vbr_frame_bytes, opus_int32 funded_rounding_frac, opus_int32 equiv_rate,
+                opus_int32 tot_boost, int maxDepth, opus_val16 temporal_vbr, opus_val16 tf_estimate,
+                int signal_bandwidth, bool shared_stereo, int analyzed_intensity, int tf_basis_dual_stereo,
+                int analyzed_alloc_trim, opus_val16 analyzed_stereo_saving, double cap27,
+                const std::array<double, nbEBands>& bp, const celt_ener* bandE, const celt_norm* X,
+                const celt_glog* bandLogE, const celt_glog* error, const std::array<int, nbEBands>& cap,
+                const CeltEncoderInternal* st, const ec_enc* enc, std::array<int, nbEBands>& tf_res,
+                std::array<int, nbEBands>& offsets, bool& out_applied, int& out_stock_coded,
+                opus_int32& out_tell_delta) noexcept {
+              const int b_hi = end - 1;
+              const auto biu = static_cast<std::size_t>(b_hi);
+              bool quiet_lead = false;
+              {
+                const double eL = static_cast<double>(bandE[b_hi]);
+                const double eR = static_cast<double>(bandE[nbEBands + b_hi]);
+                const double pL = std::isfinite(eL) ? eL * eL : 0.0;
+                const double pR = std::isfinite(eR) ? eR * eR : 0.0;
+                const int lo_j = static_cast<int>(eband5ms[b_hi]) << LM;
+                const int hi_j = std::min<int>(static_cast<int>(eband5ms[b_hi + 1]) << LM, N);
+                std::array<double, 8> sL{}, sR{}, eb{};
+                double tL = 0.0, tR = 0.0;
+                for (int j = lo_j; j < hi_j; ++j) {
+                  const auto su = static_cast<std::size_t>(j & 7);
+                  const double lv = static_cast<double>(X[j]), rv = static_cast<double>(X[N + j]);
+                  sL[su] += lv * lv; tL += lv * lv;
+                  sR[su] += rv * rv; tR += rv * rv;
+                }
+                double w_tot = 0.0, w_max = 0.0;
+                for (int s = 0; s < 8; ++s) {
+                  const auto su = static_cast<std::size_t>(s);
+                  const double ws = (tL > 0.0 ? pL * (sL[su] / tL) : 0.0) + (tR > 0.0 ? pR * (sR[su] / tR) : 0.0);
+                  eb[su] = ws; w_tot += ws;
+                  if (ws > w_max) w_max = ws;
+                }
+                const double w_mean = 0.125 * w_tot;
+                if (w_tot > 0.0 && w_max > 2.0 * w_mean) {
+                  for (int s = 0; s < 7; ++s) {
+                    double later = 0.0;
+                    for (int t = s + 1; t < 8; ++t)
+                      later = std::max(later, eb[static_cast<std::size_t>(t)]);
+                    if (eb[static_cast<std::size_t>(s)] < 0.25 * w_mean && later > 4.0 * eb[static_cast<std::size_t>(s)]) {
+                      quiet_lead = true;
+                      break;
+                    }
+                  }
+                }
+              }
+              if (!quiet_lead)
+                return;
+              const int sim_int_init = shared_stereo ? analyzed_intensity : start;
+              const int sim_dual_init = shared_stereo ? tf_basis_dual_stereo : 0;
+              const int sim_spread = shortBlocks != 0 ? std::min(2, input_spread) : input_spread;
+              opus_val16 local_ss = st->stereo_saving;
+              int real_trim = 5;
+              if (analyzed_alloc_trim >= 0) {
+                real_trim = analyzed_alloc_trim;
+                local_ss = analyzed_stereo_saving;
+              } else {
+                const auto val = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &local_ss, sim_int_init, equiv_rate, tf_estimate);
+                real_trim = std::clamp(static_cast<int>(std::floor(.5f + val)), 0, 10);
+              }
+              std::array<unsigned char, 1275> sc_buf;
+              struct SimResult {
+                std::array<int, nbEBands> tf{}, emit{}, pulses{}, fine{};
+                opus_int32 boost = 0, tell = 0;
+                int bytes = 0, coded = 0, fo = 0, sim_int = 0, sim_dual = 0;
+              };
+              const auto run_sim = [&](const std::array<int, nbEBands>& req_tf, const std::array<int, nbEBands>& req_off,
+                                       opus_int32 tell_ovr) noexcept {
+                SimResult r{};
+                r.tf = req_tf; r.emit = req_off;
+                ec_enc sc = *enc;
+                std::memcpy(sc_buf.data(), enc->buf, enc->storage);
+                sc.buf = sc_buf.data();
+                process_tf_changes<true>(start, end, isTransient, r.tf.data(), LM, tf_select, &sc);
+                if (ec_tell(&sc) + 4 <= total_bits)
+                  ec_enc_icdf(&sc, sim_spread, spread_icdf.data(), 5);
+                r.tell = process_celt_dynalloc<true>(&sc, r.emit, cap, start, end, C, LM, total_bits, r.boost);
+                int sim_int = sim_int_init, sim_dual = sim_dual_init, sim_trim = 5;
+                if (r.tell + (6 << 3) <= (total_bits << 3) - r.boost) {
+                  sim_trim = real_trim;
+                  ec_enc_icdf(&sc, sim_trim, trim_icdf.data(), 7);
+                  r.tell = ec_tell_frac(&sc);
+                }
+                int sim_bytes = nbCompressedBytes;
+                if (vbr_rate > 0) {
+                  const int min_all = ((r.tell + funded_rounding_frac + r.boost + (1 << (3 + 3)) - 1) >> (3 + 3)) + 2;
+                  const int lm_diff = celt_max_lm - LM;
+                  opus_int32 base_t = vbr_rate - ((40 * C + 20) << 3);
+                  if (st->constrained_vbr)
+                    base_t += (st->vbr_offset >> lm_diff);
+                  opus_int32 tgt = compute_vbr(base_t, LM, equiv_rate, st->lastCodedBands, C, sim_int, st->constrained_vbr,
+                                               local_ss, tot_boost, maxDepth, temporal_vbr, st->content_vbr, tf_estimate);
+                  tgt += (tell_ovr != 0 ? tell_ovr : r.tell) + funded_rounding_frac;
+                  const bool sm = st->channels == 2 && st->bitrate >= 40000 && st->constrained_vbr;
+                  if (sm)
+                    tgt -= std::max<opus_int32>(0, st->vbr_reservoir) >> 2;
+                  if (sm && isTransient && tf_estimate > .9f)
+                    tgt += tgt >> 1;
+                  int avail_b = std::min<int>(vbr_frame_bytes, std::max<int>(min_all, (tgt + (1 << (3 + 2))) >> (3 + 3)));
+                  if (st->constrained_vbr) {
+                    const opus_int32 sim_res_v = st->vbr_reservoir + (avail_b << (3 + 3)) - vbr_rate;
+                    if (sim_res_v < 0)
+                      avail_b += (-sim_res_v) / (8 << 3);
+                  }
+                  sim_bytes = std::min<int>(vbr_frame_bytes, avail_b);
+                }
+                r.bytes = sim_bytes;
+                int sim_ac = 0;
+                opus_int32 sim_bal = 0;
+                std::array<int, nbEBands> sim_fp{};
+                r.coded = clt_compute_allocation<true>(start, end, r.emit.data(), cap.data(), sim_trim, &sim_int, &sim_dual,
+                                                       sim_bytes, isTransient, &sim_ac, &sim_bal, r.pulses.data(), r.fine.data(),
+                                                       sim_fp.data(), C, LM, &sc, st->lastCodedBands, signal_bandwidth, nullptr, error);
+                r.sim_int = sim_int; r.sim_dual = sim_dual;
+                int fo = 0, upd = 1;
+                for (int d = start; d <= b_hi; ++d) {
+                  const int wd = static_cast<int>(eband5ms[d + 1]) - static_cast<int>(eband5ms[d]);
+                  const bool fbl = (static_cast<int>(eband5ms[d]) - wd) >= static_cast<int>(eband5ms[start]) || d == start + 1;
+                  if (fbl && (upd || fo == 0))
+                    fo = d;
+                  upd = (d < r.coded && r.pulses[static_cast<std::size_t>(d)] > (wd << (LM + 3))) ? 1 : 0;
+                }
+                if (fo == 0 && start + 1 < end)
+                  fo = start + 1;
+                r.fo = fo;
+                return r;
+              };
+              const auto st_a = run_sim(tf_res, offsets, 0);
+              int recl_q3 = 0;
+              std::array<int, nbEBands> cand_off = offsets;
+              for (int b = start; b < b_hi; ++b) {
+                const auto idx = static_cast<std::size_t>(b);
+                if (offsets[idx] > 0 && bp[idx] <= cap27) {
+                  recl_q3 += st_a.emit[idx];
+                  cand_off[idx] = 0;
+                } else if (offsets[idx] > 0 && st_a.emit[idx] == 0) {
+                  cand_off[idx] = 0;
+                }
+              }
+              const int need_q3 = (static_cast<int>(eband5ms[b_hi + 1]) - static_cast<int>(eband5ms[b_hi])) << (LM + 1);
+              if (recl_q3 < need_q3)
+                return;
+              std::array<int, nbEBands> cand_tf = tf_res;
+              cand_off[biu] = 1;
+              cand_tf[biu] = 1;
+              const auto ca_a = run_sim(cand_tf, cand_off, vbr_rate > 0 ? st_a.tell : 0);
+              const auto* cu = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + b_hi];
+              const int k1 = static_cast<int>(cu[1]) + 1;
+              const int hdr = (b_hi >= ca_a.sim_int) ? 8 : (ca_a.sim_dual ? k1 : 32);
+              if (!(ca_a.emit[biu] >= need_q3 && ca_a.tf[biu] <= 0 && ca_a.coded > b_hi && ca_a.pulses[biu] >= (k1 + hdr + 16)))
+                return;
+              if (ca_a.fo < st_a.fo || ca_a.bytes != st_a.bytes)
+                return;
+              for (int b = start; b < b_hi; ++b) {
+                const auto bu = static_cast<std::size_t>(b);
+                if (bp[bu] <= cap27)
+                  continue;
+                if (ca_a.fine[bu] < st_a.fine[bu])
+                  return;
+                const int wb = static_cast<int>(eband5ms[b + 1]) - static_cast<int>(eband5ms[b]);
+                const int bw = wb << LM;
+                const int ent = bw == 1 ? 8 : static_cast<int>(cache_bits50[cache_index50[(LM + 1) * nbEBands + b] + 1]) + 1;
+                if (st_a.coded > b && st_a.pulses[bu] >= ent && (ca_a.coded <= b || ca_a.pulses[bu] < ent))
+                  return;
+              }
+              tf_res = cand_tf;
+              offsets = cand_off;
+              out_applied = true;
+              out_stock_coded = st_a.coded;
+              if (vbr_rate > 0)
+                out_tell_delta = st_a.tell - ca_a.tell;
+            }
+          };
+          UpperBandExchange::try_apply(start, end, C, LM, N, isTransient, shortBlocks, tf_select, input_spread,
+                                       total_bits, nbCompressedBytes, vbr_rate, vbr_frame_bytes, funded_rounding_frac,
+                                       equiv_rate, tot_boost, maxDepth, temporal_vbr, tf_estimate, signal_bandwidth,
+                                       shared_stereo, analyzed_intensity, tf_basis_dual_stereo, analyzed_alloc_trim,
+                                       analyzed_stereo_saving, cap27, bp, bandE, X, bandLogE, error, cap, st, enc,
+                                       tf_res, offsets, upper_exchange_applied, upper_exchange_stock_coded,
+                                       upper_exchange_tell_delta);
+        }
+      }
+    }
     process_tf_changes<true>(start, end, isTransient, tf_res.data(), LM, tf_select, enc);
 
     const bool signal_spread = ec_tell(enc) + 4 <= total_bits;
@@ -8037,7 +8285,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           }
         }
       }
-      target += tell + funded_rounding_frac;
+      target += (upper_exchange_applied ? (tell + upper_exchange_tell_delta) : tell) + funded_rounding_frac;
       const opus_int32 raw_target = target;
       const bool stereo_music = !hybrid && st->channels == 2 && st->bitrate >= 40000 && st->constrained_vbr;
       if (stereo_music) {
@@ -8085,8 +8333,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       break;
     restore_energy_stage();
   }
+  const int hist_coded = (upper_exchange_applied && upper_exchange_stock_coded > 0) ? upper_exchange_stock_coded : codedBands;
   st->lastCodedBands =
-      static_cast<opus_uint8>(st->lastCodedBands ? std::clamp(codedBands, st->lastCodedBands - 1, st->lastCodedBands + 1) : codedBands);
+      static_cast<opus_uint8>(st->lastCodedBands ? std::clamp(hist_coded, st->lastCodedBands - 1, st->lastCodedBands + 1) : hist_coded);
 
   st->intensity_history = track_stereo_intensity ? requested_intensity : st->intensity;
   process_fine_energy<true, false>(start, end, oldBandE, error, fine_quant.data(), nullptr, static_cast<opus_int32>(enc->storage * 8) - ec_tell(enc), enc, C);
@@ -8140,6 +8389,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   ec_enc_done(enc);
   if (enc->error)
     return -3;
+  if (upper_exchange_applied && signal_bw_main && !hybrid && !silence && vbr_rate > 0 && st->constrained_vbr && start == 0) {
+    st->coarse_rd_succ_lm = static_cast<opus_uint8>(LM + 1);
+    st->coarse_rd_succ_end = static_cast<opus_uint8>(end);
+    st->coarse_rd_succ_c = static_cast<opus_uint8>(C);
+  }
   return nbCompressedBytes + funded_bytes;
 }
 
@@ -11687,7 +11941,7 @@ template <bool Fine = false>
 }
 
 template <bool Encode>
-static int process_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_int32 budget, opus_int32 tell, celt_glog* error, ec_ctx* coder, int C, int LM, int intra, celt_glog max_decay, const bool* empty_channel, const int* fine_quant, bool full_budget) {
+static int process_coarse_energy_impl(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_int32 budget, opus_int32 tell, celt_glog* error, ec_ctx* coder, int C, int LM, int intra, celt_glog max_decay, const bool* empty_channel, const int* fine_quant, bool full_budget, bool allow_coarse_rd) {
   const auto& prob_model = e_prob_model[static_cast<std::size_t>(LM * 2 + intra)];
   std::array<opus_val32, 2> prev{};
   int badness = 0;
@@ -11709,10 +11963,69 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
       if constexpr (Encode) {
         const celt_glog input_energy = eBands[index];
         const opus_val32 residual = input_energy - coef * old_energy - prev[c];
-        qi = floor_to_int_reference((fine_quant == nullptr ? .3390359525563189f : celt_coarse_fine_power_rounding[fine_quant[i]]) + residual);
+        const opus_val32 rd_bias = fine_quant == nullptr ? .3390359525563189f : celt_coarse_fine_power_rounding[fine_quant[i]];
+        qi = floor_to_int_reference(rd_bias + residual);
+        const int qi_raw = qi;
         const auto decay_bound = std::max(-28.f, oldEBands[index]) - max_decay;
         if (qi < 0 && input_energy < decay_bound && !empty_channel[c]) {
           qi = std::min(0, qi + static_cast<int>(decay_bound - input_energy));
+        }
+        if (allow_coarse_rd && intra == 0 && available >= 15 && fine_quant != nullptr &&
+            fine_quant[i] == 0 && qi == qi_raw && std::abs(qi) >= 2) {
+          const opus_val32 biased = rd_bias + residual;
+          const opus_val32 margin = qi > 0 ? (biased - static_cast<opus_val32>(qi)) : (static_cast<opus_val32>(qi + 1) - biased);
+          if (margin >= 0.f && margin <= .03f) {
+            const auto laplace_q3 = [](int q, int p0, int p1) noexcept -> double {
+              const int fs0 = p0 << 7;
+              const int decay = p1 << 6;
+              int fs_k = fs0;
+              const int aq = std::abs(q);
+              if (aq > 0) {
+                const int ft = std::max(1, 32768 - 32 - fs0);
+                fs_k = std::max(1, (ft * (16384 - decay)) >> 15);
+                for (int s = 1; s < aq; ++s)
+                  fs_k = std::max(1, (fs_k * decay) >> 14);
+              }
+              return 8.0 * (15.0 - std::log2(static_cast<double>(std::max(1, fs_k))));
+            };
+            const int qi_alt = qi > 0 ? (qi - 1) : (qi + 1);
+            opus_val32 pa = prev[c], pb = prev[c];
+            double bits_a = 0.0, bits_b = 0.0, d_a = 0.0, d_b = 0.0;
+            bool refine_risk = false;
+            for (int j = i; j < end; ++j) {
+              const int idx_j = j + c * celt_default_nb_ebands;
+              const celt_glog oe_j = std::max(-9.f, oldEBands[idx_j]);
+              const celt_glog in_j = eBands[idx_j];
+              const opus_val32 bj = celt_coarse_fine_power_rounding[fine_quant[j]];
+              const celt_glog db_j = std::max(-28.f, oldEBands[idx_j]) - max_decay;
+              const opus_val32 ra = in_j - coef * oe_j - pa;
+              const opus_val32 rb = in_j - coef * oe_j - pb;
+              int qa = (j == i) ? qi : floor_to_int_reference(bj + ra);
+              int qb = (j == i) ? qi_alt : floor_to_int_reference(bj + rb);
+              if (j > i && !empty_channel[c]) {
+                if (qa < 0 && in_j < db_j)
+                  qa = std::min(0, qa + static_cast<int>(db_j - in_j));
+                if (qb < 0 && in_j < db_j)
+                  qb = std::min(0, qb + static_cast<int>(db_j - in_j));
+              }
+              const auto* pj = prob_model.data() + 2 * std::min(j, 20);
+              bits_a += laplace_q3(qa, static_cast<int>(pj[0]), static_cast<int>(pj[1]));
+              bits_b += laplace_q3(qb, static_cast<int>(pj[0]), static_cast<int>(pj[1]));
+              const double ua = static_cast<double>(ra + bj - .5f - static_cast<opus_val32>(qa));
+              const double ub = static_cast<double>(rb + bj - .5f - static_cast<opus_val32>(qb));
+              d_a += ua * ua;
+              d_b += ub * ub;
+              if (fine_quant[j] > 0) {
+                if ((rb - static_cast<opus_val32>(qb)) + bj >= 1.f && !((ra - static_cast<opus_val32>(qa)) + bj >= 1.f))
+                  refine_risk = true;
+              }
+              const auto qfa = static_cast<opus_val32>(qa), qfb = static_cast<opus_val32>(qb);
+              pa += qfa - beta * qfa;
+              pb += qfb - beta * qfb;
+            }
+            if (!refine_risk && (bits_a - bits_b) >= 40.0 && (d_b - d_a) <= 0.15)
+              qi = qi_alt;
+          }
         }
         qi0 = qi;
         const int bits_left = available - 3 * C * (end - i);
@@ -11755,7 +12068,12 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
   return badness;
 }
 
-static void quant_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes) {
+template <bool Encode>
+static int process_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_int32 budget, opus_int32 tell, celt_glog* error, ec_ctx* coder, int C, int LM, int intra, celt_glog max_decay, const bool* empty_channel, const int* fine_quant, bool full_budget) {
+  return process_coarse_energy_impl<Encode>(start, end, eBands, oldEBands, budget, tell, error, coder, C, LM, intra, max_decay, empty_channel, fine_quant, full_budget, false);
+}
+
+static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes, bool allow_coarse_rd) {
   int intra = force_intra || (!two_pass && *delayedIntra > 2 * C * (end - start) && nbAvailableBytes > (end - start) * C);
   const opus_int32 intra_bias = two_pass ? static_cast<opus_int32>((budget * *delayedIntra * loss_rate) / (C * 512)) : 0;
   opus_val32 new_distortion = 0;
@@ -11789,8 +12107,8 @@ static void quant_coarse_energy(int start, int end, const celt_glog* eBands, cel
   }
   const ec_enc enc_intra = *enc;
   *enc = enc_start;
-  const int badness2 = process_coarse_energy<true>(start, end, eBands, oldEBands, budget, tell, error, enc, C, LM, intra,
-                                                   max_decay, empty_channel, fine_quant, full_budget);
+  const int badness2 = process_coarse_energy_impl<true>(start, end, eBands, oldEBands, budget, tell, error, enc, C, LM, intra,
+                                                        max_decay, empty_channel, fine_quant, full_budget, allow_coarse_rd);
   if (trial_intra && (badness1 < badness2 || (badness1 == badness2 && static_cast<int>(ec_tell_frac(enc)) + intra_bias > static_cast<int>(ec_tell_frac(&enc_intra))))) {
     *enc = enc_intra;
     std::memcpy(enc->buf + enc_start.offs, intra_bytes.data(), enc_intra.offs - enc_start.offs);
@@ -11800,6 +12118,7 @@ static void quant_coarse_energy(int start, int end, const celt_glog* eBands, cel
   }
   *delayedIntra = intra ? new_distortion : pred_coef[LM] * pred_coef[LM] * *delayedIntra + new_distortion;
 }
+
 
 constexpr std::array<float, 9> fine_power_decision_bias{0.f, 0.084962502121925354f, 0.043106608092784882f, 0.021633801981806755f, 0.010827038437128067f, 0.0054147890768945217f, 0.0027075533289462328f, 0.001353796455077827f, 0.00067690073046833277f};
 
