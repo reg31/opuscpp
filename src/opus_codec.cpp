@@ -8044,15 +8044,19 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 for (int j = lo_j; j < hi_j; ++j) {
                   const auto su = static_cast<std::size_t>(j & 7);
                   const double lv = static_cast<double>(X[j]), rv = static_cast<double>(X[N + j]);
-                  sL[su] += lv * lv; tL += lv * lv;
-                  sR[su] += rv * rv; tR += rv * rv;
+                  sL[su] += lv * lv;
+                  tL += lv * lv;
+                  sR[su] += rv * rv;
+                  tR += rv * rv;
                 }
                 double w_tot = 0.0, w_max = 0.0;
                 for (int s = 0; s < 8; ++s) {
                   const auto su = static_cast<std::size_t>(s);
                   const double ws = (tL > 0.0 ? pL * (sL[su] / tL) : 0.0) + (tR > 0.0 ? pR * (sR[su] / tR) : 0.0);
-                  eb[su] = ws; w_tot += ws;
-                  if (ws > w_max) w_max = ws;
+                  eb[su] = ws;
+                  w_tot += ws;
+                  if (ws > w_max)
+                    w_max = ws;
                 }
                 const double w_mean = 0.125 * w_tot;
                 if (w_tot > 0.0 && w_max > 2.0 * w_mean) {
@@ -8090,7 +8094,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               const auto run_sim = [&](const std::array<int, nbEBands>& req_tf, const std::array<int, nbEBands>& req_off,
                                        opus_int32 tell_ovr) noexcept {
                 SimResult r{};
-                r.tf = req_tf; r.emit = req_off;
+                r.tf = req_tf;
+                r.emit = req_off;
                 ec_enc sc = *enc;
                 std::memcpy(sc_buf.data(), enc->buf, enc->storage);
                 sc.buf = sc_buf.data();
@@ -8134,7 +8139,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 r.coded = clt_compute_allocation<true>(start, end, r.emit.data(), cap.data(), sim_trim, &sim_int, &sim_dual,
                                                        sim_bytes, isTransient, &sim_ac, &sim_bal, r.pulses.data(), r.fine.data(),
                                                        sim_fp.data(), C, LM, &sc, st->lastCodedBands, signal_bandwidth, nullptr, error);
-                r.sim_int = sim_int; r.sim_dual = sim_dual;
+                r.sim_int = sim_int;
+                r.sim_dual = sim_dual;
                 int fo = 0, upd = 1;
                 for (int d = start; d <= b_hi; ++d) {
                   const int wd = static_cast<int>(eband5ms[d + 1]) - static_cast<int>(eband5ms[d]);
@@ -12118,7 +12124,6 @@ static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, 
   }
   *delayedIntra = intra ? new_distortion : pred_coef[LM] * pred_coef[LM] * *delayedIntra + new_distortion;
 }
-
 
 constexpr std::array<float, 9> fine_power_decision_bias{0.f, 0.084962502121925354f, 0.043106608092784882f, 0.021633801981806755f, 0.010827038437128067f, 0.0054147890768945217f, 0.0027075533289462328f, 0.001353796455077827f, 0.00067690073046833277f};
 
