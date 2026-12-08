@@ -7956,6 +7956,12 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   opus_val16 analyzed_stereo_saving = 0;
   std::array<celt_band_distortion, nbEBands> distortion;
   const bool plan_tail = signal_bw_main && !hybrid && !silence && shortBlocks == 0 && funded_bytes == 0;
+  bool late_proj_commit = false;
+  int late_proj_unproj_nb = 0;
+  auto late_proj_unproj_vbr = std::make_tuple(st->vbr_reservoir, st->vbr_drift, st->vbr_offset, st->vbr_count, st->vbr_drift_resid);
+  alignas(32) std::array<opus_val16, 2 * nbEBands> late_proj_bandLogE;
+  alignas(32) std::array<int, nbEBands> late_proj_offsets;
+  opus_int32 round0_pre_dyn_tell = 0;
   if (plan_tail) {
     std::array<float, nbEBands> power;
     for (int i = start; i < end; ++i) {
@@ -8000,7 +8006,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     upper_exchange_tell_delta = 0;
     IntraAdjPairInput adj_pair_in;
     const IntraAdjPairInput* adj_pair_ptr = nullptr;
-    if (energy_round == 1 && round0_coded > 0 && round0_coded < end && signal_bw_main && !hybrid && !silence &&
+    if (energy_round == 1 && !late_proj_commit && round0_coded > 0 && round0_coded < end && signal_bw_main && !hybrid && !silence &&
         isTransient != 0 && C == 2 && start == 0 && LM == 3 && end >= 17 && effectiveBytes >= 45 &&
         effectiveBytes * 8 < (eband5ms[end] << LM)) {
       const int r_start = std::max<int>(9, round0_coded + 1);
@@ -8009,11 +8015,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         adj_pair_ptr = &adj_pair_in;
       }
     }
-    quant_coarse_energy_rd(start, end, bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
+    quant_coarse_energy_rd(start, end, (energy_round == 1 && late_proj_commit) ? late_proj_bandLogE.data() : bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
                            &st->delayedIntra, st->complexity >= 4, st->loss_rate, empty_channel,
                            energy_round == 0 ? nullptr : fine_quant.data(), coarse_trial_bytes, allow_successor_coarse_rd,
                            adj_pair_ptr);
-    if (signal_bw_main && !hybrid && !silence && isTransient != 0 && C == 2 &&
+    if (!late_proj_commit && signal_bw_main && !hybrid && !silence && isTransient != 0 && C == 2 &&
         start == 0 && LM == 3 && end >= 21 && effectiveBytes >= 45 && effectiveBytes * 8 < (eband5ms[end] << LM) &&
         enc->storage <= 1275) {
       std::array<double, nbEBands> bp;
@@ -8245,6 +8251,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       ec_enc_icdf(enc, spread_decision, spread_icdf.data(), 5);
     }
     opus_int32 total_boost;
+    if (energy_round == 0) {
+      round0_pre_dyn_tell = ec_tell_frac(enc);
+    } else if (late_proj_commit) {
+      std::copy_n(late_proj_offsets.data(), end, offsets.data());
+    }
     tell = process_celt_dynalloc<true>(enc, offsets, cap, start, end, C, LM, total_bits, total_boost);
     dual_stereo = tf_basis_dual_stereo;
     if (C == 2) {
@@ -8344,10 +8355,278 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         }
       }
       nbCompressedBytes = std::min(vbr_frame_bytes, available_bytes);
+      if (energy_round == 1 && late_proj_commit) {
+        std::tie(st->vbr_reservoir, st->vbr_drift, st->vbr_offset, st->vbr_count, st->vbr_drift_resid) = late_proj_unproj_vbr;
+        nbCompressedBytes = late_proj_unproj_nb;
+      }
       shrink_budget(enc, nbCompressedBytes);
     }
     codedBands = clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), alloc_trim, &st->intensity, &dual_stereo, nbCompressedBytes, isTransient, &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, enc, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr, error);
 
+    if (energy_round == 0 && !late_proj_commit && signal_bw_main && !hybrid && !silence &&
+        isTransient != 0 && shortBlocks > 1 && C == 2 && start == 0 && LM == 3 && end >= 17 &&
+        shared_stereo && equiv_rate <= 32000 && energy_stage_coder.storage <= 1280u) {
+      const double w = std::clamp(0.84375 + 0.15625 * static_cast<double>(equiv_rate - 24000) / 8000.0,
+                                  0.84375, 1.0);
+      if (w < 0.999999) {
+        const double a = 0.5 * (1.0 + w);
+        const double b_coef = 0.5 * (1.0 - w);
+        const int k0 = std::max<int>(4, std::max<int>(st->intensity, analyzed_intensity));
+        const int B = std::min<int>(shortBlocks, 8);
+        const double unif_lead2 = 2.0 / static_cast<double>(B);
+
+        const auto has_pulse = [&](int band, int q3) -> bool {
+          if (q3 <= 0) return false;
+          const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + band];
+          return celt_pulse_index_for_bits(cache, q3 - 1) > 0;
+        };
+
+        std::copy_n(bandLogE, C * nbEBands, late_proj_bandLogE.data());
+        unsigned haz_mask = 0u;
+        unsigned starved_mask = 0u;
+        unsigned funded_haz_mask = 0u;
+        std::array<double, nbEBands> haz_err{};
+        int n_cliff = 0;
+        double total_lift = 0.0;
+
+        for (int k = k0; k < end && k < nbEBands; ++k) {
+          const int bin0 = eband5ms[k] << LM;
+          const int bin1 = eband5ms[k + 1] << LM;
+          if (bin1 > N) break;
+          const double eL = static_cast<double>(bandE[k]);
+          const double eR = static_cast<double>(bandE[nbEBands + k]);
+          const double eDom = std::max(eL, eR);
+          if (eDom <= 1e-12) continue;
+          const bool L_dom = (eL >= eR);
+          const double oldLogL = static_cast<double>(bandLogE[k]);
+          const double oldLogR = static_cast<double>(bandLogE[nbEBands + k]);
+          const double logDom = L_dom ? oldLogL : oldLogR;
+
+          double slice_e[8] = {};
+          double rho = 0.0;
+          for (int j = bin0; j < bin1; ++j) {
+            const double xL = static_cast<double>(X[j]);
+            const double xR = static_cast<double>(X[N + j]);
+            rho += xL * xR;
+            const double xd = L_dom ? xL : xR;
+            slice_e[(j - bin0) % B] += xd * xd;
+          }
+          rho = std::clamp(rho, -1.0, 1.0);
+
+          if (logDom > 0.0 && B >= 4) {
+            double tot = 0.0;
+            for (int s = 0; s < B; ++s) tot += slice_e[s];
+            if (tot > 1e-12) {
+              const double inv_tot = 1.0 / tot;
+              const double lead2 = (slice_e[0] + slice_e[1]) * inv_tot;
+              double max_sl = 0.0;
+              for (int s = 0; s < B; ++s) max_sl = std::max(max_sl, slice_e[s] * inv_tot);
+              if (lead2 <= 0.08 && max_sl >= 0.25) {
+                haz_mask |= (1u << k);
+                haz_err[k] = (eDom * eDom) * (unif_lead2 - lead2) * max_sl;
+                if (has_pulse(k, pulses[k])) {
+                  funded_haz_mask |= (1u << k);
+                } else {
+                  starved_mask |= (1u << k);
+                }
+              }
+            }
+          }
+
+          const double pL2 = a * a * eL * eL + b_coef * b_coef * eR * eR + 2.0 * a * b_coef * rho * eL * eR;
+          const double pR2 = b_coef * b_coef * eL * eL + a * a * eR * eR + 2.0 * a * b_coef * rho * eL * eR;
+          const double eLp = std::sqrt(std::max(0.0, pL2));
+          const double eRp = std::sqrt(std::max(0.0, pR2));
+          const double nLogL = std::max(-28.0, (eLp > 1e-12) ? (logDom + std::log2(eLp / eDom)) : -28.0);
+          const double nLogR = std::max(-28.0, (eRp > 1e-12) ? (logDom + std::log2(eRp / eDom)) : -28.0);
+          late_proj_bandLogE[k] = static_cast<opus_val16>(nLogL);
+          late_proj_bandLogE[nbEBands + k] = static_cast<opus_val16>(nLogR);
+
+          const double q_lift = L_dom ? (nLogR - oldLogR) : (nLogL - oldLogL);
+          if (q_lift > 0.0) {
+            total_lift += q_lift;
+            if (q_lift >= 2.0) n_cliff++;
+          }
+        }
+
+        if (starved_mask != 0u && n_cliff >= 3 && total_lift >= 12.0) {
+          const int unproj_nb = nbCompressedBytes;
+          const int unproj_b03 = pulses[0] + pulses[1] + pulses[2] + pulses[3];
+          const int min_b03 = (unproj_b03 * 90) / 100;
+
+          alignas(32) unsigned char dry_coarse_buf[1280];
+          std::memcpy(dry_coarse_buf, energy_stage_buffer.data(), energy_stage_coder.storage);
+          ec_enc dry_coarse_enc = energy_stage_coder;
+          dry_coarse_enc.buf = dry_coarse_buf;
+
+          alignas(32) std::array<opus_val16, 2 * nbEBands> dry_old{};
+          alignas(32) std::array<opus_val16, 2 * nbEBands> dry_err{};
+          alignas(32) std::array<int, nbEBands> dry_tf{};
+          std::copy_n(energy_stage_old.data(), C * nbEBands, dry_old.data());
+          std::copy_n(energy_stage_tf.data(), end, dry_tf.data());
+          auto dry_delayedIntra = std::get<0>(energy_stage_state);
+
+          quant_coarse_energy_rd(start, end, late_proj_bandLogE.data(), dry_old.data(), total_bits,
+                                 dry_err.data(), &dry_coarse_enc, C, LM, nbAvailableBytes,
+                                 st->prediction_disabled, &dry_delayedIntra, st->complexity >= 4,
+                                 st->loss_rate, empty_channel, fine_quant.data(), coarse_trial_bytes,
+                                 allow_successor_coarse_rd, nullptr);
+          process_tf_changes<true>(start, end, isTransient, dry_tf.data(), LM, tf_select, &dry_coarse_enc);
+          if (ec_tell(&dry_coarse_enc) + 4 <= total_bits) {
+            ec_enc_icdf(&dry_coarse_enc, std::min(2, input_spread), spread_icdf.data(), 5);
+          }
+          const opus_int32 dry_pre_dyn_tell = ec_tell_frac(&dry_coarse_enc);
+
+          if (round0_pre_dyn_tell - dry_pre_dyn_tell >= 160) {
+            auto eval_dry_alloc = [&](const int* cand_in, int* out_sig, int* out_pul) -> bool {
+              alignas(32) unsigned char abuf[1280];
+              std::memcpy(abuf, dry_coarse_buf, dry_coarse_enc.storage);
+              ec_enc aenc = dry_coarse_enc;
+              aenc.buf = abuf;
+
+              alignas(32) std::array<int, nbEBands> aoffs{};
+              alignas(32) std::array<int, nbEBands> apul{};
+              alignas(32) std::array<int, nbEBands> afq{};
+              alignas(32) std::array<int, nbEBands> afp{};
+              std::copy_n(cand_in, end, aoffs.data());
+              opus_int32 aboost = 0;
+              opus_int32 atell = process_celt_dynalloc<true>(&aenc, aoffs, cap, start, end, C, LM,
+                                                             total_bits, aboost);
+              std::copy_n(aoffs.data(), end, out_sig);
+              int atrim = 5;
+              if (atell + (6 << 3) <= (total_bits << 3) - aboost) {
+                if (analyzed_alloc_trim >= 0) {
+                  atrim = analyzed_alloc_trim;
+                } else {
+                  auto dry_saving = std::get<1>(energy_stage_state);
+                  const auto value = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &dry_saving,
+                                                               analyzed_intensity, equiv_rate, tf_estimate);
+                  atrim = std::clamp(static_cast<int>(std::floor(.5f + value)), 0, 10);
+                }
+                ec_enc_icdf(&aenc, atrim, trim_icdf.data(), 7);
+                atell = ec_tell_frac(&aenc);
+              }
+              const int amin_allowed = ((atell + funded_rounding_frac + aboost + (1 << 6) - 1) >> 6) + 2;
+              if (vbr_rate > 0 && amin_allowed > unproj_nb) {
+                return false;
+              }
+              if (vbr_rate > 0) {
+                shrink_budget(&aenc, unproj_nb);
+              }
+              int aintensity = shared_stereo ? analyzed_intensity : start;
+              int adual = tf_basis_dual_stereo;
+              int aac_rsv = 0;
+              opus_int32 abal = 0;
+              clt_compute_allocation<true>(start, end, aoffs.data(), cap.data(), atrim, &aintensity,
+                                           &adual, unproj_nb, isTransient, &aac_rsv, &abal,
+                                           apul.data(), afq.data(), afp.data(), C, LM, &aenc,
+                                           st->lastCodedBands, signal_bandwidth, nullptr,
+                                           dry_err.data());
+              std::copy_n(apul.data(), end, out_pul);
+              return true;
+            };
+
+            auto no_new_leakage = [&](const int* cand_pul) -> bool {
+              for (int j = k0; j < end && j < nbEBands; ++j) {
+                if ((funded_haz_mask & (1u << j)) != 0u && !has_pulse(j, cand_pul[j])) {
+                  return false;
+                }
+              }
+              return true;
+            };
+
+            alignas(32) int base_sig[nbEBands] = {};
+            alignas(32) int base_pul[nbEBands] = {};
+            if (eval_dry_alloc(energy_stage_offsets.data(), base_sig, base_pul)) {
+              const int base_b03 = base_pul[0] + base_pul[1] + base_pul[2] + base_pul[3];
+              bool direct_rescued = false;
+              for (int k = k0; k < end && k < nbEBands; ++k) {
+                if ((starved_mask & (1u << k)) != 0u && has_pulse(k, base_pul[k])) {
+                  direct_rescued = true;
+                  break;
+                }
+              }
+              if (direct_rescued && base_b03 >= min_b03 && no_new_leakage(base_pul)) {
+                std::copy_n(energy_stage_offsets.data(), end, late_proj_offsets.data());
+                late_proj_commit = true;
+              } else {
+                const auto step_q3 = [&](int b) {
+                  const int width = C * ((eband5ms[b + 1] - eband5ms[b]) << LM);
+                  return std::min(width << 3, std::max(48, width));
+                };
+                int cand_bands[nbEBands] = {};
+                double cand_rank[nbEBands] = {};
+                int n_viable = 0;
+                for (int k = k0; k < end && k < nbEBands; ++k) {
+                  if ((starved_mask & (1u << k)) == 0u || energy_stage_offsets[k] <= 0) continue;
+                  if (has_pulse(k, base_pul[k])) continue;
+                  const int nk = (eband5ms[k + 1] - eband5ms[k]) << LM;
+                  const int k1_q3 = static_cast<int>(std::ceil(8.0 * std::log2(2.0 * static_cast<double>(nk))));
+                  const int need_q3 = std::max(1, k1_q3 - base_pul[k]);
+                  const int step = step_q3(k);
+                  const int add_boost = (base_sig[k] < step) ? step : 0;
+                  cand_bands[n_viable] = k;
+                  cand_rank[n_viable] = haz_err[k] / static_cast<double>(need_q3 + add_boost);
+                  n_viable++;
+                }
+                for (int i = 1; i < n_viable; ++i) {
+                  const int kb = cand_bands[i];
+                  const double kr = cand_rank[i];
+                  int j = i - 1;
+                  while (j >= 0 && cand_rank[j] < kr) {
+                    cand_bands[j + 1] = cand_bands[j];
+                    cand_rank[j + 1] = cand_rank[j];
+                    --j;
+                  }
+                  cand_bands[j + 1] = kb;
+                  cand_rank[j + 1] = kr;
+                }
+
+                const int max_attempts = std::min(n_viable, 2);
+                for (int attempt = 0; attempt < max_attempts && !late_proj_commit; ++attempt) {
+                  const int k = cand_bands[attempt];
+                  alignas(32) int cand_offs[nbEBands] = {};
+                  std::copy_n(energy_stage_offsets.data(), end, cand_offs);
+                  for (int t = 1; t <= 8; ++t) {
+                    int best_b = -1;
+                    int best_val = 1;
+                    for (int b = 4; b < k; ++b) {
+                      const int v = cand_offs[b];
+                      if (v > best_val || (v == best_val && best_b >= 0 && step_q3(b) > step_q3(best_b))) {
+                        best_val = v;
+                        best_b = b;
+                      }
+                    }
+                    if (best_b < 0) break;
+                    cand_offs[best_b] -= 1;
+
+                    alignas(32) int dry_sig[nbEBands] = {};
+                    alignas(32) int dry_pul[nbEBands] = {};
+                    if (!eval_dry_alloc(cand_offs, dry_sig, dry_pul)) continue;
+                    const int b03 = dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3];
+                    if (b03 < min_b03) break;
+                    if (has_pulse(k, dry_pul[k]) && no_new_leakage(dry_pul)) {
+                      std::copy_n(cand_offs, end, late_proj_offsets.data());
+                      late_proj_commit = true;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          if (late_proj_commit) {
+            late_proj_unproj_nb = unproj_nb;
+            late_proj_unproj_vbr = std::make_tuple(st->vbr_reservoir, st->vbr_drift, st->vbr_offset,
+                                                   st->vbr_count, st->vbr_drift_resid);
+            round0_coded = codedBands;
+            restore_energy_stage();
+            continue;
+          }
+        }
+      }
+    }
     if (energy_round != 0)
       break;
     bool energy_needs_refinement = false;
