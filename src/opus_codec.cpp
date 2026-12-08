@@ -8376,7 +8376,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         const double unif_lead2 = 2.0 / static_cast<double>(B);
 
         const auto has_pulse = [&](int band, int q3) -> bool {
-          if (q3 <= 0) return false;
+          if (q3 <= 0)
+            return false;
           const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + band];
           return celt_pulse_index_for_bits(cache, q3 - 1) > 0;
         };
@@ -8392,11 +8393,13 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         for (int k = k0; k < end && k < nbEBands; ++k) {
           const int bin0 = eband5ms[k] << LM;
           const int bin1 = eband5ms[k + 1] << LM;
-          if (bin1 > N) break;
+          if (bin1 > N)
+            break;
           const double eL = static_cast<double>(bandE[k]);
           const double eR = static_cast<double>(bandE[nbEBands + k]);
           const double eDom = std::max(eL, eR);
-          if (eDom <= 1e-12) continue;
+          if (eDom <= 1e-12)
+            continue;
           const bool L_dom = (eL >= eR);
           const double oldLogL = static_cast<double>(bandLogE[k]);
           const double oldLogR = static_cast<double>(bandLogE[nbEBands + k]);
@@ -8415,12 +8418,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 
           if (logDom > 0.0 && B >= 4) {
             double tot = 0.0;
-            for (int s = 0; s < B; ++s) tot += slice_e[s];
+            for (int s = 0; s < B; ++s)
+              tot += slice_e[s];
             if (tot > 1e-12) {
               const double inv_tot = 1.0 / tot;
               const double lead2 = (slice_e[0] + slice_e[1]) * inv_tot;
               double max_sl = 0.0;
-              for (int s = 0; s < B; ++s) max_sl = std::max(max_sl, slice_e[s] * inv_tot);
+              for (int s = 0; s < B; ++s)
+                max_sl = std::max(max_sl, slice_e[s] * inv_tot);
               if (lead2 <= 0.08 && max_sl >= 0.25) {
                 haz_mask |= (1u << k);
                 haz_err[k] = (eDom * eDom) * (unif_lead2 - lead2) * max_sl;
@@ -8445,7 +8450,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           const double q_lift = L_dom ? (nLogR - oldLogR) : (nLogL - oldLogL);
           if (q_lift > 0.0) {
             total_lift += q_lift;
-            if (q_lift >= 2.0) n_cliff++;
+            if (q_lift >= 2.0)
+              n_cliff++;
           }
         }
 
@@ -8558,8 +8564,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 double cand_rank[nbEBands] = {};
                 int n_viable = 0;
                 for (int k = k0; k < end && k < nbEBands; ++k) {
-                  if ((starved_mask & (1u << k)) == 0u || energy_stage_offsets[k] <= 0) continue;
-                  if (has_pulse(k, base_pul[k])) continue;
+                  if ((starved_mask & (1u << k)) == 0u || energy_stage_offsets[k] <= 0)
+                    continue;
+                  if (has_pulse(k, base_pul[k]))
+                    continue;
                   const int nk = (eband5ms[k + 1] - eband5ms[k]) << LM;
                   const int k1_q3 = static_cast<int>(std::ceil(8.0 * std::log2(2.0 * static_cast<double>(nk))));
                   const int need_q3 = std::max(1, k1_q3 - base_pul[k]);
@@ -8597,14 +8605,17 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                         best_b = b;
                       }
                     }
-                    if (best_b < 0) break;
+                    if (best_b < 0)
+                      break;
                     cand_offs[best_b] -= 1;
 
                     alignas(32) int dry_sig[nbEBands] = {};
                     alignas(32) int dry_pul[nbEBands] = {};
-                    if (!eval_dry_alloc(cand_offs, dry_sig, dry_pul)) continue;
+                    if (!eval_dry_alloc(cand_offs, dry_sig, dry_pul))
+                      continue;
                     const int b03 = dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3];
-                    if (b03 < min_b03) break;
+                    if (b03 < min_b03)
+                      break;
                     if (has_pulse(k, dry_pul[k]) && no_new_leakage(dry_pul)) {
                       std::copy_n(cand_offs, end, late_proj_offsets.data());
                       late_proj_commit = true;
