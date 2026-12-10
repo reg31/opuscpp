@@ -5894,14 +5894,17 @@ struct celt_donor_candidate {
 };
 
 static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread,
-                               celt_rotation_cache* rot_cache, const double U[8][8],
-                               celt_donor_candidate out[6], int* out_n, opus_uint32* out_base_idx) {
+                                 celt_rotation_cache* rot_cache, const double U[8][8],
+                                 celt_donor_candidate out[6], int* out_n, opus_uint32* out_base_idx) {
   constexpr int N = 8, K = 3, B = 1;
   const bool rotate = (2 * K < N) && (spread != 0);
   auto fwd_transform = [&](const float in[8], float out_z[8]) {
-    for (int j = 0; j < 8; ++j) out_z[j] = in[j];
-    for (int k = 0; k < 3; ++k) haar1(out_z, 8 >> k, 1 << k);
-    if (rotate) exp_rotation(out_z, N, 1, B, K, spread, rot_cache);
+    for (int j = 0; j < 8; ++j)
+      out_z[j] = in[j];
+    for (int k = 0; k < 3; ++k)
+      haar1(out_z, 8 >> k, 1 << k);
+    if (rotate)
+      exp_rotation(out_z, N, 1, B, K, spread, rot_cache);
   };
   auto eval_iy = [&](const int iy[8], const float z_orig[8], celt_donor_candidate& c, double base_dot) -> bool {
     double norm2 = 0.0, zdot = 0.0;
@@ -5909,14 +5912,16 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
       norm2 += static_cast<double>(iy[j] * iy[j]);
       zdot += static_cast<double>(z_orig[j]) * static_cast<double>(iy[j]);
     }
-    if (norm2 <= 0.0) return false;
+    if (norm2 <= 0.0)
+      return false;
     const double inv_n = 1.0 / std::sqrt(norm2);
     c.dot = zdot * inv_n;
     c.ratio = (base_dot > 1e-12) ? (c.dot / base_dot) : 0.0;
     for (int j = 0; j < 8; ++j) {
       double s = 0.0;
       for (int q = 0; q < 8; ++q) {
-        if (iy[q] != 0) s += static_cast<double>(iy[q]) * U[q][j];
+        if (iy[q] != 0)
+          s += static_cast<double>(iy[q]) * U[q][j];
       }
       c.x_hat[j] = s * inv_n;
     }
@@ -5925,34 +5930,40 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
   };
 
   auto unpack_signed = [&](opus_uint32 idx, int slots[8]) {
-    std::array<opus_int16,8> y{};
-    celt_pvq_unrank(N,K,idx,y.data());
-    for (int j=0;j<N;++j) slots[j]=y[j];
+    std::array<opus_int16, 8> y{};
+    celt_pvq_unrank(N, K, idx, y.data());
+    for (int j = 0; j < N; ++j)
+      slots[j] = y[j];
   };
   auto rank_exact_iy = [&](const int iy[8], opus_uint32& idx_out) -> bool {
-    idx_out=0;
-    int k=0;
-    for (int j=N-1;j>=0;--j) {
-      if (j<N-1) idx_out+=celt_pvq_u_entry(N-j,k);
-      k+=std::abs(iy[j]);
-      if (iy[j]<0) idx_out+=celt_pvq_u_entry(N-j,k+(j<N-1));
+    idx_out = 0;
+    int k = 0;
+    for (int j = N - 1; j >= 0; --j) {
+      if (j < N - 1)
+        idx_out += celt_pvq_u_entry(N - j, k);
+      k += std::abs(iy[j]);
+      if (iy[j] < 0)
+        idx_out += celt_pvq_u_entry(N - j, k + (j < N - 1));
     }
-    if (k!=K || idx_out>=celt_pvq_v_entry(N,K)) return false;
+    if (k != K || idx_out >= celt_pvq_v_entry(N, K))
+      return false;
     int check[8];
-    unpack_signed(idx_out,check);
-    return std::equal(check,check+N,iy);
+    unpack_signed(idx_out, check);
+    return std::equal(check, check + N, iy);
   };
 
   float x_in[8], z_orig[8];
-  for (int j = 0; j < 8; ++j) x_in[j] = x_orig[j];
+  for (int j = 0; j < 8; ++j)
+    x_in[j] = x_orig[j];
   fwd_transform(x_in, z_orig);
 
   int base_iy[8] = {};
   float z_work[8];
-  for (int j = 0; j < 8; ++j) z_work[j] = z_orig[j];
+  for (int j = 0; j < 8; ++j)
+    z_work[j] = z_orig[j];
   const opus_uint32 base_idx = op_pvq_search_c(z_work, K, N, B, base_iy, false, nullptr, band_i);
   *out_base_idx = base_idx;
-  unpack_signed(base_idx,base_iy);
+  unpack_signed(base_idx, base_iy);
 
   celt_donor_candidate base{};
   base.idx = base_idx;
@@ -5967,9 +5978,11 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
   out[n++] = base;
 
   auto try_add = [&](const celt_donor_candidate& c, int cap_n) {
-    if (n >= cap_n || c.dot <= 0.0 || c.ratio < 0.90) return;
+    if (n >= cap_n || c.dot <= 0.0 || c.ratio < 0.90)
+      return;
     for (int m = 0; m < n; ++m) {
-      if (out[m].idx == c.idx) return;
+      if (out[m].idx == c.idx)
+        return;
     }
     out[n++] = c;
   };
@@ -5977,54 +5990,70 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
   const float alphas[2] = {1.0f, 4.0f};
   for (float alpha : alphas) {
     float xt[8], zt[8];
-    for (int j = 0; j < 8; ++j) xt[j] = (j < 2) ? (x_in[j] / (1.0f + alpha)) : x_in[j];
+    for (int j = 0; j < 8; ++j)
+      xt[j] = (j < 2) ? (x_in[j] / (1.0f + alpha)) : x_in[j];
     fwd_transform(xt, zt);
     int tiy[8] = {};
     const opus_uint32 tidx = op_pvq_search_c(zt, K, N, B, tiy, false, nullptr, band_i);
-    unpack_signed(tidx,tiy);
+    unpack_signed(tidx, tiy);
     celt_donor_candidate tc{};
     tc.idx = tidx;
-    if (eval_iy(tiy, z_orig, tc, base_dot)) try_add(tc, 3);
+    if (eval_iy(tiy, z_orig, tc, base_dot))
+      try_add(tc, 3);
   }
 
   celt_donor_candidate nb_best[3]{};
   int nb_n = 0;
   for (int p = 0; p < 8; ++p) {
-    if (base_iy[p] == 0) continue;
+    if (base_iy[p] == 0)
+      continue;
     const int dp = (base_iy[p] > 0) ? -1 : 1;
     for (int q = 0; q < 8; ++q) {
       for (int dq = -1; dq <= 1; dq += 2) {
-        if (p == q && dp + dq == 0) continue;
+        if (p == q && dp + dq == 0)
+          continue;
         int niy[8];
         int l1 = 0;
-        for (int j = 0; j < 8; ++j) niy[j] = base_iy[j];
+        for (int j = 0; j < 8; ++j)
+          niy[j] = base_iy[j];
         niy[p] += dp;
         niy[q] += dq;
-        for (int j = 0; j < 8; ++j) l1 += std::abs(niy[j]);
-        if (l1 != K) continue;
+        for (int j = 0; j < 8; ++j)
+          l1 += std::abs(niy[j]);
+        if (l1 != K)
+          continue;
         celt_donor_candidate nc{};
-        if (!eval_iy(niy, z_orig, nc, base_dot)) continue;
-        if (nc.dot <= 0.0 || nc.ratio < 0.90) continue;
+        if (!eval_iy(niy, z_orig, nc, base_dot))
+          continue;
+        if (nc.dot <= 0.0 || nc.ratio < 0.90)
+          continue;
         opus_uint32 nidx = 0;
-        if (!rank_exact_iy(niy, nidx)) continue;
+        if (!rank_exact_iy(niy, nidx))
+          continue;
         nc.idx = nidx;
         bool dup = false;
-        for (int m = 0; m < n; ++m) dup = dup || (out[m].idx == nidx);
-        for (int m = 0; m < nb_n; ++m) dup = dup || (nb_best[m].idx == nidx);
-        if (dup) continue;
+        for (int m = 0; m < n; ++m)
+          dup = dup || (out[m].idx == nidx);
+        for (int m = 0; m < nb_n; ++m)
+          dup = dup || (nb_best[m].idx == nidx);
+        if (dup)
+          continue;
         if (nb_n < 3) {
           nb_best[nb_n++] = nc;
         } else {
           int worst = 0;
           for (int m = 1; m < 3; ++m) {
-            if (nb_best[m].early > nb_best[worst].early) worst = m;
+            if (nb_best[m].early > nb_best[worst].early)
+              worst = m;
           }
-          if (nc.early < nb_best[worst].early) nb_best[worst] = nc;
+          if (nc.early < nb_best[worst].early)
+            nb_best[worst] = nc;
         }
       }
     }
   }
-  for (int m = 0; m < nb_n; ++m) try_add(nb_best[m], 6);
+  for (int m = 0; m < nb_n; ++m)
+    try_add(nb_best[m], 6);
   *out_n = n;
 }
 
@@ -6067,7 +6096,8 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
     for (int k = 0; k < 8; ++k) {
       const double sq = static_cast<double>(x[k]) * x[k];
       power += sq;
-      if (k < 2) early += sq;
+      if (k < 2)
+        early += sq;
     }
     return power > 1e-12 ? early / power : 0.25;
   };
@@ -6079,27 +6109,31 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
       const double m = .5 * (a.x_hat[k] + b.x_hat[k]);
       const double sq = m * m;
       power += sq;
-      if (k < 2) early += sq;
+      if (k < 2)
+        early += sq;
     }
     return std::pair{power, power > 1e-12 ? early / power : 1.0};
   };
   const auto [base_mid_power, q_base] = mid_energy(cL[0], cR[0]);
-  const double mid_power_floor = std::max(.05,.25 * base_mid_power);
-  const double exc_base_L = std::max(0.0,cL[0].early - src_early_L);
-  const double exc_base_R = std::max(0.0,cR[0].early - src_early_R);
+  const double mid_power_floor = std::max(.05, .25 * base_mid_power);
+  const double exc_base_L = std::max(0.0, cL[0].early - src_early_L);
+  const double exc_base_R = std::max(0.0, cR[0].early - src_early_R);
   int best_a = 0, best_b = 0;
   double best_net = 0.0;
   for (int a = 0; a < nL && base_mid_power >= .05; ++a) {
     if (wL >= .5 && src_early_L < .25 &&
-        std::max(0.0,cL[a].early - src_early_L) > exc_base_L + 1e-6) continue;
+        std::max(0.0, cL[a].early - src_early_L) > exc_base_L + 1e-6)
+      continue;
     for (int b_i = 0; b_i < nR; ++b_i) {
       if (wR >= .5 && src_early_R < .25 &&
-          std::max(0.0,cR[b_i].early - src_early_R) > exc_base_R + 1e-6) continue;
+          std::max(0.0, cR[b_i].early - src_early_R) > exc_base_R + 1e-6)
+        continue;
       const auto [candidate_mid_power, q] = mid_energy(cL[a], cR[b_i]);
-      if (candidate_mid_power < mid_power_floor || q >= q_base - 1e-6) continue;
+      if (candidate_mid_power < mid_power_floor || q >= q_base - 1e-6)
+        continue;
       const double benefit = leverage * (q_base - q);
       const double distortion = std::max(0.0, 2.0 *
-          (wL * (cL[0].dot - cL[a].dot) + wR * (cR[0].dot - cR[b_i].dot)));
+                                                  (wL * (cL[0].dot - cL[a].dot) + wR * (cR[0].dot - cR[b_i].dot)));
       const double net = benefit - distortion;
       if (net > best_net) {
         best_net = net;
@@ -6116,7 +6150,6 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
   ec_enc_uint(ctx.ec, cR[best_b].idx, book_size);
   return true;
 }
-
 
 [[nodiscard]] static double celt_donor_leverage(int i, int b, int start, int end, int codedBands, int update_lowband,
                                                 int M, const celt_norm* X_, const celt_norm* Y_,
@@ -6138,10 +6171,12 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
     if ((M * eband5ms[r] - nr >= norm_offset || r == start + 1) && (pred_upd || pred_fold == 0))
       pred_fold = r;
     pred_upd = 0;
-    if (pred_fold == 0) continue;
+    if (pred_fold == 0)
+      continue;
     const auto [r_begin, r_first, r_end] = celt_lookup_fold_range(start, r, pred_fold);
     (void)r_begin;
-    if (i < r_first || i >= r_end) continue;
+    if (i < r_first || i >= r_end)
+      continue;
     const bool r_L_dom = bandE[r] >= bandE[nbEBands + r];
     if (coded_log_energy != nullptr &&
         static_cast<double>(r_L_dom ? coded_log_energy[r] : coded_log_energy[nbEBands + r]) <= 0.0)
@@ -6154,10 +6189,12 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
       sl[s & 7] += e2;
       tot += e2;
     }
-    if (tot <= 1e-12) continue;
+    if (tot <= 1e-12)
+      continue;
     const double lead2 = (sl[0] + sl[1]) / tot;
     double max_sl = 0.0;
-    for (int s = 0; s < 8; ++s) max_sl = std::max(max_sl, sl[s] / tot);
+    for (int s = 0; s < 8; ++s)
+      max_sl = std::max(max_sl, sl[s] / tot);
     if (lead2 <= 0.08 && max_sl >= 0.25) {
       const double e = bandE[(r_L_dom ? 0 : nbEBands) + r];
       receiver_pressure += (static_cast<double>(N) / nr) * (.25 - lead2) * e * e;
@@ -6275,7 +6312,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
         if (quota <= cache[cache[0]] + 12 && celt_pulse_index_for_bits(cache, quota - 1) == 3 &&
             ctx.remaining_bits >= 2 * (cache[3] + 1)) {
           const double leverage = celt_donor_leverage(i, b, start, end, codedBands, update_lowband, M, X_, Y_,
-                                                     bandE, pulses, coded_log_energy);
+                                                      bandE, pulses, coded_log_energy);
           if (leverage > 0.0)
             donor_encoded = celt_encode_donor_pair(ctx, X, Y, quota, LM, bandE[i], bandE[nbEBands + i], leverage);
         }
