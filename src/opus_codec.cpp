@@ -5908,9 +5908,13 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
   };
   auto eval_iy = [&](const int iy[8], const float z_orig[8], celt_donor_candidate& c, double base_dot) -> bool {
     double norm2 = 0.0, zdot = 0.0;
-    for (int j = 0; j < 8; ++j) {
+    std::array<int, K> occupied{};
+    int count = 0;
+    for (int j = 0; j < N; ++j) {
       norm2 += static_cast<double>(iy[j] * iy[j]);
       zdot += static_cast<double>(z_orig[j]) * static_cast<double>(iy[j]);
+      if (iy[j] != 0)
+        occupied[count++] = j;
     }
     if (norm2 <= 0.0)
       return false;
@@ -5919,9 +5923,9 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
     c.ratio = (base_dot > 1e-12) ? (c.dot / base_dot) : 0.0;
     for (int j = 0; j < 8; ++j) {
       double s = 0.0;
-      for (int q = 0; q < 8; ++q) {
-        if (iy[q] != 0)
-          s += static_cast<double>(iy[q]) * U[q][j];
+      for (int i = 0; i < count; ++i) {
+        const int q = occupied[i];
+        s += static_cast<double>(iy[q]) * U[q][j];
       }
       c.x_hat[j] = s * inv_n;
     }
@@ -5935,21 +5939,17 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
     for (int j = 0; j < N; ++j)
       slots[j] = y[j];
   };
-  auto rank_exact_iy = [&](const int iy[8], opus_uint32& idx_out) -> bool {
-    idx_out = 0;
+  auto rank_signed = [&](const int iy[N]) {
+    opus_uint32 index = 0;
     int k = 0;
     for (int j = N - 1; j >= 0; --j) {
       if (j < N - 1)
-        idx_out += celt_pvq_u_entry(N - j, k);
+        index += celt_pvq_u_entry(N - j, k);
       k += std::abs(iy[j]);
       if (iy[j] < 0)
-        idx_out += celt_pvq_u_entry(N - j, k + (j < N - 1));
+        index += celt_pvq_u_entry(N - j, k + (j < N - 1));
     }
-    if (k != K || idx_out >= celt_pvq_v_entry(N, K))
-      return false;
-    int check[8];
-    unpack_signed(idx_out, check);
-    return std::equal(check, check + N, iy);
+    return index;
   };
 
   float x_in[8], z_orig[8];
@@ -6027,9 +6027,7 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
           continue;
         if (nc.dot <= 0.0 || nc.ratio < 0.90)
           continue;
-        opus_uint32 nidx = 0;
-        if (!rank_exact_iy(niy, nidx))
-          continue;
+        const auto nidx = rank_signed(niy);
         nc.idx = nidx;
         bool dup = false;
         for (int m = 0; m < n; ++m)
