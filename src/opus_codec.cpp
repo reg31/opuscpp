@@ -4646,6 +4646,7 @@ static void reset_ref_encoder_state(OpusEncoder* st, CeltEncoderInternal* celt_e
   if (encoder_uses_silk(st->application)) {
     reset_encoder_silk_state(st);
   }
+  st->silk_mode.LBRR_coded = 0;
   st->stream_channels = st->channels;
   set_ref_encoder_defaults(st);
 }
