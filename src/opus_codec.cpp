@@ -867,7 +867,7 @@ struct funded_lbrr_packet final {
 
 static int hybrid_celt_funding_reserve(int LM, int channels, int end, int nominal_bits) noexcept;
 
-static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0);
+static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0, bool caller_limited = false);
 static void celt_encoder_reset_state(CeltEncoderInternal* st);
 static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec,
                                opus_int16* pcm16 = nullptr, bool accumulate = false);
@@ -4422,7 +4422,9 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       clear_coarse_rd_successor(celt_enc);
     }
     if (skip_celt_for_dtx || ec_tell(&enc) > 8 * nb_compr_bytes ||
-        (ret = celt_encode_with_ec(celt_enc, celt_pcm.data(), frame_size, nullptr, nb_compr_bytes, &enc, st->mode == opus_mode_hybrid && allow_stereo_policy(st, frame_size) && st->stereo_recovery_frames > 0 && st->stereo_recovery_frames < 255, funding.reserved_bytes, funding.prefix_frac)) < 0) {
+        (ret = celt_encode_with_ec(celt_enc, celt_pcm.data(), frame_size, nullptr, nb_compr_bytes, &enc, st->mode == opus_mode_hybrid && allow_stereo_policy(st, frame_size) && st->stereo_recovery_frames > 0 && st->stereo_recovery_frames < 255, funding.reserved_bytes, funding.prefix_frac,
+                                   st->mode == opus_mode_celt_only && st->vbr_constraint && body_bytes == nullptr &&
+                                   8 * (max_data_bytes - 1) <= nominal_target_bits)) < 0) {
       reset_signal_bandwidth(celt_enc);
       clear_coarse_rd_successor(celt_enc);
       if (ret < 0)
@@ -8053,7 +8055,7 @@ static void celt_update_signal_bw_retained(CeltEncoderInternal* st, const celt_g
 
 constexpr std::array<celt_glog, 9> celt_coarse_fine_power_rounding{0.3390359525563188f, 0.45751874963942196f, 0.48922334841819398f, 0.497295774761502f, 0.49932331008195074f, 0.49983078784567636f, 0.49995769448057997f, 0.49998942346507441f, 0.49999735585657634f};
 
-static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac) {
+static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited) {
   const int funded_rounding_frac = funded_bytes * 64 - funded_frac;
   if (funded_bytes != 0)
     enc->nbits_total -= static_cast<opus_uint32>(funded_bytes * 8);
@@ -8909,8 +8911,15 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             ec_enc_icdf(&dry_coarse_enc, std::min(2, input_spread), spread_icdf.data(), 5);
           }
           const opus_int32 dry_pre_dyn_tell = ec_tell_frac(&dry_coarse_enc);
+          bool capped_fallback = false;
 
           if (round0_pre_dyn_tell - dry_pre_dyn_tell >= 160) {
+            const auto step_q3 = [&](int b) {
+              const int width = C * ((eband5ms[b + 1] - eband5ms[b]) << LM);
+              return std::min(width << 3, std::max(48, width));
+            };
+            auto emitted_requests = energy_stage_offsets;
+            bool price_rejected = false;
             auto eval_dry_alloc = [&](const int* cand_in, int* out_sig, int* out_pul) -> bool {
               alignas(32) unsigned char abuf[1280];
               std::memcpy(abuf, dry_coarse_buf, dry_coarse_enc.storage);
@@ -8939,8 +8948,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 ec_enc_icdf(&aenc, atrim, trim_icdf.data(), 7);
                 atell = ec_tell_frac(&aenc);
               }
-              const int amin_allowed = ((atell + funded_rounding_frac + aboost + (1 << 6) - 1) >> 6) + 2;
-              if (vbr_rate > 0 && amin_allowed > unproj_nb) {
+              const int original_min = ((atell + funded_rounding_frac + aboost + (1 << 6) - 1) >> 6) + 2;
+              if (vbr_rate > 0 && !capped_fallback && original_min > unproj_nb) {
+                price_rejected = true;
+                return false;
+              }
+              const int amin_allowed = ((atell + funded_rounding_frac + (1 << 6) - 1) >> 6) + 2;
+              if (vbr_rate > 0 && (amin_allowed > unproj_nb || aenc.error ||
+                                  aenc.offs + aenc.end_offs > static_cast<unsigned>(unproj_nb))) {
                 return false;
               }
               if (vbr_rate > 0) {
@@ -8955,6 +8970,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                                            apul.data(), afq.data(), afp.data(), C, LM, &aenc,
                                            st->lastCodedBands, signal_bandwidth, nullptr,
                                            dry_err.data());
+              if (vbr_rate > 0 && (aenc.error || ec_tell_frac(&aenc) > (unproj_nb << 6)))
+                return false;
               std::copy_n(apul.data(), end, out_pul);
               return true;
             };
@@ -8970,7 +8987,15 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 
             alignas(32) int base_sig[nbEBands] = {};
             alignas(32) int base_pul[nbEBands] = {};
-            if (eval_dry_alloc(energy_stage_offsets.data(), base_sig, base_pul)) {
+
+            bool have_base = eval_dry_alloc(emitted_requests.data(), base_sig, base_pul);
+            if (!have_base && price_rejected && vbr_rate > 0 && caller_limited && !upper_exchange_applied) {
+              capped_fallback = true;
+              for (int b = start; b < end; ++b)
+                emitted_requests[b] = std::min(emitted_requests[b], offsets[b] / step_q3(b));
+              have_base = eval_dry_alloc(emitted_requests.data(), base_sig, base_pul);
+            }
+            if (have_base) {
               const int base_b03 = base_pul[0] + base_pul[1] + base_pul[2] + base_pul[3];
               bool direct_rescued = false;
               for (int k = k0; k < end && k < nbEBands; ++k) {
@@ -8980,13 +9005,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 }
               }
               if (direct_rescued && base_b03 >= min_b03 && no_new_leakage(base_pul)) {
-                std::copy_n(energy_stage_offsets.data(), end, late_proj_offsets.data());
+                std::copy_n(emitted_requests.data(), end, late_proj_offsets.data());
                 late_proj_commit = true;
               } else {
-                const auto step_q3 = [&](int b) {
-                  const int width = C * ((eband5ms[b + 1] - eband5ms[b]) << LM);
-                  return std::min(width << 3, std::max(48, width));
-                };
                 int cand_bands[nbEBands] = {};
                 double cand_rank[nbEBands] = {};
                 int n_viable = 0;
@@ -9021,7 +9042,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 for (int attempt = 0; attempt < max_attempts && !late_proj_commit; ++attempt) {
                   const int k = cand_bands[attempt];
                   alignas(32) int cand_offs[nbEBands] = {};
-                  std::copy_n(energy_stage_offsets.data(), end, cand_offs);
+                  std::copy_n(emitted_requests.data(), end, cand_offs);
                   for (int t = 1; t <= 8; ++t) {
                     int best_b = -1;
                     int best_val = 1;
@@ -9121,6 +9142,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     std::fill_n(band, static_cast<std::size_t>(start), 0.f);
     std::fill_n(band + end, static_cast<std::size_t>(nbEBands - end), 0.f);
     for (int i = start; i < end; ++i) {
+
       energyError[c * nbEBands + i] = std::clamp(error[c * nbEBands + i], -0.5f, 0.5f);
       if (silence)
         band[i] = -(28.f);
