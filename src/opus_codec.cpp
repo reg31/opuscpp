@@ -8818,6 +8818,27 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         std::array<double, nbEBands> haz_err{};
         int n_cliff = 0;
         double total_lift = 0.0;
+        std::array<double, nbEBands> proj_rho{};
+        unsigned proj_mask = 0u;
+        const auto project_band = [&](int k, double pa, double pb) {
+          const double eL = static_cast<double>(bandE[k]);
+          const double eR = static_cast<double>(bandE[nbEBands + k]);
+          const double eDom = std::max(eL, eR);
+          const bool L_dom = (eL >= eR);
+          const double oldLogL = static_cast<double>(bandLogE[k]);
+          const double oldLogR = static_cast<double>(bandLogE[nbEBands + k]);
+          const double logDom = L_dom ? oldLogL : oldLogR;
+          const double rho = proj_rho[k];
+          const double pL2 = pa * pa * eL * eL + pb * pb * eR * eR + 2.0 * pa * pb * rho * eL * eR;
+          const double pR2 = pb * pb * eL * eL + pa * pa * eR * eR + 2.0 * pa * pb * rho * eL * eR;
+          const double eLp = std::sqrt(std::max(0.0, pL2));
+          const double eRp = std::sqrt(std::max(0.0, pR2));
+          const double nLogL = std::max(-28.0, (eLp > 1e-12) ? (logDom + std::log2(eLp / eDom)) : -28.0);
+          const double nLogR = std::max(-28.0, (eRp > 1e-12) ? (logDom + std::log2(eRp / eDom)) : -28.0);
+          late_proj_bandLogE[k] = static_cast<opus_val16>(nLogL);
+          late_proj_bandLogE[nbEBands + k] = static_cast<opus_val16>(nLogR);
+          return L_dom ? (nLogR - oldLogR) : (nLogL - oldLogL);
+        };
 
         for (int k = k0; k < end && k < nbEBands; ++k) {
           const int bin0 = eband5ms[k] << LM;
@@ -8844,6 +8865,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             slice_e[(j - bin0) % B] += xd * xd;
           }
           rho = std::clamp(rho, -1.0, 1.0);
+          proj_rho[k] = rho;
+          proj_mask |= 1u << k;
 
           if (logDom > 0.0 && B >= 4) {
             double tot = 0.0;
@@ -8867,16 +8890,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             }
           }
 
-          const double pL2 = a * a * eL * eL + b_coef * b_coef * eR * eR + 2.0 * a * b_coef * rho * eL * eR;
-          const double pR2 = b_coef * b_coef * eL * eL + a * a * eR * eR + 2.0 * a * b_coef * rho * eL * eR;
-          const double eLp = std::sqrt(std::max(0.0, pL2));
-          const double eRp = std::sqrt(std::max(0.0, pR2));
-          const double nLogL = std::max(-28.0, (eLp > 1e-12) ? (logDom + std::log2(eLp / eDom)) : -28.0);
-          const double nLogR = std::max(-28.0, (eRp > 1e-12) ? (logDom + std::log2(eRp / eDom)) : -28.0);
-          late_proj_bandLogE[k] = static_cast<opus_val16>(nLogL);
-          late_proj_bandLogE[nbEBands + k] = static_cast<opus_val16>(nLogR);
-
-          const double q_lift = L_dom ? (nLogR - oldLogR) : (nLogL - oldLogL);
+          const double q_lift = project_band(k, a, b_coef);
           if (q_lift > 0.0) {
             total_lift += q_lift;
             if (q_lift >= 2.0)
@@ -8890,27 +8904,28 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           const int min_b03 = (unproj_b03 * 90) / 100;
 
           alignas(32) unsigned char dry_coarse_buf[1280];
-          std::memcpy(dry_coarse_buf, energy_stage_buffer.data(), energy_stage_coder.storage);
           ec_enc dry_coarse_enc = energy_stage_coder;
-          dry_coarse_enc.buf = dry_coarse_buf;
-
           alignas(32) std::array<opus_val16, 2 * nbEBands> dry_old{};
           alignas(32) std::array<opus_val16, 2 * nbEBands> dry_err{};
           alignas(32) std::array<int, nbEBands> dry_tf{};
-          std::copy_n(energy_stage_old.data(), C * nbEBands, dry_old.data());
-          std::copy_n(energy_stage_tf.data(), end, dry_tf.data());
-          auto dry_delayedIntra = std::get<0>(energy_stage_state);
-
-          quant_coarse_energy_rd(start, end, late_proj_bandLogE.data(), dry_old.data(), total_bits,
-                                 dry_err.data(), &dry_coarse_enc, C, LM, nbAvailableBytes,
-                                 st->prediction_disabled, &dry_delayedIntra, st->complexity >= 4,
-                                 st->loss_rate, empty_channel, fine_quant.data(), coarse_trial_bytes,
-                                 allow_successor_coarse_rd, nullptr);
-          process_tf_changes<true>(start, end, isTransient, dry_tf.data(), LM, tf_select, &dry_coarse_enc);
-          if (ec_tell(&dry_coarse_enc) + 4 <= total_bits) {
-            ec_enc_icdf(&dry_coarse_enc, std::min(2, input_spread), spread_icdf.data(), 5);
-          }
-          const opus_int32 dry_pre_dyn_tell = ec_tell_frac(&dry_coarse_enc);
+          const auto run_dry_coarse = [&] {
+            std::memcpy(dry_coarse_buf, energy_stage_buffer.data(), energy_stage_coder.storage);
+            dry_coarse_enc = energy_stage_coder;
+            dry_coarse_enc.buf = dry_coarse_buf;
+            std::copy_n(energy_stage_old.data(), C * nbEBands, dry_old.data());
+            std::copy_n(energy_stage_tf.data(), end, dry_tf.data());
+            auto dry_delayedIntra = std::get<0>(energy_stage_state);
+            quant_coarse_energy_rd(start, end, late_proj_bandLogE.data(), dry_old.data(), total_bits,
+                                           dry_err.data(), &dry_coarse_enc, C, LM, nbAvailableBytes,
+                                           st->prediction_disabled, &dry_delayedIntra, st->complexity >= 4,
+                                           st->loss_rate, empty_channel, fine_quant.data(), coarse_trial_bytes,
+                                           allow_successor_coarse_rd, nullptr);
+            process_tf_changes<true>(start, end, isTransient, dry_tf.data(), LM, tf_select, &dry_coarse_enc);
+            if (ec_tell(&dry_coarse_enc) + 4 <= total_bits)
+              ec_enc_icdf(&dry_coarse_enc, std::min(2, input_spread), spread_icdf.data(), 5);
+            return ec_tell_frac(&dry_coarse_enc);
+          };
+          const opus_int32 dry_pre_dyn_tell = run_dry_coarse();
           bool capped_fallback = false;
 
           if (round0_pre_dyn_tell - dry_pre_dyn_tell >= 160) {
@@ -8994,6 +9009,53 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               for (int b = start; b < end; ++b)
                 emitted_requests[b] = std::min(emitted_requests[b], offsets[b] / step_q3(b));
               have_base = eval_dry_alloc(emitted_requests.data(), base_sig, base_pul);
+            }
+            if (!have_base && price_rejected && vbr_rate > 0 && caller_limited && upper_exchange_applied &&
+                energy_stage_tf[end - 1] == 1) {
+              for (int k = k0; k < end; ++k)
+                if ((proj_mask & (1u << k)) != 0u)
+                  project_band(k, 1.0 - 0.25 * b_coef, 0.25 * b_coef);
+              if (round0_pre_dyn_tell - run_dry_coarse() >= 160) {
+                capped_fallback = true;
+                int r0 = -1;
+                int r1 = -1;
+                const auto rank = [&](int k) { return haz_err[k] / static_cast<double>(step_q3(k)); };
+                for (int k = k0; k < end && k < nbEBands; ++k) {
+                  if ((starved_mask & (1u << k)) == 0u || has_pulse(k, pulses[k]))
+                    continue;
+                  if (r0 < 0 || rank(k) > rank(r0)) {
+                    r1 = r0;
+                    r0 = k;
+                  } else if (r1 < 0 || rank(k) > rank(r1)) {
+                    r1 = k;
+                  }
+                }
+                if (r1 >= 0) {
+                  const int lo = std::min(r0, r1);
+                  alignas(32) int cand_offs[nbEBands] = {};
+                  for (int b = start; b < end; ++b)
+                    cand_offs[b] = offsets[b] / step_q3(b);
+                  for (int b = 4; b < lo; ++b)
+                    if ((funded_haz_mask & (1u << b)) == 0u)
+                      cand_offs[b] = std::min(cand_offs[b], 1);
+                  cand_offs[r0] += 1;
+                  cand_offs[r1] += 1;
+                  alignas(32) int dry_sig[nbEBands] = {};
+                  alignas(32) int dry_pul[nbEBands] = {};
+                  bool ok = eval_dry_alloc(cand_offs, dry_sig, dry_pul) && has_pulse(r0, dry_pul[r0]) && has_pulse(r1, dry_pul[r1]) &&
+                            dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3] >= min_b03;
+                  for (int b = start; ok && b < end; ++b) {
+                    if ((has_pulse(b, pulses[b]) || (funded_haz_mask & (1u << b)) != 0u) && !has_pulse(b, dry_pul[b]))
+                      ok = false;
+                    if (b >= lo && b != r0 && b != r1 && dry_sig[b] < offsets[b])
+                      ok = false;
+                  }
+                  if (ok && dry_pul[end - 1] >= pulses[end - 1]) {
+                    std::copy_n(cand_offs, end, late_proj_offsets.data());
+                    late_proj_commit = true;
+                  }
+                }
+              }
             }
             if (have_base) {
               const int base_b03 = base_pul[0] + base_pul[1] + base_pul[2] + base_pul[3];
