@@ -6351,7 +6351,8 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
     return false;
   const auto* cache = cache_bits50.data() + cache_index50[4 * bands + band];
   const int q = celt_pulse_index_for_bits(cache, quota - 1);
-  if (q < 2 || quota > cache[cache[0]] + 12 || ctx.remaining_bits < 2 * (cache[q] + 1))
+  if (!q || (q == 1 && (ctx.tf_change != 1 || ctx.spread)) ||
+      quota > cache[cache[0]] + 12 || ctx.remaining_bits < 2 * (cache[q] + 1))
     return false;
 
   const int count = q < 8 ? q : (8 + (q & 7)) << ((q >> 3) - 1);
@@ -6375,6 +6376,9 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
       z = (z & 1) ? -(z >> 1) : z >> 1;
   }
 
+  const auto quiet = [&](int j) {
+    return (attack.quiet & (1u << (j / 2))) != 0;
+  };
   const auto source = transform(band < 5 ? (weak ? right : left) : attack.original.data() + 8 * (band - 5));
   const auto& strong = pulses[1 - weak];
   auto& y = pulses[weak];
@@ -6399,7 +6403,7 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
     for (int j = 0; j < 8; ++j) {
       const float z = gain * strong[j] + scale * v[j];
       mid += z * z;
-      if (attack.quiet & (1u << (j / 2)))
+      if (quiet(j))
         early += z * z;
     }
     return pressure * (early / std::max(mid, .1f));
@@ -6409,7 +6413,7 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
   const float limit = initial + .1f * total;
   float best = initial + penalty(y, scale);
   int previous = -1;
-  for (int pass = 0; pass < 3; ++pass) {
+  for (int pass = 0; count > 1 && pass < 3; ++pass) {
     int changed = -1, first = 0, second = 0;
     for (int j = 0; j < 8; j += 2) {
       const int sum = std::abs(y[j]) + std::abs(y[j + 1]);
@@ -6445,8 +6449,45 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
     y[changed + 1] = second;
     previous = changed;
   }
-  if (previous >= 0)
-    index[weak] = celt_rank_donor(y.data());
+  if (count == 1) {
+    int onset = -1;
+    for (int j = 0; j < 8; ++j) {
+      if (quiet(j))
+        continue;
+      if (y[j]) {
+        onset = -1;
+        break;
+      }
+      if (strong[j])
+        onset = j;
+    }
+    if (onset >= 0) {
+      y.fill(0);
+      y[onset ^ 1] = -strong[onset];
+      index[weak] = celt_rank_donor(y.data());
+    }
+  } else {
+    if (blocks == 4 && gain > inverse_norm(y)) {
+      auto reflected = strong;
+      int missing = 0;
+      bool active = false, spare = false;
+      for (int j = 0; j < 8; ++j) {
+        if (quiet(j)) {
+          reflected[j] = -strong[j];
+          missing += std::abs(strong[j] + y[j]);
+        } else {
+          active |= strong[j] != 0;
+          spare |= std::abs(y[j]) > 1;
+        }
+      }
+      if (missing == 1 && active && spare && error(reflected, gain) < best) {
+        y = reflected;
+        previous = 0;
+      }
+    }
+    if (previous >= 0)
+      index[weak] = celt_rank_donor(y.data());
+  }
   ctx.remaining_bits -= 2 * (cache[q] + 1);
   const auto size = celt_pvq_v_entry(8, count);
   ec_enc_uint(ctx.ec, index[0], size);
