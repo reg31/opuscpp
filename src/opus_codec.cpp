@@ -8386,6 +8386,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   std::array<celt_band_distortion, nbEBands> distortion;
   const bool plan_tail = signal_bw_main && !hybrid && !silence && shortBlocks == 0 && funded_bytes == 0;
   bool late_proj_commit = false;
+  int transfer_intensity = -1;
   int late_pair_intensity = -1;
   int uniform_tf_retry = 0;
   std::array<int, celt_default_nb_ebands> native_tf{}, native_fine{};
@@ -8790,6 +8791,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         }
       }
       st->intensity = shared_stereo ? analyzed_intensity : start;
+      if (energy_round == 1 && late_proj_commit && transfer_intensity >= 0)
+        st->intensity = transfer_intensity;
       if (!shared_stereo)
         dual_stereo = 0;
     }
@@ -9026,7 +9029,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             };
             auto emitted_requests = energy_stage_offsets;
             bool price_rejected = false;
-            int dry_intensity = 0, dry_dual = 0;
+            int dry_intensity = 0, dry_dual = 0, dry_coded = 0;
             auto eval_dry_alloc = [&](const int* cand_in, int* out_sig, int* out_pul) -> bool {
               alignas(32) unsigned char abuf[1280];
               std::memcpy(abuf, dry_coarse_buf, dry_coarse_enc.storage);
@@ -9068,11 +9071,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               if (vbr_rate > 0) {
                 shrink_budget(&aenc, unproj_nb);
               }
-              int aintensity = shared_stereo ? analyzed_intensity : start;
+              int aintensity = transfer_intensity >= 0 ? transfer_intensity : (shared_stereo ? analyzed_intensity : start);
               int adual = tf_basis_dual_stereo;
               int aac_rsv = 0;
               opus_int32 abal = 0;
-              clt_compute_allocation<true>(start, end, aoffs.data(), cap.data(), atrim, &aintensity,
+              dry_coded = clt_compute_allocation<true>(start, end, aoffs.data(), cap.data(), atrim, &aintensity,
                                            &adual, unproj_nb, isTransient, &aac_rsv, &abal,
                                            apul.data(), afq.data(), afp.data(), C, LM, &aenc,
                                            st->lastCodedBands, signal_bandwidth, nullptr,
@@ -9343,6 +9346,60 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                     late_proj_commit = true;
                     late_pair_intensity = st->intensity;
                   }
+                }
+              }
+            }
+
+            if (!late_proj_commit && have_base && capped_fallback && uniform_tf_retry == 0 &&
+                codedBands == st->intensity && codedBands > 4 && codedBands < end &&
+                (starved_mask & (1u << (end - 1))) && late_peaks[end - 1]) {
+              const int first_folded = codedBands;
+              const int width = eband5ms[first_folded + 1] - eband5ms[first_folded];
+              const auto density = [&](int band) {
+                const double left = bandE[band], right = bandE[nbEBands + band];
+                return (left * left + right * right) / (eband5ms[band + 1] - eband5ms[band]);
+              };
+              int source = first_folded;
+              bool stronger = true;
+              const double target = density(first_folded);
+              while (source > start && eband5ms[first_folded] - eband5ms[source] < width)
+                stronger &= target > density(--source);
+
+              const auto late_attack = [&] {
+                const int ear = bandE[first_folded] >= bandE[nbEBands + first_folded] ? 0 : 1;
+                const auto* x = X + ear * N + (eband5ms[first_folded] << LM);
+                double energy[8] = {};
+                for (int j = 0; j < (width << LM); ++j)
+                  energy[j % B] += static_cast<double>(x[j]) * x[j];
+                const double total = std::accumulate(energy, energy + B, 0.0);
+                return energy[0] + energy[1] <= 0.08 * total &&
+                       energy[B - 2] + energy[B - 1] > 0.5 * total &&
+                       std::min(energy[B - 2], energy[B - 1]) * B > total;
+              };
+              int donor = -1;
+              const int step = step_q3(first_folded);
+              if (stronger && late_attack()) {
+                for (int b = 4; b < source; ++b)
+                  if (step_q3(b) == step && offsets[b] >= 2 * step && (donor < 0 || offsets[b] > offsets[donor]))
+                    donor = b;
+              }
+              if (donor >= 0) {
+                std::array<int, nbEBands> requests{};
+                for (int b = start; b < first_folded; ++b)
+                  requests[b] = offsets[b] / step_q3(b);
+                std::swap(requests[first_folded], requests[donor]);
+                std::copy_n(bandLogE, C * nbEBands, late_proj_bandLogE.data());
+                run_dry_coarse();
+                transfer_intensity = st->intensity;
+                alignas(32) int sig[nbEBands] = {}, pul[nbEBands] = {};
+                if (eval_dry_alloc(requests.data(), sig, pul) && dry_intensity == st->intensity &&
+                    dry_dual == dual_stereo && dry_coded > first_folded && sig[first_folded] >= step &&
+                    pul[first_folded] >= (width << (LM + 3)) && has_pulse(first_folded, pul[first_folded]) &&
+                    pul[0] + pul[1] + pul[2] + pul[3] >= min_b03) {
+                  std::copy_n(requests.data(), end, late_proj_offsets.data());
+                  late_proj_commit = true;
+                } else {
+                  transfer_intensity = -1;
                 }
               }
             }
