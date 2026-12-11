@@ -1,7 +1,7 @@
 {
-  "source_commit": "39507b0f3aaddbf1deca80404fd1c9c8b1e0b928",
-  "source_blob": "1810d3caab6476bb1c675e7c56779a858dc856d2",
-  "source_sha256": "24f09392a2578e22bd5b27ebc2a8bcce1731996ea9a01884af30fefebaefbaba",
+  "source_commit": "3f621a6e2d70327acdde5d4d9ff31fc84308f93d",
+  "source_blob": "b065b684b8fd299df3ff2ad46a5af12046219e94",
+  "source_sha256": "d2d2e4e404077205e3e76d14d74aa868c76377cafc09dd77e1d90038e517dbc9",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -228,7 +228,7 @@
     },
     "native_off_waveform": {
       "status": "MEASURED",
-      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-39507b0f\\official\\libopus.a",
+      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-3f621a6e\\official\\libopus.a",
       "configured_official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
       "scope": "Independent fresh 48kHz Float32 Native/OFF decoder defaults per case, continuous same packets, decode_fec=0, raw frame support without lookahead crop; numeric errors exclude reported nonfinite pairs.",
       "acceptance_threshold": null,
