@@ -8634,7 +8634,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 int receiver = -1;
                 double best = 0.0;
                 for (int b = std::max(5, st_a.sim_int); b < b_hi; ++b) {
-                  if (bp[b] <= cap27 || supported(st_a,b))
+                  if (bp[b] <= cap27 || supported(st_a, b))
                     continue;
                   const int ear = bandE[b] >= bandE[nbEBands + b] ? 0 : 1;
                   const double mag = bandE[ear * nbEBands + b];
@@ -8678,7 +8678,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 ++request[b_hi];
                 const auto candidate = run_sim(tf_res, request, 0);
                 if (!candidate.fits || candidate.bytes != st_a.bytes || candidate.sim_dual != st_a.sim_dual ||
-                    candidate.sim_int != st_a.sim_int || !supported(candidate,receiver) || !supported(candidate,b_hi))
+                    candidate.sim_int != st_a.sim_int || !supported(candidate, receiver) || !supported(candidate, b_hi))
                   return;
                 int base_low = 0, candidate_low = 0;
                 for (int b = start; b < 4; ++b) {
@@ -8688,7 +8688,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 if (candidate_low * 100 < base_low * 90)
                   return;
                 for (int b = start; b < end; ++b)
-                  if (bp[b] > cap27 && supported(st_a,b) && !supported(candidate,b))
+                  if (bp[b] > cap27 && supported(st_a, b) && !supported(candidate, b))
                     return;
                 offsets = request;
                 out_atom_applied = true;
