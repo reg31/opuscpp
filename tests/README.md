@@ -4,6 +4,8 @@ The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned
 
 This directory contains portable test harnesses and benchmark documentation for `opuscpp`.
 
+Use the [repair screen](QUALITY_REPAIR.md) to verify a focused change before running the full benchmark.
+
 ## Voice conditioning release regression
 
 [`voice_conditioning_release.cpp`](voice_conditioning_release.cpp) checks that provisional and normal cues use the same falling-score envelope, provisional state expires, rumble/DC protection still attacks promptly, and clean input recovers after contamination. Its 133 explicit checks remain active with `-DNDEBUG`; the previous coefficient selection fails 61 checks specific to the provisional fall. The harness includes the implementation and builds on its own:
