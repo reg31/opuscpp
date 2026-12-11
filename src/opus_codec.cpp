@@ -9076,10 +9076,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               int aac_rsv = 0;
               opus_int32 abal = 0;
               dry_coded = clt_compute_allocation<true>(start, end, aoffs.data(), cap.data(), atrim, &aintensity,
-                                           &adual, unproj_nb, isTransient, &aac_rsv, &abal,
-                                           apul.data(), afq.data(), afp.data(), C, LM, &aenc,
-                                           st->lastCodedBands, signal_bandwidth, nullptr,
-                                           dry_err.data());
+                                                       &adual, unproj_nb, isTransient, &aac_rsv, &abal,
+                                                       apul.data(), afq.data(), afp.data(), C, LM, &aenc,
+                                                       st->lastCodedBands, signal_bandwidth, nullptr,
+                                                       dry_err.data());
               if (vbr_rate > 0 && (aenc.error || ec_tell_frac(&aenc) > (unproj_nb << 6)))
                 return false;
               dry_intensity = aintensity;
