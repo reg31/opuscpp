@@ -4814,8 +4814,8 @@ static int denormalise_bands(std::array<celt_sig*, Channels> spectrum, std::arra
     for (std::size_t channel = 0; channel < Channels; ++channel) {
       gain[channel] = exp2f(std::min(32.f, band_log_energy[channel][i] + static_cast<opus_val32>(eMeans[i])));
     }
-    for (int j = band_begin; j < band_end; ++j) {
-      for (std::size_t channel = 0; channel < Channels; ++channel) {
+    for (std::size_t channel = 0; channel < Channels; ++channel) {
+      for (int j = band_begin; j < band_end; ++j) {
         spectrum[channel][j] = spectrum[channel][j] * gain[channel];
       }
     }
