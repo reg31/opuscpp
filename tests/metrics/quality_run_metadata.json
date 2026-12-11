@@ -1,7 +1,7 @@
 {
-  "source_commit": "3584d50cd75c48d2703a035d80dbb4b7dd8e8187",
-  "source_blob": "58431936c812e0b32dbc253fa46544f2443a7ba4",
-  "source_sha256": "a3bbbe9e71d714db94c6b21904ed9252f98fc1f00b2d84d8a3071958327d1ef6",
+  "source_commit": "470614b653673636facce3aeb4d8741becbc3403",
+  "source_blob": "3e294914cae505a7412e2d74aa0bcfd396aa13e9",
+  "source_sha256": "acefee87ca86cd44dda94c16976e147d586d1f8c77022fd9ad1eca66caa8aee9",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -51,8 +51,8 @@
     "stereo_width_error": 12
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "8c5dcc7430724874f8b94683f2d53bbdd16f7d4d59a0fd34097dd4ab858edd3c",
-  "input_manifest_sha256": "aa632a60672ca0ecf263f2cecf642d81b0984d450a09708cd65af74a95cbe79d",
+  "quality_binary_sha256": "4f5f6ea07f90589be94d02d41dc0361baae78548bc820fb5adc5f5918c5cfc01",
+  "input_manifest_sha256": "f8d5202c8d24c3ea634cbda361db37c6e69d1fedb9c745057f13a7e1ba309208",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,40 +933,10 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "ab595c2719c539cded823740fb37d94f5f37b2b5",
+    "reference_source_commit": "3584d50cd75c48d2703a035d80dbb4b7dd8e8187",
     "distinct_executions": 971,
     "field_count": 12,
-    "summary": {
-      "current_values": 192,
-      "improved_fields": 142,
-      "closed_deficits": 10,
-      "worsened_deficits": 4
-    },
-    "widened_existing_deficits": [
-      {
-        "case": "matrix_415",
-        "field": "visqol_style",
-        "prior_delta": -0.021513816485846604,
-        "current_delta": -0.021513890870385133
-      },
-      {
-        "case": "matrix_415",
-        "field": "logband_error",
-        "prior_delta": -0.008745397856072618,
-        "current_delta": -0.008745545791996212
-      },
-      {
-        "case": "matrix_419",
-        "field": "visqol_style",
-        "prior_delta": -0.025837636088627214,
-        "current_delta": -0.025837680410077724
-      },
-      {
-        "case": "matrix_419",
-        "field": "logband_error",
-        "prior_delta": -0.01110013032127885,
-        "current_delta": -0.011100220064458405
-      }
-    ]
+    "summary": {},
+    "widened_existing_deficits": []
   }
 }

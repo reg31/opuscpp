@@ -34,12 +34,12 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Workload | Encode ratios | Decode ratios |
 |---|---:|---:|
-| AUDIO | 1.18x to 1.28x | 1.36x to 2.29x |
-| Speech and FEC60 | 1.01x to 1.34x | 1.57x to 2.13x |
+| AUDIO | 1.19x to 1.28x | 1.38x to 2.36x |
+| Speech and FEC60 | 1.11x to 1.39x | 1.58x to 2.03x |
 
 [Durations, ratios and payload rates](speed_vs_official_intrinsics_60s.csv) · [Encode](encode_speed_vs_official.csv) · [Decode](decode_speed_vs_official.csv) · [Speech and FEC60 data](voice_speed_vs_official.csv).
 
-Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.106x for Hazel and 1.073x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
+Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.110x for Hazel and 1.099x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
 
 The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% decoder CPU time across the two link orders, compared with the source before the stride-4 refinement. These values are historical. [Native recheck and control](speed_run_metadata.json).
 
@@ -49,14 +49,14 @@ The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% de
 
 | State | Private bytes/instance | Working-set bytes/instance | Official API bytes |
 |---|---:|---:|---:|
-| current_encoder_ch1 | 21424 | 21696 | Not exposed |
-| official_encoder_ch1 | 31824 | 31888 | 31668 |
-| current_decoder_ch1 | 10592 | 10096 | Not exposed |
-| official_decoder_ch1 | 18416 | 18560 | 18468 |
+| current_encoder_ch1 | 21328 | 21680 | Not exposed |
+| official_encoder_ch1 | 31952 | 31904 | 31668 |
+| current_decoder_ch1 | 10608 | 10096 | Not exposed |
+| official_decoder_ch1 | 18432 | 18592 | 18468 |
 | current_encoder_ch2 | 32064 | 32032 | Not exposed |
-| official_encoder_ch2 | 49072 | 48720 | 48684 |
-| current_decoder_ch2 | 18240 | 18352 | Not exposed |
-| official_decoder_ch2 | 27392 | 27264 | 27236 |
+| official_encoder_ch2 | 48928 | 48736 | 48684 |
+| current_decoder_ch2 | 18272 | 18336 | Not exposed |
+| official_decoder_ch2 | 27408 | 27280 | 27236 |
 
 [Memory data](memory_vs_official.csv).
 
@@ -66,8 +66,8 @@ The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% de
 
 | Object | Text bytes | Data bytes | BSS bytes | Total bytes |
 |---|---:|---:|---:|---:|
-| host | 468084 | 0 | 15136 | 483220 |
-| android | 436936 | 344 | 17176 | 454456 |
+| host | 472868 | 0 | 15136 | 488004 |
+| android | 444084 | 344 | 17176 | 461604 |
 
 [Object-size data](binary_size.csv).
 
