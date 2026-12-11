@@ -6339,7 +6339,7 @@ static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_nor
   }
 }
 
-static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const celt_norm* right, int quota, const celt_fold_attack& attack) {
+static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const celt_norm* right, int quota, const celt_fold_attack& attack, bool fold_anchor) {
   constexpr int bands = celt_default_nb_ebands;
   const int band = ctx.i;
   const auto power = [&](int i) {
@@ -6465,6 +6465,8 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
       y.fill(0);
       y[onset ^ 1] = -strong[onset];
       index[weak] = celt_rank_donor(y.data());
+      if (fold_anchor && 4.f * std::min(l, r) >= std::max(l, r) && pressure > total)
+        index[1 - weak] = index[weak];
     }
   } else {
     if (blocks == 4 && gain > inverse_norm(y)) {
@@ -6605,7 +6607,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
         }
       }
       if (!donor_encoded && attack && i < 8 && tf_change <= 1)
-        donor_encoded = celt_encode_fold_pair(ctx, X, Y, b / 2, *attack);
+        donor_encoded = celt_encode_fold_pair(ctx, X, Y, b / 2, *attack, codedBands == end && b > (N << 3) && pulses[i + 1] <= (N << 3));
       if (attack && N > 8 && tf_change <= 0 && codedBands < end)
         celt_align_fold_pulse(ctx, X, Y, N, b / 2, attack->quiet);
       if (!donor_encoded) {
@@ -9066,6 +9068,16 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                                        upper_exchange_tell_delta);
         }
       }
+    }
+    if (late_proj_commit && tf_select && isTransient && late_proj_offsets[end - 1] > 0 && !late_proj_offsets[end - 2]) {
+      int first = start;
+      while (first < end && tf_res[first] == 0)
+        ++first;
+      int next = first;
+      while (next < end && tf_res[next] && !late_proj_offsets[next])
+        ++next;
+      if (first > start && next < end && !tf_res[next] && late_proj_offsets[next])
+        std::fill(tf_res.begin() + first, tf_res.begin() + next, 0);
     }
     process_tf_changes<true>(start, end, isTransient, tf_res.data(), LM, tf_select, enc);
 
