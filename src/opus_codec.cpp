@@ -6307,6 +6307,36 @@ struct celt_fold_attack {
   unsigned quiet = 0;
 };
 
+static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_norm* right, int n, int quota, unsigned quiet) {
+  constexpr int bands = celt_default_nb_ebands;
+  constexpr int blocks = 8;
+  constexpr int top_width = blocks * (eband5ms[bands] - eband5ms[bands - 1]);
+  const auto* cache = cache_bits50.data() + cache_index50[4 * bands + ctx.i];
+  if (celt_pulse_index_for_bits(cache, quota - 1) != 1 || ctx.remaining_bits < 2 * (cache[1] + 1))
+    return;
+  for (int c : {0, bands}) {
+    const float top = ctx.bandE[c + bands - 1];
+    const float source = ctx.bandE[c + ctx.i];
+    if (!(top * top * n > 4.f * top_width * source * source))
+      return;
+  }
+  if (ctx.bandE[ctx.i] > ctx.bandE[bands + ctx.i])
+    std::swap(left, right);
+  const auto masked = [quiet](int j) { return quiet & (1u << ((j % blocks) / 2)); };
+  float weak = 0.f, strong = 0.f;
+  for (int j = 0; j < n; ++j) {
+    if (!masked(j)) {
+      weak += left[j] * left[j];
+      strong += right[j] * right[j];
+    }
+  }
+  if (weak > 1e-12f && weak < .5f && strong > .5f) {
+    const float scale = 1.f / std::sqrt(weak);
+    for (int j = 0; j < n; ++j)
+      left[j] = masked(j) ? 0.f : scale * left[j];
+  }
+}
+
 static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const celt_norm* right, int quota, const celt_fold_attack& attack) {
   constexpr int bands = celt_default_nb_ebands;
   const int band = ctx.i;
@@ -6533,6 +6563,8 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
       }
       if (!donor_encoded && attack && i < 8 && tf_change <= 1)
         donor_encoded = celt_encode_fold_pair(ctx, X, Y, b / 2, *attack);
+      if (attack && N > 8 && tf_change <= 0 && codedBands < end)
+        celt_align_fold_pulse(ctx, X, Y, N, b / 2, attack->quiet);
       if (!donor_encoded) {
         x_cm = quant_band(&ctx, X, N, b / 2, B, lowband, LM, lowband_out, 1.0f, lowband_scratch, x_cm);
         y_cm = quant_band(&ctx, Y, N, b / 2, B, lowband2, LM, lowband_out2, 1.0f, lowband_scratch, y_cm);
