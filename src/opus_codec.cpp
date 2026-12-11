@@ -8386,6 +8386,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   std::array<celt_band_distortion, nbEBands> distortion;
   const bool plan_tail = signal_bw_main && !hybrid && !silence && shortBlocks == 0 && funded_bytes == 0;
   bool late_proj_commit = false;
+  int uniform_tf_retry = 0;
+  std::array<int, celt_default_nb_ebands> native_tf{}, native_fine{};
+  bool native_refinement = false;
   int late_proj_unproj_nb = 0;
   auto late_proj_unproj_vbr = std::make_tuple(st->vbr_reservoir, st->vbr_drift, st->vbr_offset, st->vbr_count, st->vbr_drift_resid);
   alignas(32) std::array<opus_val16, 2 * nbEBands> late_proj_bandLogE;
@@ -8772,7 +8775,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     dual_stereo = tf_basis_dual_stereo;
     if (C == 2) {
       if (LM != 0) {
-        if (tf_basis_dual_stereo == analyzed_dual_stereo && enable_tf_analysis && std::any_of(tf_res.data(), tf_res.data() + std::min(celt_stereo_analysis_bands, analyzed_intensity), [](int tf) {
+        if (uniform_tf_retry != 2 && tf_basis_dual_stereo == analyzed_dual_stereo && enable_tf_analysis && std::any_of(tf_res.data(), tf_res.data() + std::min(celt_stereo_analysis_bands, analyzed_intensity), [](int tf) {
               return tf != 0;
             }))
           dual_stereo = stereo_analysis_tf(X, LM, N, analyzed_intensity, isTransient, tf_res.data(), tf_basis_choice);
@@ -8875,7 +8878,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
     codedBands = clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), alloc_trim, &st->intensity, &dual_stereo, nbCompressedBytes, isTransient, &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, enc, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr, error);
 
-    if (energy_round == 0 && !late_proj_commit && !upper_exchange_atom_applied && signal_bw_main && !hybrid && !silence &&
+    if (energy_round == 0 && uniform_tf_retry != 3 && !late_proj_commit && !upper_exchange_atom_applied && signal_bw_main && !hybrid && !silence &&
         isTransient != 0 && shortBlocks > 1 && C == 2 && start == 0 && LM == 3 && end >= 17 &&
         shared_stereo && equiv_rate <= 32000 && energy_stage_coder.storage <= 1280u) {
       const double w = std::clamp(0.84375 + 0.15625 * static_cast<double>(equiv_rate - 24000) / 8000.0,
@@ -9186,10 +9189,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 }
 
                 const int max_attempts = std::min(n_viable, 2);
+                int memo_donor[9] = {};
+                bool memo_ok[9] = {};
+                alignas(32) int memo_pul[9][nbEBands] = {};
                 for (int attempt = 0; attempt < max_attempts && !late_proj_commit; ++attempt) {
                   const int k = cand_bands[attempt];
                   alignas(32) int cand_offs[nbEBands] = {};
                   std::copy_n(emitted_requests.data(), end, cand_offs);
+                  bool shared = attempt > 0;
                   for (int t = 1; t <= 8; ++t) {
                     int best_b = -1;
                     int best_val = 1;
@@ -9203,10 +9210,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                     if (best_b < 0)
                       break;
                     cand_offs[best_b] -= 1;
+                    shared = shared && memo_donor[t] == best_b;
+                    memo_donor[t] = best_b;
 
                     alignas(32) int dry_sig[nbEBands] = {};
-                    alignas(32) int dry_pul[nbEBands] = {};
-                    if (!eval_dry_alloc(cand_offs, dry_sig, dry_pul))
+                    int* const dry_pul = memo_pul[t];
+                    if (!shared)
+                      memo_ok[t] = eval_dry_alloc(cand_offs, dry_sig, dry_pul);
+                    if (!memo_ok[t])
                       continue;
                     const int b03 = dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3];
                     if (b03 < min_b03)
@@ -9220,6 +9231,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 }
               }
             }
+            if (!late_proj_commit && price_rejected && uniform_tf_retry == 0 &&
+                caller_limited && tf_select == 1 &&
+                std::any_of(energy_stage_tf.data(), energy_stage_tf.data() + end, [](int tf) { return tf != 0; }))
+              uniform_tf_retry = 1;
           }
 
           if (late_proj_commit) {
@@ -9242,6 +9257,19 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         const int width = fine_quant[band];
         energy_needs_refinement |= width > 0 && error[index] + celt_coarse_fine_power_rounding[width] >= 1.f;
       }
+    }
+    if (uniform_tf_retry == 1 || uniform_tf_retry == 2) {
+      std::swap_ranges(native_tf.begin(), native_tf.begin() + end, energy_stage_tf.begin());
+      std::swap_ranges(native_fine.begin(), native_fine.begin() + end, fine_quant.begin());
+      if (uniform_tf_retry == 1) {
+        native_refinement = energy_needs_refinement;
+        round0_coded = codedBands;
+      }
+      ++uniform_tf_retry;
+      restore_energy_stage();
+      if (uniform_tf_retry == 2 || !native_refinement)
+        energy_round = -1;
+      continue;
     }
     if (!energy_needs_refinement)
       break;
