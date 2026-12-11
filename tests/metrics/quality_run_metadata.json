@@ -1,7 +1,7 @@
 {
-  "source_commit": "39507b0f3aaddbf1deca80404fd1c9c8b1e0b928",
-  "source_blob": "1810d3caab6476bb1c675e7c56779a858dc856d2",
-  "source_sha256": "24f09392a2578e22bd5b27ebc2a8bcce1731996ea9a01884af30fefebaefbaba",
+  "source_commit": "3f621a6e2d70327acdde5d4d9ff31fc84308f93d",
+  "source_blob": "b065b684b8fd299df3ff2ad46a5af12046219e94",
+  "source_sha256": "d2d2e4e404077205e3e76d14d74aa868c76377cafc09dd77e1d90038e517dbc9",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -51,8 +51,8 @@
     "stereo_width_error": 12
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "73bf14db1a209164e1e4260167d8e2bb4e1a3b548d3642fc6a572f2098ba5a94",
-  "input_manifest_sha256": "7bc02c0597e75b9ee11b61f0c974b321e5734b77b1597e451a140c3ad4cdca26",
+  "quality_binary_sha256": "baa50580badf5a0a68f10cf9980b47bd94d64249223bfed3b37dbf2bb93d9627",
+  "input_manifest_sha256": "73bbb1188d6abc45e71da5ad41c5f79ea032ce346d40fbe37bbd8f60580e9010",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,70 +933,13 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "470614b653673636facce3aeb4d8741becbc3403",
+    "reference_source_commit": "39507b0f3aaddbf1deca80404fd1c9c8b1e0b928",
     "distinct_executions": 971,
     "field_count": 12,
     "summary": {
       "current_values": 60,
-      "improved_fields": 41,
-      "closed_deficits": 2,
-      "worsened_deficits": 9
+      "improved_fields": 48
     },
-    "widened_existing_deficits": [
-      {
-        "case": "matrix_184",
-        "field": "snr_db",
-        "prior_delta": -0.34206476212132486,
-        "current_delta": -0.3437729229250204
-      },
-      {
-        "case": "matrix_184",
-        "field": "segmental_snr_db",
-        "prior_delta": -0.232507759421547,
-        "current_delta": -0.23576657846053006
-      },
-      {
-        "case": "matrix_184",
-        "field": "rms_error",
-        "prior_delta": -0.0014729119007166336,
-        "current_delta": -0.0014804136655400812
-      },
-      {
-        "case": "matrix_184",
-        "field": "mean_abs_error",
-        "prior_delta": -0.0007537247673966296,
-        "current_delta": -0.0007599924477255902
-      },
-      {
-        "case": "matrix_184",
-        "field": "pesq_style",
-        "prior_delta": -0.01678905910202344,
-        "current_delta": -0.017030859626102846
-      },
-      {
-        "case": "matrix_184",
-        "field": "visqol_style",
-        "prior_delta": -0.004239315387683185,
-        "current_delta": -0.004300840543841389
-      },
-      {
-        "case": "matrix_184",
-        "field": "logband_corr",
-        "prior_delta": -0.0009046389912743535,
-        "current_delta": -0.0009096457965995786
-      },
-      {
-        "case": "matrix_184",
-        "field": "logband_error",
-        "prior_delta": -0.003955793579287381,
-        "current_delta": -0.004028566605460748
-      },
-      {
-        "case": "matrix_184",
-        "field": "stereo_width_error",
-        "prior_delta": -0.011532073518699254,
-        "current_delta": -0.011540866422996301
-      }
-    ]
+    "widened_existing_deficits": []
   }
 }
