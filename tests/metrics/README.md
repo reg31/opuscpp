@@ -8,22 +8,22 @@ These benchmarks compare Opuscpp with official Opus.
 
 | Suite | Cases | Fields | Below official |
 |---|---:|---:|---:|
-| Matrix | 498 | 12 | 814 |
+| Matrix | 498 | 12 | 804 |
 | Publication | 806 | 12 | 1213 |
 
 | Metric | Better direction | Below official / 498 matrix cases | Below official / 806 publication cases |
 |---|---|---:|---:|
-| snr_db | Higher | 31 | 19 |
+| snr_db | Higher | 29 | 19 |
 | segmental_snr_db | Higher | 31 | 19 |
-| rms_error | Lower | 31 | 19 |
+| rms_error | Lower | 29 | 19 |
 | mean_abs_error | Lower | 21 | 18 |
 | pesq_style | Higher | 29 | 17 |
-| visqol_style | Higher | 83 | 152 |
-| logband_corr | Higher | 82 | 166 |
-| logband_error | Lower | 78 | 138 |
-| celt_quality | Higher | 131 | 243 |
-| celt_masked_error | Lower | 131 | 243 |
-| celt_highband_error | Lower | 146 | 167 |
+| visqol_style | Higher | 82 | 152 |
+| logband_corr | Higher | 81 | 166 |
+| logband_error | Lower | 77 | 138 |
+| celt_quality | Higher | 130 | 243 |
+| celt_masked_error | Lower | 130 | 243 |
+| celt_highband_error | Lower | 145 | 167 |
 | stereo_width_error | Lower | 20 | 12 |
 
 In the retained scalar S17 checkpoint, music EOF quality met the frozen tolerance in 107/108 fields across 9 rates. Music16 high-band error retained its pre-audit miss. Each 60-second stereo clip uses one 20 ms drain. [Music EOF quality and payload rates](quality_run_metadata.json).
@@ -34,14 +34,14 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Workload | Encode ratios | Decode ratios |
 |---|---:|---:|
-| AUDIO | 1.18x to 1.28x | 1.35x to 2.45x |
-| Speech and FEC60 | 1.06x to 1.37x | 1.58x to 2.09x |
+| AUDIO | 1.18x to 1.28x | 1.36x to 2.29x |
+| Speech and FEC60 | 1.01x to 1.34x | 1.57x to 2.13x |
 
 [Durations, ratios and payload rates](speed_vs_official_intrinsics_60s.csv) · [Encode](encode_speed_vs_official.csv) · [Decode](decode_speed_vs_official.csv) · [Speech and FEC60 data](voice_speed_vs_official.csv).
 
-Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.072x for Hazel and 1.102x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
+Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.106x for Hazel and 1.073x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
 
-The focused A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% decoder CPU time across the two link orders, compared with the source before the stride-4 refinement. [Native recheck and control](speed_run_metadata.json).
+The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% decoder CPU time across the two link orders, compared with the source before the stride-4 refinement. These values are historical. [Native recheck and control](speed_run_metadata.json).
 
 [Denoiser timing](voice_denoise_timing.csv) · [Raw timing samples](run_metadata.json).
 
@@ -49,14 +49,14 @@ The focused A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% decoder CPU ti
 
 | State | Private bytes/instance | Working-set bytes/instance | Official API bytes |
 |---|---:|---:|---:|
-| current_encoder_ch1 | 21392 | 21680 | Not exposed |
+| current_encoder_ch1 | 21424 | 21696 | Not exposed |
 | official_encoder_ch1 | 31824 | 31888 | 31668 |
-| current_decoder_ch1 | 10576 | 10096 | Not exposed |
-| official_decoder_ch1 | 18416 | 18576 | 18468 |
+| current_decoder_ch1 | 10592 | 10096 | Not exposed |
+| official_decoder_ch1 | 18416 | 18560 | 18468 |
 | current_encoder_ch2 | 32064 | 32032 | Not exposed |
-| official_encoder_ch2 | 49072 | 48736 | 48684 |
-| current_decoder_ch2 | 18256 | 18352 | Not exposed |
-| official_decoder_ch2 | 27408 | 27264 | 27236 |
+| official_encoder_ch2 | 49072 | 48720 | 48684 |
+| current_decoder_ch2 | 18240 | 18352 | Not exposed |
+| official_decoder_ch2 | 27392 | 27264 | 27236 |
 
 [Memory data](memory_vs_official.csv).
 
@@ -66,8 +66,8 @@ The focused A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% decoder CPU ti
 
 | Object | Text bytes | Data bytes | BSS bytes | Total bytes |
 |---|---:|---:|---:|---:|
-| host | 419908 | 0 | 15136 | 435044 |
-| android | 392948 | 344 | 15120 | 408412 |
+| host | 468084 | 0 | 15136 | 483220 |
+| android | 436936 | 344 | 17176 | 454456 |
 
 [Object-size data](binary_size.csv).
 
