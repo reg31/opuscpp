@@ -3787,7 +3787,8 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
       const int planned = compute_silk_rate_for_hybrid(total, st->bandwidth, st->use_vbr, st->stream_channels, st->silk_mode.LBRR_coded != 0);
       const int lbrr_bits = silk->lbrr != nullptr ? silk->lbrr->average_bits : 0;
       const int forecast = std::clamp(std::max(0, planned * 20 / 1000 - lbrr_bits) * 50 - 2 * silk->nBitsExceeded, std::min(5000, planned),
-                                      std::max(5000, planned) - 2 * std::min(0, silk->nBitsExceeded)) - 600;
+                                      std::max(5000, planned) - 2 * std::min(0, silk->nBitsExceeded)) -
+                           600;
       const int reserve = compute_redundancy_bytes(max_data_bytes, st->bitrate_bps, frame_rate, st->stream_channels);
       const double m = double(st->width_mem.XX) + st->width_mem.YY + 2.0 * st->width_mem.XY;
       const double s = std::max(0.0, double(st->width_mem.XX) + st->width_mem.YY - 2.0 * st->width_mem.XY);
