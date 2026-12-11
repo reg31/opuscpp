@@ -5979,6 +5979,20 @@ static void compute_channel_weights(celt_ener Ex, celt_ener Ey, opus_val16* w) {
   w[1] = Ey;
 }
 
+static opus_uint32 celt_rank_donor(const int* iy) {
+  constexpr int N = 8;
+  opus_uint32 index = 0;
+  int k = 0;
+  for (int j = N - 1; j >= 0; --j) {
+    if (j < N - 1)
+      index += celt_pvq_u_entry(N - j, k);
+    k += std::abs(iy[j]);
+    if (iy[j] < 0)
+      index += celt_pvq_u_entry(N - j, k + (j < N - 1));
+  }
+  return index;
+}
+
 struct celt_donor_candidate {
   opus_uint32 idx = 0;
   double x_hat[8] = {};
@@ -6032,18 +6046,6 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
     celt_pvq_unrank(N, K, idx, y.data());
     for (int j = 0; j < N; ++j)
       slots[j] = y[j];
-  };
-  auto rank_signed = [&](const int iy[N]) {
-    opus_uint32 index = 0;
-    int k = 0;
-    for (int j = N - 1; j >= 0; --j) {
-      if (j < N - 1)
-        index += celt_pvq_u_entry(N - j, k);
-      k += std::abs(iy[j]);
-      if (iy[j] < 0)
-        index += celt_pvq_u_entry(N - j, k + (j < N - 1));
-    }
-    return index;
   };
 
   float x_in[8], z_orig[8];
@@ -6121,7 +6123,7 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
           continue;
         if (nc.dot <= 0.0 || nc.ratio < 0.90)
           continue;
-        const auto nidx = rank_signed(niy);
+        const auto nidx = celt_rank_donor(niy);
         nc.idx = nidx;
         bool dup = false;
         for (int m = 0; m < n; ++m)
@@ -6300,7 +6302,125 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
   return leverage;
 }
 
-static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_norm* Y_, unsigned char* collapse_masks, const celt_ener* bandE, int* pulses, int shortBlocks, int spread, int dual_stereo, int intensity, int* tf_res, opus_int32 total_bits, opus_int32 balance, ec_ctx* ec, int LM, int codedBands, opus_uint32* seed, int disable_inv, const celt_glog* coded_log_energy = nullptr, mono_fold_plan* mono_plan = nullptr) {
+struct celt_fold_attack {
+  std::array<float, 24> original;
+  unsigned quiet = 0;
+};
+
+static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const celt_norm* right, int quota, const celt_fold_attack& attack) {
+  constexpr int bands = celt_default_nb_ebands;
+  const int band = ctx.i;
+  const auto power = [&](int i) { return ctx.bandE[i] * ctx.bandE[i]; };
+  const float top = power(bands - 1) + power(2 * bands - 1);
+  const float l = power(band), r = power(band + bands), total = l + r;
+  if (!(total > 1e-12f && 4.f * total < top))
+    return false;
+  const auto* cache = cache_bits50.data() + cache_index50[4 * bands + band];
+  const int q = celt_pulse_index_for_bits(cache, quota - 1);
+  if (q < 2 || quota > cache[cache[0]] + 12 || ctx.remaining_bits < 2 * (cache[q] + 1))
+    return false;
+
+  const int count = q < 8 ? q : (8 + (q & 7)) << ((q >> 3) - 1);
+  const int blocks = ctx.tf_change == 1 ? 4 : 8;
+  const int weak = l > r;
+  const auto transform = [&](const float* src) {
+    std::array<float, 8> v;
+    std::copy_n(src, 8, v.begin());
+    if (blocks == 4)
+      haar1(v.data(), 8, 1);
+    if (count < 4 && ctx.spread)
+      exp_rotation(v.data(), 8, 1, blocks, count, ctx.spread, ctx.rotation_cache);
+    return v;
+  };
+  std::array<int, 8> pulses[2];
+  opus_uint32 index[2];
+  for (int c = 0; c < 2; ++c) {
+    auto v = transform(c ? right : left);
+    index[c] = op_pvq_search_c(v.data(), count, 8, blocks, pulses[c].data(), false, nullptr, band);
+    for (int& z : pulses[c])
+      z = (z & 1) ? -(z >> 1) : z >> 1;
+  }
+
+  const auto source = transform(band < 5 ? (weak ? right : left) : attack.original.data() + 8 * (band - 5));
+  const auto& strong = pulses[1 - weak];
+  auto& y = pulses[weak];
+  const auto inverse_norm = [](const auto& v) {
+    float norm = 0;
+    for (int z : v)
+      norm += static_cast<float>(z * z);
+    return 1.f / std::sqrt(norm);
+  };
+  const float gain = inverse_norm(strong);
+  const float center = band + .5f;
+  constexpr int width = eband5ms[bands] - eband5ms[bands - 1];
+  const float pressure = (.1f * top / width) * std::min(1.f, center * center / 20.f);
+  const auto error = [&](const auto& v, float scale) {
+    float dot = 0;
+    for (int j = 0; j < 8; ++j)
+      dot += v[j] * source[j];
+    return 2.f * std::min(l, r) * (1.f - dot * scale);
+  };
+  const auto penalty = [&](const auto& v, float scale) {
+    float early = 0, mid = 0;
+    for (int j = 0; j < 8; ++j) {
+      const float z = gain * strong[j] + scale * v[j];
+      mid += z * z;
+      if (attack.quiet & (1u << (j / 2)))
+        early += z * z;
+    }
+    return pressure * (early / std::max(mid, .1f));
+  };
+  const float scale = inverse_norm(y);
+  const float initial = error(y, scale);
+  const float limit = initial + .1f * total;
+  float best = initial + penalty(y, scale);
+  int previous = -1;
+  for (int pass = 0; pass < 3; ++pass) {
+    int changed = -1, first = 0, second = 0;
+    for (int j = 0; j < 8; j += 2) {
+      const int sum = std::abs(y[j]) + std::abs(y[j + 1]);
+      if (!sum || j == previous)
+        continue;
+      auto trial = y;
+      for (int u = -sum; u <= sum; ++u) {
+        const int magnitude = sum - std::abs(u);
+        if (blocks == 8 && ((u == 0) != (y[j] == 0) || (magnitude == 0) != (y[j + 1] == 0)))
+          continue;
+        trial[j] = u;
+        for (int v = magnitude; v >= -magnitude; v -= std::max(1, 2 * magnitude)) {
+          if (u == y[j] && v == y[j + 1])
+            continue;
+          trial[j + 1] = v;
+          const float norm = inverse_norm(trial);
+          const float loss = error(trial, norm);
+          if (loss > limit || loss >= best)
+            continue;
+          const float score = loss + penalty(trial, norm);
+          if (score < best) {
+            best = score;
+            changed = j;
+            first = u;
+            second = v;
+          }
+        }
+      }
+    }
+    if (changed < 0)
+      break;
+    y[changed] = first;
+    y[changed + 1] = second;
+    previous = changed;
+  }
+  if (previous >= 0)
+    index[weak] = celt_rank_donor(y.data());
+  ctx.remaining_bits -= 2 * (cache[q] + 1);
+  const auto size = celt_pvq_v_entry(8, count);
+  ec_enc_uint(ctx.ec, index[0], size);
+  ec_enc_uint(ctx.ec, index[1], size);
+  return true;
+}
+
+static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_norm* Y_, unsigned char* collapse_masks, const celt_ener* bandE, int* pulses, int shortBlocks, int spread, int dual_stereo, int intensity, int* tf_res, opus_int32 total_bits, opus_int32 balance, ec_ctx* ec, int LM, int codedBands, opus_uint32* seed, int disable_inv, const celt_glog* coded_log_energy = nullptr, mono_fold_plan* mono_plan = nullptr, const celt_fold_attack* attack = nullptr) {
   constexpr int nbEBands = celt_default_nb_ebands;
   const int C = Y_ != nullptr ? 2 : 1;
   const int theta_rdo = encode && Y_ != nullptr && !dual_stereo;
@@ -6409,6 +6529,8 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
             donor_encoded = celt_encode_donor_pair(ctx, X, Y, quota, LM, bandE[i], bandE[nbEBands + i], leverage);
         }
       }
+      if (!donor_encoded && attack && i < 8 && tf_change <= 1)
+        donor_encoded = celt_encode_fold_pair(ctx, X, Y, b / 2, *attack);
       if (!donor_encoded) {
         x_cm = quant_band(&ctx, X, N, b / 2, B, lowband, LM, lowband_out, 1.0f, lowband_scratch, x_cm);
         y_cm = quant_band(&ctx, Y, N, b / 2, B, lowband2, LM, lowband_out2, 1.0f, lowband_scratch, y_cm);
@@ -8053,7 +8175,7 @@ static void celt_update_signal_bw_retained(CeltEncoderInternal* st, const celt_g
   }
 }
 
-static void celt_shape_fold_sources(celt_norm* X, int N, const celt_ener* bandE, int codedBands, const int* pulses) {
+static void celt_shape_fold_sources(celt_norm* X, int N, const celt_ener* bandE, int codedBands, const int* pulses, celt_fold_attack& plan) {
   constexpr int upper = celt_default_nb_ebands - 1;
   constexpr int blocks = 8;
   constexpr int narrow_end = 8;
@@ -8091,11 +8213,22 @@ static void celt_shape_fold_sources(celt_norm* X, int N, const celt_ener* bandE,
   const bool attack = 32.f * (envelope[0] + envelope[1]) < top && 16.f * std::max(shoulder, middle * .25f) < top &&
                       16.f * top >= total;
   const bool decay = envelope[4] + envelope[5] + envelope[6] + envelope[7] == 0.f;
+  if (decay && *std::min_element(pulses, pulses + narrow_end) > (blocks << 3))
+    return;
   if (!attack && !decay)
     return;
   const float peak = *std::max_element(envelope.begin(), envelope.end());
   if (!(peak > 0.f))
     return;
+  if (!decay) {
+    for (int j = 0; j < blocks; j += 2)
+      if (16.f * (envelope[j] + envelope[j + 1]) < peak)
+        plan.quiet |= 1u << (j / 2);
+    for (int b = 5; b < narrow_end; ++b) {
+      const int weak = bandE[b] > bandE[b + celt_default_nb_ebands];
+      std::copy_n(X + weak * N + blocks * b, blocks, plan.original.begin() + blocks * (b - 5));
+    }
+  }
   for (auto& e : envelope)
     e = decay ? (e < .01f * peak ? .625f : 1.f) : .25f + .75f * std::sqrt(e / peak);
   for (int c = 0; c < 2; ++c) {
@@ -9559,15 +9692,16 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   st->intensity_history = track_stereo_intensity ? requested_intensity : st->intensity;
   process_fine_energy<true, false>(start, end, oldBandE, error, fine_quant.data(), nullptr, static_cast<opus_int32>(enc->storage * 8) - ec_tell(enc), enc, C);
 
+  celt_fold_attack attack;
   constexpr int upper_width = 8 * (eband5ms[nbEBands] - eband5ms[nbEBands - 1]);
   if (C == 2 && LM == 3 && shortBlocks == 8 && start == 0 && end == nbEBands && !hybrid && !silence &&
       (codedBands < end || pulses[end - 1] < 2 * upper_width))
-    celt_shape_fold_sources(X, N, bandE, codedBands, pulses.data());
+    celt_shape_fold_sources(X, N, bandE, codedBands, pulses.data(), attack);
 
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
     quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
                     st->intensity, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, enc, LM, codedBands, nullptr,
-                    0, oldBandE, mono_plan);
+                    0, oldBandE, mono_plan, attack.quiet ? &attack : nullptr);
   };
   if (C == 1) {
     energy_stage_coder = *enc;
