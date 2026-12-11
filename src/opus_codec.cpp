@@ -3088,6 +3088,65 @@ static void update_voip_noise_confidence(OpusEncoder* st, const frame_activity_m
   }
 }
 
+[[nodiscard]] static bool stereo_downmix_leaks_audible_energy(const opus_res* pcm, int frame_size) noexcept {
+  if (pcm == nullptr || frame_size != 960)
+    return false;
+
+  static const auto basis = [] {
+    std::array<std::array<double, 16>, 16> c{};
+    std::array<double, 16> w{};
+    double sq = 0.0;
+    for (int n = 0; n < 16; ++n) {
+      w[n] = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * n / 15.0);
+      sq += w[n] * w[n];
+    }
+    const double g = 0.25 / std::sqrt(sq / 16.0);
+    for (int k = 0; k < 16; ++k) {
+      const double s = (k == 0 ? std::sqrt(1.0 / 16.0) : std::sqrt(2.0 / 16.0)) * g;
+      for (int n = 0; n < 16; ++n)
+        c[k][n] = s * w[n] * std::cos(std::numbers::pi * k * (2 * n + 1) / 32.0);
+    }
+    return c;
+  }();
+
+  std::array<double, 16> el{}, er{}, em{};
+  for (int b = 0; b < 15; ++b) {
+    std::array<double, 16> l, r;
+    const opus_res* p = pcm + b * 128;
+    for (int n = 0; n < 16; ++n, p += 8) {
+      l[n] = static_cast<double>(p[0]) + p[2] + p[4] + p[6];
+      r[n] = static_cast<double>(p[1]) + p[3] + p[5] + p[7];
+    }
+    for (int k = 0; k < 16; ++k) {
+      double xl = 0.0, xr = 0.0;
+      for (int n = 0; n < 16; ++n) {
+        xl += basis[k][n] * l[n];
+        xr += basis[k][n] * r[n];
+      }
+      const double xm = 0.5 * (xl + xr);
+      el[k] += xl * xl;
+      er[k] += xr * xr;
+      em[k] += xm * xm;
+    }
+  }
+
+  constexpr double abs_floor = 240.0 * 2.0 / (4096.0 * 4096.0);
+  const auto leaks = [&](const std::array<double, 16>& e, const std::array<double, 16>& o) noexcept {
+    for (int k = 0; k < 16; ++k) {
+      double mask = e[k] + 0.01 * o[k];
+      if (k > 0)
+        mask += 0.1 * e[k - 1];
+      if (k < 15)
+        mask += 0.03 * e[k + 1];
+      const double fl = 0.1 * mask + abs_floor;
+      if (em[k] + fl > 10.0 * (e[k] + fl))
+        return true;
+    }
+    return false;
+  };
+  return leaks(el, er) || leaks(er, el);
+}
+
 [[nodiscard]] static opus_int32 quality_mode_threshold(int voice_weight, opus_val16 stereo_width, bool voip_style, int prev_mode) noexcept {
   const auto mode_voice =
       static_cast<opus_int32>((1.0f - stereo_width) * mono_voice_mode_threshold + stereo_width * stereo_voice_mode_threshold);
@@ -3715,6 +3774,37 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
       st->mode = opus_mode_hybrid;
     } else if (st->bandwidth <= 1103 && st->mode == opus_mode_hybrid) {
       st->mode = opus_mode_silk_only;
+    }
+    if (st->mode == opus_mode_hybrid && st->bandwidth == 1105 && st->prev_mode == opus_mode_hybrid && !redundancy && !to_celt &&
+        st->application == OPUS_APPLICATION_AUDIO && st->stream_channels == 2 && !st->silk_mode.toMono && st->use_vbr &&
+        st->vbr_constraint && !st->silk_mode.useInBandFEC && !st->use_dtx && st->channels == 2 && st->Fs == 48000 &&
+        frame_size == 960 && st->classical_leak.out_info.valid &&
+        st->silk_mode.preserveStereo != silk_preserve_stereo_force &&
+        encoder_silk_state(st)->sStereo.width_prev_Q14 > 0) {
+      const auto* silk = encoder_silk_state(st);
+      const auto total = bits_to_bitrate_for_frame_rate(
+          std::min(8 * std::min(max_data_bytes, 1276), bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate)) - 8, frame_rate);
+      const int planned = compute_silk_rate_for_hybrid(total, st->bandwidth, st->use_vbr, st->stream_channels, st->silk_mode.LBRR_coded != 0);
+      const int lbrr_bits = silk->lbrr != nullptr ? silk->lbrr->average_bits : 0;
+      const int forecast = std::clamp(std::max(0, planned * 20 / 1000 - lbrr_bits) * 50 - 2 * silk->nBitsExceeded, std::min(5000, planned),
+                                      std::max(5000, planned) - 2 * std::min(0, silk->nBitsExceeded)) - 600;
+      const int reserve = compute_redundancy_bytes(max_data_bytes, st->bitrate_bps, frame_rate, st->stream_channels);
+      const double m = double(st->width_mem.XX) + st->width_mem.YY + 2.0 * st->width_mem.XY;
+      const double s = std::max(0.0, double(st->width_mem.XX) + st->width_mem.YY - 2.0 * st->width_mem.XY);
+      const double d = double(st->width_mem.XX) - st->width_mem.YY;
+      const int prior_celt_voice =
+          std::min(static_cast<int>(std::floor(.5f + 100.f * (1.f - st->classical_leak.out_info.music_prob_max))) * 327 >> 8, 115);
+      const auto celt_rate = stream_equiv_rate(opus_mode_celt_only);
+      if (reserve != 0 && 8 * (max_data_bytes - reserve) - 8 >= bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate) &&
+          m > 0 && s - d * d / m > .10 * (m + s) &&
+          stream_equiv_rate(0) >= quality_mode_threshold(prior_celt_voice * prior_celt_voice, stereo_width, voip_style, opus_mode_celt_only) &&
+          celt_bandwidth(select_auto_bandwidth(celt_rate), celt_rate) == st->bandwidth &&
+          8 * forecast < 12 * (2000 + 16 * 600) && stereo_downmix_leaks_audible_energy(pcm, frame_size)) {
+        st->mode = opus_mode_celt_only;
+        st->auto_bandwidth = select_auto_bandwidth(celt_rate);
+        st->silk_mode.LBRR_coded = 0;
+        equiv_rate = celt_rate;
+      }
     }
     if (threshold_requested_silk && st->mode == opus_mode_hybrid && st->prev_mode == opus_mode_celt_only &&
         inherited_bandwidth && pre_floor_hybrid_bandwidth && st->bandwidth == incoming_bandwidth &&
