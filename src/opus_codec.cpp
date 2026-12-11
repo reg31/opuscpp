@@ -6322,7 +6322,9 @@ static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_nor
   }
   if (ctx.bandE[ctx.i] > ctx.bandE[bands + ctx.i])
     std::swap(left, right);
-  const auto masked = [quiet](int j) { return quiet & (1u << ((j % blocks) / 2)); };
+  const auto masked = [quiet](int j) {
+    return quiet & (1u << ((j % blocks) / 2));
+  };
   float weak = 0.f, strong = 0.f;
   for (int j = 0; j < n; ++j) {
     if (!masked(j)) {
