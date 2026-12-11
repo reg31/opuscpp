@@ -2,6 +2,8 @@
 
 Entries close only on source-bound measurement. No immutable rule is waived.
 
+Local qualification for the early stereo-collapse switch (2026-12-11). The 24 kbps CVBR release tone improves from 97.725724 to 98.213298 and all 12 fields improve. Those clips use 12 fewer bytes in total with 45 individual packet lengths changed. A 2.5 ms shift of the input improves the same score from 97.723833 to 98.111367 while high-band error increases by `6.2126614e-7`. The shifted case stays in the repair suite. Before publication, restore high-band parity on it and verify the packet-size requirements using the ordinary encoder alongside the pinned decoder.
+
 | id | opened | borrowed | owner | specific payback | expected gain | deadline UTC | status |
 |---|---|---|---|---|---|---|---|
 | L1 | 2026-11-17 | Author-reported Android stripped object +20,840 bytes (559,024 to 579,864) after removing architecture-specific paths; Historical Host report unchanged. The repaired Host file is 568,969 bytes (+384 against the frozen Host baseline). The repaired Android file measures 579,912 bytes, 20,920 above the frozen Source269 size of 558,992 bytes. | /root/candidate2_size_payback_20261117; Root accountable | Attribute the merged normal ELF, then consolidate repeated portable delayed-NSQ policy and cold LBRR packet-planning code, preserving arithmetic, features and RAM. Re-measure actual file bytes; no credit from old prototypes. | 13,024 Android file bytes remain on L1 after 7,896 bytes of verified savings. The current Android file is 13,792 bytes above frozen Source269, including the separate 768-byte increase on 67d71. | 2026-11-20T18:00:00Z | closed 2026-11-18 |
