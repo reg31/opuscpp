@@ -8053,6 +8053,68 @@ static void celt_update_signal_bw_retained(CeltEncoderInternal* st, const celt_g
   }
 }
 
+static void celt_shape_fold_sources(celt_norm* X, int N, const celt_ener* bandE, int codedBands, const int* pulses) {
+  constexpr int upper = celt_default_nb_ebands - 1;
+  constexpr int blocks = 8;
+  constexpr int narrow_end = 8;
+  static_assert(eband5ms[narrow_end] == narrow_end);
+  for (int b = narrow_end + 1; b < std::min(upper, codedBands); ++b) {
+    if (pulses[b] > (blocks * (eband5ms[b + 1] - eband5ms[b]) << 3))
+      return;
+  }
+  const auto power = [&](int b) {
+    const float l = bandE[b];
+    const float r = bandE[b + celt_default_nb_ebands];
+    return l * l + r * r;
+  };
+  const float top = power(upper);
+  const float shoulder = std::max({power(5), power(6), power(7)});
+  if (!(top > 4.f * shoulder))
+    return;
+
+  float total = 0.f, middle = 0.f;
+  for (int b = 0; b <= upper; ++b) {
+    const float e = power(b);
+    total += e;
+    if (b >= narrow_end && b < 15)
+      middle += e;
+  }
+  if (64.f * top < total)
+    return;
+  std::array<float, blocks> envelope{};
+  for (int c = 0; c < 2; ++c) {
+    const float gain = bandE[upper + c * celt_default_nb_ebands];
+    const auto* hi = X + c * N;
+    for (int j = blocks * eband5ms[upper]; j < blocks * eband5ms[upper + 1]; ++j)
+      envelope[j % blocks] += (gain * gain) * (hi[j] * hi[j]);
+  }
+  const bool attack = 32.f * (envelope[0] + envelope[1]) < top && 16.f * std::max(shoulder, middle * .25f) < top &&
+                      16.f * top >= total;
+  const bool decay = envelope[4] + envelope[5] + envelope[6] + envelope[7] == 0.f;
+  if (!attack && !decay)
+    return;
+  const float peak = *std::max_element(envelope.begin(), envelope.end());
+  if (!(peak > 0.f))
+    return;
+  for (auto& e : envelope)
+    e = decay ? (e < .01f * peak ? .625f : 1.f) : .25f + .75f * std::sqrt(e / peak);
+  for (int c = 0; c < 2; ++c) {
+    for (int b = decay ? 0 : 5; b < std::min(narrow_end, codedBands); ++b) {
+      auto* x = X + c * N + blocks * b;
+      float norm = 0.f;
+      for (int j = 0; j < blocks; ++j) {
+        x[j] *= envelope[j];
+        norm += x[j] * x[j];
+      }
+      if (norm > 1e-12f) {
+        const float scale = 1.f / std::sqrt(norm);
+        for (int j = 0; j < blocks; ++j)
+          x[j] *= scale;
+      }
+    }
+  }
+}
+
 constexpr std::array<celt_glog, 9> celt_coarse_fine_power_rounding{0.3390359525563188f, 0.45751874963942196f, 0.48922334841819398f, 0.497295774761502f, 0.49932331008195074f, 0.49983078784567636f, 0.49995769448057997f, 0.49998942346507441f, 0.49999735585657634f};
 
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited) {
@@ -9496,6 +9558,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 
   st->intensity_history = track_stereo_intensity ? requested_intensity : st->intensity;
   process_fine_energy<true, false>(start, end, oldBandE, error, fine_quant.data(), nullptr, static_cast<opus_int32>(enc->storage * 8) - ec_tell(enc), enc, C);
+
+  constexpr int upper_width = 8 * (eband5ms[nbEBands] - eband5ms[nbEBands - 1]);
+  if (C == 2 && LM == 3 && shortBlocks == 8 && start == 0 && end == nbEBands && !hybrid && !silence &&
+      (codedBands < end || pulses[end - 1] < 2 * upper_width))
+    celt_shape_fold_sources(X, N, bandE, codedBands, pulses.data());
 
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
     quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
