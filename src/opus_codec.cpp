@@ -8386,6 +8386,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   std::array<celt_band_distortion, nbEBands> distortion;
   const bool plan_tail = signal_bw_main && !hybrid && !silence && shortBlocks == 0 && funded_bytes == 0;
   bool late_proj_commit = false;
+  int late_pair_intensity = -1;
   int uniform_tf_retry = 0;
   std::array<int, celt_default_nb_ebands> native_tf{}, native_fine{};
   bool native_refinement = false;
@@ -8902,6 +8903,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         unsigned starved_mask = 0u;
         unsigned funded_haz_mask = 0u;
         std::array<double, nbEBands> haz_err{};
+        std::array<int, nbEBands> late_peaks{};
         int n_cliff = 0;
         double total_lift = 0.0;
         std::array<double, nbEBands> proj_rho{};
@@ -8965,6 +8967,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               for (int s = 0; s < B; ++s)
                 max_sl = std::max(max_sl, slice_e[s] * inv_tot);
               if (lead2 <= 0.08 && max_sl >= 0.25) {
+                const int at = static_cast<int>(std::max_element(slice_e, slice_e + B) - slice_e);
+                if (at >= B - 2 && slice_e[B - 2] + slice_e[B - 1] > 0.5 * tot)
+                  late_peaks[k] = at + 1;
                 haz_mask |= (1u << k);
                 haz_err[k] = (eDom * eDom) * (unif_lead2 - lead2) * max_sl;
                 if (has_pulse(k, pulses[k])) {
@@ -9021,6 +9026,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             };
             auto emitted_requests = energy_stage_offsets;
             bool price_rejected = false;
+            int dry_intensity = 0, dry_dual = 0;
             auto eval_dry_alloc = [&](const int* cand_in, int* out_sig, int* out_pul) -> bool {
               alignas(32) unsigned char abuf[1280];
               std::memcpy(abuf, dry_coarse_buf, dry_coarse_enc.storage);
@@ -9073,6 +9079,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                                            dry_err.data());
               if (vbr_rate > 0 && (aenc.error || ec_tell_frac(&aenc) > (unproj_nb << 6)))
                 return false;
+              dry_intensity = aintensity;
+              dry_dual = adual;
               std::copy_n(apul.data(), end, out_pul);
               return true;
             };
@@ -9145,6 +9153,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 }
               }
             }
+            const int base_intensity = dry_intensity, base_dual = dry_dual;
             if (have_base) {
               const int base_b03 = base_pul[0] + base_pul[1] + base_pul[2] + base_pul[3];
               bool direct_rescued = false;
@@ -9231,6 +9240,63 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 }
               }
             }
+            if (!late_proj_commit && have_base && uniform_tf_retry == 0 && vbr_rate > 0 && caller_limited) {
+              std::array<double, nbEBands> src_p{};
+              for (int b = start; b < end; ++b)
+                src_p[b] = static_cast<double>(bandE[b]) * bandE[b] + static_cast<double>(bandE[nbEBands + b]) * bandE[nbEBands + b];
+              int r0 = -1, r1 = -1;
+              for (int k = k0; k < end; ++k) {
+                if ((starved_mask & (1u << k)) == 0u || has_pulse(k, base_pul[k]))
+                  continue;
+                if (r0 < 0 || haz_err[k] / step_q3(k) > haz_err[r0] / step_q3(r0)) {
+                  r1 = r0;
+                  r0 = k;
+                } else if (r1 < 0 || haz_err[k] / step_q3(k) > haz_err[r1] / step_q3(r1)) {
+                  r1 = k;
+                }
+              }
+              if (r0 >= 0 && r1 >= 0 && late_peaks[r0] != 0 && late_peaks[r0] == late_peaks[r1] &&
+                  (r0 == end - 1 || r1 == end - 1)) {
+                const double worth = std::min(src_p[r0] / step_q3(r0), src_p[r1] / step_q3(r1));
+                int need = step_q3(r0) + step_q3(r1);
+                auto cand = emitted_requests;
+                unsigned donors = 0u;
+                while (need > 0) {
+                  int d = -1;
+                  for (int b = 4; b < std::min(r0, r1); ++b)
+                    if (cand[b] > 0 && base_sig[b] > 0 && (funded_haz_mask & (1u << b)) == 0u &&
+                        (d < 0 || src_p[b] / base_sig[b] < src_p[d] / base_sig[d]))
+                      d = b;
+                  if (d < 0 || src_p[d] / base_sig[d] >= worth)
+                    break;
+                  need -= base_sig[d];
+                  cand[d] = 0;
+                  donors |= 1u << d;
+                }
+                if (donors != 0u && need >= 0 && need < step_q3(start)) {
+                  ++cand[r0];
+                  ++cand[r1];
+                  alignas(32) int dry_sig[nbEBands] = {};
+                  alignas(32) int dry_pul[nbEBands] = {};
+                  const bool saved_price_rejected = price_rejected;
+                  bool ok = eval_dry_alloc(cand.data(), dry_sig, dry_pul) && dry_dual == base_dual &&
+                            dry_intensity >= base_intensity && has_pulse(r0, dry_pul[r0]) &&
+                            has_pulse(r1, dry_pul[r1]) &&
+                            dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3] >= min_b03;
+                  price_rejected = saved_price_rejected;
+                  for (int b = start; ok && b < end; ++b)
+                    if ((donors & (1u << b)) == 0u &&
+                        (has_pulse(b, base_pul[b]) || (funded_haz_mask & (1u << b)) != 0u) &&
+                        !has_pulse(b, dry_pul[b]))
+                      ok = false;
+                  if (ok) {
+                    std::copy_n(cand.data(), end, late_proj_offsets.data());
+                    late_proj_commit = true;
+                    late_pair_intensity = st->intensity;
+                  }
+                }
+              }
+            }
             if (!late_proj_commit && price_rejected && uniform_tf_retry == 0 &&
                 caller_limited && tf_select == 1 &&
                 std::any_of(energy_stage_tf.data(), energy_stage_tf.data() + end, [](int tf) {
@@ -9308,6 +9374,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   } else {
     quantise_bands(X + N, nullptr);
   }
+  if (late_pair_intensity >= 0)
+    st->intensity = late_pair_intensity;
   if (anti_collapse_rsv > 0) {
     ec_enc_bits(enc, st->consec_transient < 2 && !upper_exchange_atom_applied, 1);
   }
