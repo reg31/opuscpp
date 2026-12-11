@@ -8916,10 +8916,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             std::copy_n(energy_stage_tf.data(), end, dry_tf.data());
             auto dry_delayedIntra = std::get<0>(energy_stage_state);
             quant_coarse_energy_rd(start, end, late_proj_bandLogE.data(), dry_old.data(), total_bits,
-                                           dry_err.data(), &dry_coarse_enc, C, LM, nbAvailableBytes,
-                                           st->prediction_disabled, &dry_delayedIntra, st->complexity >= 4,
-                                           st->loss_rate, empty_channel, fine_quant.data(), coarse_trial_bytes,
-                                           allow_successor_coarse_rd, nullptr);
+                                   dry_err.data(), &dry_coarse_enc, C, LM, nbAvailableBytes,
+                                   st->prediction_disabled, &dry_delayedIntra, st->complexity >= 4,
+                                   st->loss_rate, empty_channel, fine_quant.data(), coarse_trial_bytes,
+                                   allow_successor_coarse_rd, nullptr);
             process_tf_changes<true>(start, end, isTransient, dry_tf.data(), LM, tf_select, &dry_coarse_enc);
             if (ec_tell(&dry_coarse_enc) + 4 <= total_bits)
               ec_enc_icdf(&dry_coarse_enc, std::min(2, input_spread), spread_icdf.data(), 5);
@@ -9019,7 +9019,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 capped_fallback = true;
                 int r0 = -1;
                 int r1 = -1;
-                const auto rank = [&](int k) { return haz_err[k] / static_cast<double>(step_q3(k)); };
+                const auto rank = [&](int k) {
+                  return haz_err[k] / static_cast<double>(step_q3(k));
+                };
                 for (int k = k0; k < end && k < nbEBands; ++k) {
                   if ((starved_mask & (1u << k)) == 0u || has_pulse(k, pulses[k]))
                     continue;
