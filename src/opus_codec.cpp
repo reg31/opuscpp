@@ -9240,6 +9240,55 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 }
               }
             }
+
+            if (late_proj_commit && !upper_exchange_applied && uniform_tf_retry == 0 && vbr_rate > 0 && caller_limited &&
+                (starved_mask & (1u << (end - 1))) != 0u) {
+              const int receiver = end - 1;
+              std::array<int, nbEBands> cand{};
+              std::copy_n(late_proj_offsets.data(), end, cand.data());
+              alignas(32) int prior_sig[nbEBands] = {};
+              alignas(32) int prior_pul[nbEBands] = {};
+              if (eval_dry_alloc(cand.data(), prior_sig, prior_pul) && !has_pulse(receiver, prior_pul[receiver])) {
+                const int prior_intensity = dry_intensity, prior_dual = dry_dual;
+                const auto source_power = [&](int b) {
+                  return static_cast<double>(bandE[b]) * bandE[b] + static_cast<double>(bandE[nbEBands + b]) * bandE[nbEBands + b];
+                };
+                const double value = source_power(receiver) / step_q3(receiver);
+                int need = step_q3(receiver);
+                unsigned donors = 0u;
+                auto paid = std::to_array(prior_sig);
+                while (need > 0) {
+                  int d = -1;
+                  for (int b = 4; b < receiver; ++b) {
+                    const int quantum = step_q3(b);
+                    const int protected_charge = b < prior_intensity && prior_sig[b] >= 2 * quantum ? quantum : 0;
+                    if (cand[b] > 0 && paid[b] >= quantum + protected_charge && (funded_haz_mask & (1u << b)) == 0u &&
+                        (d < 0 || source_power(b) / paid[b] < source_power(d) / paid[d]))
+                      d = b;
+                  }
+                  if (d < 0 || source_power(d) / paid[d] >= value || step_q3(d) > need)
+                    break;
+                  need -= step_q3(d);
+                  paid[d] -= step_q3(d);
+                  --cand[d];
+                  donors |= 1u << d;
+                }
+                if (donors != 0u && need >= 0 && need < step_q3(start)) {
+                  ++cand[receiver];
+                  alignas(32) int dry_sig[nbEBands] = {};
+                  alignas(32) int dry_pul[nbEBands] = {};
+                  bool ok = eval_dry_alloc(cand.data(), dry_sig, dry_pul) && dry_dual == prior_dual &&
+                            dry_intensity == prior_intensity && has_pulse(receiver, dry_pul[receiver]);
+                  for (int b = start; ok && b < end; ++b)
+                    if ((donors & (1u << b)) == 0u && has_pulse(b, prior_pul[b]) && !has_pulse(b, dry_pul[b]))
+                      ok = false;
+                  if (ok && dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3] >=
+                                prior_pul[0] + prior_pul[1] + prior_pul[2] + prior_pul[3]) {
+                    std::copy_n(cand.data(), end, late_proj_offsets.data());
+                  }
+                }
+              }
+            }
             if (!late_proj_commit && have_base && uniform_tf_retry == 0 && vbr_rate > 0 && caller_limited) {
               std::array<double, nbEBands> src_p{};
               for (int b = start; b < end; ++b)
