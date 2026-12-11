@@ -4424,7 +4424,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     if (skip_celt_for_dtx || ec_tell(&enc) > 8 * nb_compr_bytes ||
         (ret = celt_encode_with_ec(celt_enc, celt_pcm.data(), frame_size, nullptr, nb_compr_bytes, &enc, st->mode == opus_mode_hybrid && allow_stereo_policy(st, frame_size) && st->stereo_recovery_frames > 0 && st->stereo_recovery_frames < 255, funding.reserved_bytes, funding.prefix_frac,
                                    st->mode == opus_mode_celt_only && st->vbr_constraint && body_bytes == nullptr &&
-                                   8 * (max_data_bytes - 1) <= nominal_target_bits)) < 0) {
+                                       8 * (max_data_bytes - 1) <= nominal_target_bits)) < 0) {
       reset_signal_bandwidth(celt_enc);
       clear_coarse_rd_successor(celt_enc);
       if (ret < 0)
@@ -8955,7 +8955,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               }
               const int amin_allowed = ((atell + funded_rounding_frac + (1 << 6) - 1) >> 6) + 2;
               if (vbr_rate > 0 && (amin_allowed > unproj_nb || aenc.error ||
-                                  aenc.offs + aenc.end_offs > static_cast<unsigned>(unproj_nb))) {
+                                   aenc.offs + aenc.end_offs > static_cast<unsigned>(unproj_nb))) {
                 return false;
               }
               if (vbr_rate > 0) {
