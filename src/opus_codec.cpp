@@ -9233,7 +9233,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             }
             if (!late_proj_commit && price_rejected && uniform_tf_retry == 0 &&
                 caller_limited && tf_select == 1 &&
-                std::any_of(energy_stage_tf.data(), energy_stage_tf.data() + end, [](int tf) { return tf != 0; }))
+                std::any_of(energy_stage_tf.data(), energy_stage_tf.data() + end, [](int tf) {
+                  return tf != 0;
+                }))
               uniform_tf_retry = 1;
           }
 
