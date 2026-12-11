@@ -6310,7 +6310,9 @@ struct celt_fold_attack {
 static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const celt_norm* right, int quota, const celt_fold_attack& attack) {
   constexpr int bands = celt_default_nb_ebands;
   const int band = ctx.i;
-  const auto power = [&](int i) { return ctx.bandE[i] * ctx.bandE[i]; };
+  const auto power = [&](int i) {
+    return ctx.bandE[i] * ctx.bandE[i];
+  };
   const float top = power(bands - 1) + power(2 * bands - 1);
   const float l = power(band), r = power(band + bands), total = l + r;
   if (!(total > 1e-12f && 4.f * total < top))
