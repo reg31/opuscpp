@@ -1,7 +1,7 @@
 {
-  "source_commit": "470614b653673636facce3aeb4d8741becbc3403",
-  "source_blob": "3e294914cae505a7412e2d74aa0bcfd396aa13e9",
-  "source_sha256": "acefee87ca86cd44dda94c16976e147d586d1f8c77022fd9ad1eca66caa8aee9",
+  "source_commit": "39507b0f3aaddbf1deca80404fd1c9c8b1e0b928",
+  "source_blob": "1810d3caab6476bb1c675e7c56779a858dc856d2",
+  "source_sha256": "24f09392a2578e22bd5b27ebc2a8bcce1731996ea9a01884af30fefebaefbaba",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -33,7 +33,7 @@
     "logband_error": 77,
     "celt_quality": 130,
     "celt_masked_error": 130,
-    "celt_highband_error": 145,
+    "celt_highband_error": 143,
     "stereo_width_error": 20
   },
   "publication_negatives": {
@@ -47,12 +47,12 @@
     "logband_error": 138,
     "celt_quality": 243,
     "celt_masked_error": 243,
-    "celt_highband_error": 167,
+    "celt_highband_error": 165,
     "stereo_width_error": 12
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "4f5f6ea07f90589be94d02d41dc0361baae78548bc820fb5adc5f5918c5cfc01",
-  "input_manifest_sha256": "f8d5202c8d24c3ea634cbda361db37c6e69d1fedb9c745057f13a7e1ba309208",
+  "quality_binary_sha256": "73bf14db1a209164e1e4260167d8e2bb4e1a3b548d3642fc6a572f2098ba5a94",
+  "input_manifest_sha256": "7bc02c0597e75b9ee11b61f0c974b321e5734b77b1597e451a140c3ad4cdca26",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,10 +933,70 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "3584d50cd75c48d2703a035d80dbb4b7dd8e8187",
+    "reference_source_commit": "470614b653673636facce3aeb4d8741becbc3403",
     "distinct_executions": 971,
     "field_count": 12,
-    "summary": {},
-    "widened_existing_deficits": []
+    "summary": {
+      "current_values": 60,
+      "improved_fields": 41,
+      "closed_deficits": 2,
+      "worsened_deficits": 9
+    },
+    "widened_existing_deficits": [
+      {
+        "case": "matrix_184",
+        "field": "snr_db",
+        "prior_delta": -0.34206476212132486,
+        "current_delta": -0.3437729229250204
+      },
+      {
+        "case": "matrix_184",
+        "field": "segmental_snr_db",
+        "prior_delta": -0.232507759421547,
+        "current_delta": -0.23576657846053006
+      },
+      {
+        "case": "matrix_184",
+        "field": "rms_error",
+        "prior_delta": -0.0014729119007166336,
+        "current_delta": -0.0014804136655400812
+      },
+      {
+        "case": "matrix_184",
+        "field": "mean_abs_error",
+        "prior_delta": -0.0007537247673966296,
+        "current_delta": -0.0007599924477255902
+      },
+      {
+        "case": "matrix_184",
+        "field": "pesq_style",
+        "prior_delta": -0.01678905910202344,
+        "current_delta": -0.017030859626102846
+      },
+      {
+        "case": "matrix_184",
+        "field": "visqol_style",
+        "prior_delta": -0.004239315387683185,
+        "current_delta": -0.004300840543841389
+      },
+      {
+        "case": "matrix_184",
+        "field": "logband_corr",
+        "prior_delta": -0.0009046389912743535,
+        "current_delta": -0.0009096457965995786
+      },
+      {
+        "case": "matrix_184",
+        "field": "logband_error",
+        "prior_delta": -0.003955793579287381,
+        "current_delta": -0.004028566605460748
+      },
+      {
+        "case": "matrix_184",
+        "field": "stereo_width_error",
+        "prior_delta": -0.011532073518699254,
+        "current_delta": -0.011540866422996301
+      }
+    ]
   }
 }
