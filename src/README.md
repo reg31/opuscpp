@@ -1,6 +1,6 @@
 # Source API
 
-The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
+The current figures use benchmark corpus replacement-benchmark-v2 with 99 pinned audio fixtures, including corrected clean references for two contaminated speech inputs and the multilingual composite. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
 
 `src/` contains only the embeddable library:
 
