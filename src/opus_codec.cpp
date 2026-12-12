@@ -2606,7 +2606,13 @@ static void reset_voice_denoise_state(VoiceDenoiseState& state) noexcept {
   state = {.gain = {1, 1, 1}, .target_gain = {1, 1, 1}};
 }
 
+struct voice_background {
+  float peak, low, high, correlation, mix;
+  int blocks;
+};
+
 struct voice_hum_filter {
+  voice_background background;
   std::array<float, 40> means;
   int used, partial, held;
   float sum, hz;
@@ -4100,6 +4106,39 @@ static float voice_hum_frequency(std::span<const float> x) {
   return even > .06f * energy && even < .85f * energy ? hz : 0.f;
 }
 
+static void update_voice_background(voice_background& state, const std::array<float, 40>& means) {
+  float sum = 0.f, power = 0.f;
+  for (int i = 20; i < 40; ++i) {
+    sum += means[i];
+    power += means[i] * means[i];
+  }
+  power -= sum * sum * .05f;
+  state.peak = std::max(state.peak * .997f, power);
+  if (power < 1e-5f || power < .01f * state.peak || power > .25f * state.peak) {
+    state.blocks = 0;
+    return;
+  }
+  if (!state.blocks || power > state.low * 10.f || power * 10.f < state.high) {
+    state.low = state.high = power;
+    state.blocks = 1;
+    state.correlation = 0.f;
+    return;
+  }
+  state.low = std::min(state.low, power);
+  state.high = std::max(state.high, power);
+  float prev = 0.f, cross = 0.f, energy = 0.f;
+  for (int i = 0; i < 20; ++i) {
+    prev += means[i];
+    energy += means[i] * means[i];
+    cross += means[i] * means[i + 20];
+  }
+  cross -= prev * sum * .05f;
+  energy -= prev * prev * .05f;
+  const float similarity = std::clamp(cross * cross / (std::max(energy, 1e-5f) * power), 0.f, 1.f);
+  state.blocks = std::min(state.blocks + 1, 25);
+  state.correlation += (similarity - state.correlation) / (state.blocks - 1);
+}
+
 static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float* out, int len, int rate) {
   const bool starting = filter.held == 0;
   const int step = rate / 1000;
@@ -4128,6 +4167,7 @@ static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float
         }
       }
       if (filter.used == 40) {
+        update_voice_background(filter.background, filter.means);
         std::copy_n(filter.means.begin() + 20, 20, filter.means.begin());
         filter.used = 20;
       }
@@ -4430,6 +4470,18 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       frame_pcm[i] += scale * (prev + frame_pcm[i + 1] - 2.f * cur);
       prev = cur;
     }
+  }
+  auto& background = st->hum.background;
+  if (background.blocks >= 25 || background.mix > 0.f) {
+    const bool diffuse = background.blocks >= 25 && background.correlation < 1.f / 6.f && !st->hum.held &&
+                         !st->noise_hold && st->white_hold <= 0 && !denoise_handled;
+    const float target = diffuse ? .25f : 0.f;
+    if (target > 0.f || background.mix > 0.f) {
+      const float step = (target - background.mix) / frame_size;
+      for (int i = 0; i < frame_size; ++i)
+        frame_pcm[i] *= 1.f - (background.mix + step * i);
+    }
+    background.mix = target;
   }
   copy_n_items(stage_storage.data() + frame_size * st->channels, history_samples, encoder_delay_buffer(st));
   opus_val16 HB_gain = 1.0f;
