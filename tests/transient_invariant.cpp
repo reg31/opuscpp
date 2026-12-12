@@ -198,7 +198,37 @@ static bool check_late_attack() {
   return !celt_pair_late_attack(encoder, nullptr, kBands, 2);
 }
 
+static bool check_upper_stereo() {
+  using profile = celt_upper_stereo;
+  std::array<float, 2 * kBands> levels{}, history{};
+  const auto classify = [&] { return celt_upper_profile(levels.data(), history.data()); };
+  levels.fill(2.f);
+  if (classify() != profile::ordinary)
+    return false;
+  history = levels;
+  if (classify() != profile::steady)
+    return false;
+  for (int c : {0, kBands}) {
+    const int first = c + kBands - 4;
+    for (int i = first; i < first + 4; ++i) {
+      levels[i] = 0.f;
+      if (classify() != profile::ordinary)
+        return false;
+      levels[i] = 3.f;
+      if (classify() != (i == first + 1 || i == first + 2 ? profile::peaked : profile::steady))
+        return false;
+      levels[i] = 2.f;
+    }
+  }
+  history.fill(1.5f);
+  return classify() == profile::ordinary;
+}
+
 int main() {
+  if (!check_upper_stereo()) {
+    std::fprintf(stderr, "upper stereo profile failed\n");
+    return 1;
+  }
   if (!check_late_attack()) {
     std::fprintf(stderr, "late attack pairing invariant failed\n");
     return 1;
