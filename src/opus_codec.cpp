@@ -2657,6 +2657,8 @@ struct OpusEncoder {
   opus_int32 rate_servo_bits;
   std::array<voice_conditioning_channel, 2> conditioning;
   voice_hum_filter hum;
+  float noise_mix;
+  int noise_run, noise_hold;
   opus_uint32 rangeFinal;
   int nb_no_activity_ms_Q1;
   bool previous_frame_omitted;
@@ -4147,11 +4149,45 @@ static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float
   }
 }
 
+static bool steady_colored_noise(const float* pcm, int n, const frame_activity_metrics& metrics) {
+  if (metrics.energy < 1e-6f || metrics.mono_diff_ratio < .17f || metrics.mono_diff_ratio > .92f || metrics.mono_zero_cross_rate < .13f)
+    return false;
+  float total = 0.f, cross = 0.f, floor = std::numeric_limits<float>::max();
+  for (int part = 0; part < 4; ++part) {
+    const int start = n * part / 4, end = n * (part + 1) / 4;
+    float power = 0.f, corr = 0.f, prev = 0.f;
+    for (int i = start + 1; i < end; ++i) {
+      const float delta = pcm[i] - pcm[i - 1];
+      power += delta * delta;
+      corr += delta * prev;
+      prev = delta;
+    }
+    if (corr >= -.055f * power || corr <= -.44f * power)
+      return false;
+    total += power;
+    cross += corr;
+    floor = std::min(floor, power);
+  }
+  return 4.f * floor > .55f * total && cross > -.37f * total && cross < -.12f * total;
+}
+
 static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const opus_res* pcm, opus_res* frame_pcm, int frame_size, const frame_activity_metrics& frame_metrics) {
   const voice_conditioning_coefficients coefficients{st->Fs};
   const int hp_freq_smth1 = st->mode == opus_mode_celt_only ? silk_log_60_q15 : silk_encoder_channel_states(silk_enc)[0].sCmn.variable_HP_smth1_Q15;
   st->variable_HP_smth2_Q15 += silk_mul_wb(hp_freq_smth1 - st->variable_HP_smth2_Q15, fixed_q<16>(0.015f));
-  const int cutoff_Hz = silk_log2lin(st->variable_HP_smth2_Q15 >> 8);
+  const bool was_noisy = st->noise_hold > 0;
+  if (st->channels == 1) {
+    const int need = st->Fs / 10;
+    const bool evidence = steady_colored_noise(pcm, frame_size, frame_metrics);
+    st->noise_run = evidence ? std::min(st->noise_run + frame_size, need) : 0;
+    if (evidence && (!st->conditioning[0].cond_init_done || st->noise_run >= need || was_noisy))
+      st->noise_hold = st->Fs / 2;
+    else
+      st->noise_hold = std::max(0, st->noise_hold - frame_size);
+  }
+  const bool condition_noise = was_noisy || st->noise_hold > 0;
+  const int cutoff_Hz = condition_noise ? 120 : silk_log2lin(st->variable_HP_smth2_Q15 >> 8);
+  const float noise_target = st->noise_hold ? std::clamp((frame_metrics.mono_diff_ratio - .06f) * 6.f, 0.f, 1.f) : 0.f;
   const opus_int32 Fc_Q19 = 2471 * static_cast<opus_int16>(cutoff_Hz) / (st->Fs / 1000);
   const opus_int32 r_Q28 = (1 << 28) - 471 * Fc_Q19;
   const opus_int32 r_Q22 = r_Q28 >> 6;
@@ -4185,6 +4221,8 @@ static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const op
     opus_val32 hp0 = st->hp_mem[2 * channel], hp1 = st->hp_mem[2 * channel + 1], mix = state.cond_mix;
     float raw_memory = state.raw_dc_memory, hp_memory = state.hp_dc_memory;
     const opus_val32 step = (state.cond_score - state.cond_mix) / static_cast<opus_val32>(frame_size);
+    float noise_mix = st->noise_mix;
+    const float attack = 960.f / st->Fs;
     for (int i = 0; i < frame_size; ++i) {
       const float raw = pcm[i * stride + channel];
       const opus_val32 filtered_input = r * raw;
@@ -4201,7 +4239,12 @@ static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const op
         protected_sample = base + restoration * (raw_ac - base);
       }
       mix += step;
-      frame_pcm[i * stride + channel] = raw + mix * (protected_sample - raw);
+      float output = raw + mix * (protected_sample - raw);
+      if (condition_noise) {
+        noise_mix += (noise_target - noise_mix) * attack;
+        output += noise_mix * (.85f * hp - output);
+      }
+      frame_pcm[i * stride + channel] = output;
     }
     st->hp_mem[2 * channel] = zero_tiny_float_mem(hp0);
     st->hp_mem[2 * channel + 1] = zero_tiny_float_mem(hp1);
@@ -4209,6 +4252,7 @@ static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const op
     state.hp_dc_memory = zero_tiny_float_mem(hp_memory);
     state.cond_mix = state.cond_score;
   }
+  st->noise_mix = noise_target;
   if (stride == 1) {
     if (!frame_metrics.is_silence)
       suppress_voice_hum(st->hum, pcm, frame_pcm, frame_size, st->Fs);
