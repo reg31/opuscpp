@@ -44,4 +44,6 @@ If a temporary tradeoff is explicitly accepted as part of a larger fix, record i
 
 ## 5. Qualify the candidate
 
-Run the independent and relevant published quality, rate, conformance and performance checks after the focused screen passes. Compare the final candidate at the same fixture and reference versions. Report deficits closed, new deficits and worsened deficits separately for each required inventory. Rerun a disputed timing result under matched conditions before deciding whether it is a slowdown. Commit the reviewed diff and keep the scoped proof. Run the full benchmark and refresh published metrics when authorized.
+Run the independent and relevant published quality, rate, conformance and performance checks after the focused screen passes. Compare the final candidate at the same fixture and reference versions. Report deficits closed, new deficits and worsened deficits separately for each required inventory. Before pushing, also time the affected cases directly against the previous release. A win against official Opus can hide a slowdown against our own build. Match the compiler, flags, inputs and CPU affinity, alternate execution order, and decode the same official packets. Keep paired times for both builds and check each case separately. If a slowdown appears, repeat the comparison and isolate the first changed commit before accepting the repair.
+
+Commit the reviewed diff and keep the scoped proof. Run the full benchmark and refresh published metrics when authorized.

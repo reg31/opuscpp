@@ -16136,6 +16136,10 @@ static_assert(sizeof(silk_nsq_quant_levels) == 248);
 
 template <int lanes>
 static auto silk_nsq_noise_shape_feedback(const opus_int32* diff, opus_int32* state, const opus_int16* coefficients, int order, opus_int16 warping) noexcept {
+#if defined(OPUSCPP_SIMD_AVX2)
+  if constexpr (lanes == 4)
+    return opuscpp_simd::nsq::advance_feedback(diff, state, order, warping);
+#endif
   const auto warp = [warping](opus_int32 delta) noexcept -> opus_int32 {
     if constexpr (lanes == 1)
       return silk_mul_wb(delta, warping);
