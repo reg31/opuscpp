@@ -5611,6 +5611,36 @@ constexpr std::array<unsigned char, 24> LOG2_FRAC_TABLE =
   return bits - (lo == 0 ? -1 : static_cast<int>(cache[lo])) <= static_cast<int>(cache[hi]) - bits ? lo : hi;
 }
 
+static constexpr auto celt_pulse_map = [] consteval {
+  constexpr std::size_t stride = std::numeric_limits<opus_uint8>::max() + 3;
+  constexpr auto entries = [] consteval {
+    std::size_t rows = 0;
+    for (std::size_t start = 0; start < cache_bits50.size(); start += cache_bits50[start] + 1)
+      ++rows;
+    return rows * stride;
+  }();
+  static_assert(entries <= std::numeric_limits<opus_uint16>::max());
+  struct PulseMap {
+    std::array<opus_uint16, cache_bits50.size()> start{};
+    std::array<opus_uint8, entries> q{};
+  } result;
+  std::size_t position = 0;
+  for (std::size_t start = 0; start < cache_bits50.size();) {
+    const auto* cache = cache_bits50.data() + start;
+    result.start[start] = static_cast<opus_uint16>(position);
+    for (int b = 0; b < static_cast<int>(stride); ++b) {
+      result.q[position++] = static_cast<opus_uint8>(celt_pulse_index_for_bits(cache, b - 1));
+    }
+    start += cache[0] + 1;
+  }
+  return result;
+}();
+
+[[nodiscard]] static inline auto celt_pulse_index(const unsigned char* cache, int b) noexcept -> int {
+  const int budget = std::clamp(b, 0, std::numeric_limits<opus_uint8>::max() + 2);
+  return celt_pulse_map.q[celt_pulse_map.start[static_cast<std::size_t>(cache - cache_bits50.data())] + budget];
+}
+
 [[nodiscard]] static constexpr int celt_pulses_for_index(int q) noexcept {
   return q < 8 ? q : (8 + (q & 7)) << ((q >> 3) - 1);
 }
@@ -5661,7 +5691,7 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
           const auto pulses = [&](int theta) {
             const int d = celt_theta_delta(N, celt_theta_gains(celt_quantized_theta_runtime(theta, qn)));
             const int mid = (available - d + (d >> (4 - LM))) / 2;
-            return celt_pulses_for_index(celt_pulse_index_for_bits(cache, mid - 1));
+            return celt_pulses_for_index(celt_pulse_index(cache, mid));
           };
           if (pulses(itheta) == B && pulses(itheta - 1) >= B + B / 2)
             --itheta;
@@ -6352,8 +6382,6 @@ static unsigned quant_band_n1(band_ctx* ctx, celt_norm* X, celt_norm* Y, celt_no
   return 1;
 }
 
-[[nodiscard]] static inline auto celt_decode_pulse_index(const unsigned char* cache, int b) noexcept -> int;
-
 static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B, celt_norm* lowband, int LM, opus_val32 gain, int fill, const unsigned char* cache) {
   const int B0 = B;
   unsigned cm = 0;
@@ -6379,7 +6407,7 @@ static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B
     const int extra = quant_rebalance_budget(mbits, sbits, start_bits - ctx->remaining_bits, split.itheta != 16384);
     return cm | quant_partition(ctx, X, N, extra, B, lowband, LM, gain * split.mid, fill, child_cache);
   }
-  int q = ctx->encode ? celt_pulse_index_for_bits(cache, b - 1) : celt_decode_pulse_index(cache, b);
+  int q = celt_pulse_index(cache, b);
   while (q > 0 && cache[q] >= ctx->remaining_bits)
     --q;
   ctx->remaining_bits -= q == 0 ? 0 : cache[q] + 1;
@@ -6773,7 +6801,7 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
                                                  int quota, int LM, double eL, double eR, double leverage) {
   constexpr int size = 8, count = 3;
   const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + ctx.i];
-  if (quota > cache[cache[0]] + 12 || celt_pulse_index_for_bits(cache, quota - 1) != count)
+  if (quota > cache[cache[0]] + 12 || celt_pulse_index(cache, quota) != count)
     return false;
   const int cost = cache[count] + 1;
   if (ctx.remaining_bits < 2 * cost)
@@ -6928,7 +6956,7 @@ static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_nor
   constexpr int blocks = 8;
   constexpr int top_width = blocks * (eband5ms[bands] - eband5ms[bands - 1]);
   const auto* cache = cache_bits50.data() + cache_index50[4 * bands + ctx.i];
-  if (celt_pulse_index_for_bits(cache, quota - 1) != 1 || ctx.remaining_bits < 2 * (cache[1] + 1))
+  if (celt_pulse_index(cache, quota) != 1 || ctx.remaining_bits < 2 * (cache[1] + 1))
     return;
   const bool align_tail = last_source && n == 2 * blocks && ctx.tf_change != 0;
   const int required = align_tail ? top_width : 4 * top_width;
@@ -6996,7 +7024,7 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
   if (!(total > 1e-12f && 4.f * total < top))
     return false;
   const auto* cache = cache_bits50.data() + cache_index50[4 * bands + band];
-  const int q = celt_pulse_index_for_bits(cache, quota - 1);
+  const int q = celt_pulse_index(cache, quota);
   if (!q || (q == 1 && (ctx.tf_change != 1 || ctx.spread)) ||
       quota > cache[cache[0]] + 12 || ctx.remaining_bits < 2 * (cache[q] + 1))
     return false;
@@ -7308,7 +7336,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
       if (encode && B == 8 && LM == 3 && start == 0 && codedBands < end && N == 8 && tf_change == 3 && i < intensity) {
         const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + i];
         const int quota = b / 2;
-        if (quota <= cache[cache[0]] + 12 && celt_pulse_index_for_bits(cache, quota - 1) == 3 &&
+        if (quota <= cache[cache[0]] + 12 && celt_pulse_index(cache, quota) == 3 &&
             ctx.remaining_bits >= 2 * (cache[3] + 1)) {
           const double leverage = celt_donor_leverage(i, b, start, end, codedBands, update_lowband, M, X_, Y_,
                                                       bandE, pulses, coded_log_energy);
@@ -9757,7 +9785,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               const auto supported = [&](const SimResult& allocation, int band) {
                 const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + band];
                 return band < allocation.coded && allocation.pulses[band] > 0 &&
-                       celt_pulse_index_for_bits(cache, allocation.pulses[band] - 1) > 0;
+                       celt_pulse_index(cache, allocation.pulses[band]) > 0;
               };
               if (offsets[biu] > 0) {
                 if (supported(st_a, b_hi) || st_a.emit[biu] == 0)
@@ -9941,7 +9969,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         bool sparse = true;
         for (int b = fold_anchor; b < first; ++b) {
           const auto* cache = cache_bits50.data() + cache_index50[4 * nbEBands + b];
-          sparse &= celt_decode_pulse_index(cache, pulses[b] / 2) == 1;
+          sparse &= celt_pulse_index(cache, pulses[b] / 2) == 1;
         }
         if (sparse) {
           std::fill(tf_res.begin() + fold_anchor, tf_res.begin() + first, 0);
@@ -9954,7 +9982,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         const float top = power(end - 1);
         const auto* cache = cache_bits50.data() + cache_index50[4 * nbEBands];
         const auto count = [&](int b) {
-          return celt_decode_pulse_index(cache, pulses[b] / 2);
+          return celt_pulse_index(cache, pulses[b] / 2);
         };
         const int tail = first - 1;
         if (!tf_select && tail > 0 && first < fold_anchor && count(tail) == 2 && count(first) >= 4 &&
@@ -10169,7 +10197,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           if (q3 <= 0)
             return false;
           const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + band];
-          return celt_pulse_index_for_bits(cache, q3 - 1) > 0;
+          return celt_pulse_index(cache, q3) > 0;
         };
 
         std::copy_n(bandLogE, C * nbEBands, late_proj_bandLogE.data());
@@ -11533,39 +11561,6 @@ static int ec_laplace_decode(ec_dec* dec, unsigned fs, int decay) {
 
 constexpr std::array<unsigned char, 231> band_allocation = numeric_blob_array<unsigned char>(
     R"blob(0000000000000000000000000000000000000000005A504B453F383128221D14120A00000000000000006E645A544E47413A332D27201A140C000000000000766E675D56504B46413B352F281F170F04000000007E7770685F59534E48423C362F272019110C010000867F787267615B554E48423C362F29231D17100A019089827C716B655F58524C464039332D27211A0F0198918A847B756F69625C56504A433D37312B241401A29B948E857F79736C66605A544D47413B352E1E01ACA59E988F89837D76706A645E57514B453F382D14C8C8C8C8C8C8C8C8C6C1BCB7B2ADA8A39E99948168)blob");
-static constexpr auto celt_decode_pulse_map = [] consteval {
-  constexpr auto entries = [] consteval {
-    std::size_t count = 0;
-    for (std::size_t start = 0; start < cache_bits50.size();) {
-      const auto* row = cache_bits50.data() + start;
-      count += row[row[0]] + 3;
-      start += row[0] + 1;
-    }
-    return count;
-  }();
-  static_assert(entries <= std::numeric_limits<opus_uint16>::max());
-  struct PulseMap {
-    std::array<opus_uint16, cache_bits50.size()> start{};
-    std::array<opus_uint8, entries> q{};
-  } result;
-  std::size_t position = 0;
-  for (std::size_t start = 0; start < cache_bits50.size();) {
-    const auto* cache = cache_bits50.data() + start;
-    const int last_budget = static_cast<int>(cache[cache[0]]) + 2;
-    result.start[start] = static_cast<opus_uint16>(position);
-    for (int b = 0; b <= last_budget; ++b) {
-      result.q[position++] = static_cast<opus_uint8>(celt_pulse_index_for_bits(cache, b - 1));
-    }
-    start += cache[0] + 1;
-  }
-  return result;
-}();
-
-[[nodiscard]] static inline auto celt_decode_pulse_index(const unsigned char* cache, int b) noexcept -> int {
-  const int budget = std::clamp(b, 0, static_cast<int>(cache[cache[0]]) + 2);
-  return celt_decode_pulse_map.q[celt_decode_pulse_map.start[static_cast<std::size_t>(cache - cache_bits50.data())] + budget];
-}
-
 constexpr std::array<unsigned char, 168> cache_caps50 = numeric_blob_array<unsigned char>(
     R"blob(E0E0E0E0E0E0E0E0A0A0A0A0B9B9B9B2B2A8863D25E0E0E0E0E0E0E0E0F0F0F0F0CFCFCFC6C6B7904228A0A0A0A0A0A0A0A0B9B9B9B9C1C1C1B7B7AC8A4026F0F0F0F0F0F0F0F0CFCFCFCFCCCCCCC1C1B48F4228B9B9B9B9B9B9B9B9C1C1C1C1C1C1C1B7B7AC8A4127CFCFCFCFCFCFCFCFCCCCCCCCC9C9C9BCBCB08D4228C1C1C1C1C1C1C1C1C1C1C1C1C2C2C2B8B8AD8B4127CCCCCCCCCCCCCCCCC9C9C9C9C6C6C6BBBBAF8C4228)blob");
 
@@ -14160,7 +14155,7 @@ OPUSCPP_COLD_NOINLINE static int celt_dual_fold_intensity(const celt_norm* X, co
   const auto range = celt_lookup_fold_range(start, depth, fold);
   for (int k = std::max(range.first_band, start + 1); k + 1 < std::min(range.end_band, intensity); ++k) {
     const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + k];
-    if (tf_res[k] != 0 || tf_res[k + 1] != 0 || celt_pulse_index_for_bits(cache, shape[k] / 2 - 1) != 1)
+    if (tf_res[k] != 0 || tf_res[k + 1] != 0 || celt_pulse_index(cache, shape[k] / 2) != 1)
       continue;
     const int l = peak(k, 0), r = peak(k, 1);
     if (l == r && X[l] * X[stride + r] < 0.f && peak(k + 1, 0) % B != peak(k + 1, 1) % B)
