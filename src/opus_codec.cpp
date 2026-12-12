@@ -868,7 +868,7 @@ struct funded_lbrr_packet final {
 
 static int hybrid_celt_funding_reserve(int LM, int channels, int end, int nominal_bits) noexcept;
 
-static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0, bool caller_limited = false);
+static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0, bool caller_limited = false, bool quiet_speech = false);
 static void celt_encoder_reset_state(CeltEncoderInternal* st);
 static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec,
                                opus_int16* pcm16 = nullptr, bool accumulate = false);
@@ -4762,7 +4762,9 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     if (skip_celt_for_dtx || ec_tell(&enc) > 8 * nb_compr_bytes ||
         (ret = celt_encode_with_ec(celt_enc, celt_pcm.data(), frame_size, nullptr, nb_compr_bytes, &enc, st->mode == opus_mode_hybrid && allow_stereo_policy(st, frame_size) && st->stereo_recovery_frames > 0 && st->stereo_recovery_frames < 255, funding.reserved_bytes, funding.prefix_frac,
                                    st->mode == opus_mode_celt_only && st->vbr_constraint && body_bytes == nullptr &&
-                                       8 * (max_data_bytes - 1) <= nominal_target_bits)) < 0) {
+                                       8 * (max_data_bytes - 1) <= nominal_target_bits,
+                                   st->channels == 1 && !st->silk_mode.useInBandFEC && !st->use_dtx &&
+                                       st->lightweight_analysis_frames >= audio_preprocess_hold_frames && st->peak_signal_energy < 0.0004f)) < 0) {
       reset_signal_bandwidth(celt_enc);
       clear_coarse_rd_successor(celt_enc);
       if (ret < 0)
@@ -8804,7 +8806,7 @@ static void celt_shape_fold_sources(celt_norm* X, int N, const celt_ener* bandE,
 
 constexpr std::array<celt_glog, 9> celt_coarse_fine_power_rounding{0.3390359525563188f, 0.45751874963942196f, 0.48922334841819398f, 0.497295774761502f, 0.49932331008195074f, 0.49983078784567636f, 0.49995769448057997f, 0.49998942346507441f, 0.49999735585657634f};
 
-static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited) {
+static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited, bool quiet_speech) {
   const int funded_rounding_frac = funded_bytes * 64 - funded_frac;
   if (funded_bytes != 0)
     enc->nbits_total -= static_cast<opus_uint32>(funded_bytes * 8);
@@ -9105,6 +9107,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       bandLogE[index] -= 0.25f * energyError[index];
     }
   });
+  if (hybrid && quiet_speech && shortBlocks == 0 && start + 1 < end) {
+    bandLogE[start] += 0.125f * std::clamp(-2.f - bandLogE[start + 1], 0.f, 1.f);
+  }
   if (hybrid && shortBlocks != 0 && effectiveBytes >= 45) {
     for (int c = 0; c < C; ++c) {
       bandLogE[c * nbEBands + start] += .16f;
