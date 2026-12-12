@@ -19718,18 +19718,26 @@ static void silk_NSQ_prepare_FLP(silk_nsq_preparation& prepared, const silk_enco
   prepared.ltp_scale = indices.signalType == 2 ? silk_LTPScales_table_Q14[indices.LTP_scaleIndex] : 0;
 }
 
-struct silk_retry_gains {
-  opus_int16 first;
-  opus_int16 rest;
-};
+using silk_retry_gains = std::array<opus_int16, 4>;
 
 static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const silk_encoder_control_FLP& control,
                                          const opus_int16* samples, const int* pulses, int excess, opus_int16 multiplier) noexcept {
-  const silk_retry_gains uniform{multiplier, multiplier};
-  if (state.nb_subfr != 4 || state.indices.signalType != 2 || state.prevSignalType == 2 ||
-      control.Gains[1] <= 1.5f * control.Gains[0])
+  const silk_retry_gains uniform{multiplier, multiplier, multiplier, multiplier};
+  if (state.nb_subfr != 4)
     return uniform;
   const int tail = pulses[1] + pulses[2] + pulses[3];
+  const auto& gains = control.Gains;
+  if (state.indices.signalType == 1 && pulses[2] > pulses[3] && pulses[2] >= 2 * excess &&
+      gains[0] < gains[1] && gains[1] < gains[2] && gains[2] < gains[3] && gains[3] >= 4 * gains[0]) {
+    auto retry = uniform;
+    for (int i = 0; i < 3; ++i)
+      if (gains[i + 1] > 2 * gains[i])
+        retry[i] = 300;
+    retry[3] = 256;
+    return retry;
+  }
+  if (state.indices.signalType != 2 || state.prevSignalType == 2 || gains[1] <= 1.5f * gains[0])
+    return uniform;
   if (5 * tail - 12 * pulses[0] < 10 * excess)
     return uniform;
 
@@ -19742,7 +19750,7 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
   const double step_power = static_cast<double>(control.Gains[1]) * control.Gains[1] * half;
   if (lead <= half || attack <= 16 * lead || step_power <= lead)
     return uniform;
-  return step_power <= 3 * lead ? silk_retry_gains{192, multiplier} : silk_retry_gains{160, 351};
+  return step_power <= 3 * lead ? silk_retry_gains{192, multiplier, multiplier, multiplier} : silk_retry_gains{160, 351, 351, 351};
 }
 
 static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_state* lbrr, opus_int32* pnBytesOut, ec_enc* psRangeEnc, int condCoding, int maxBits, int useCBR, int lbrr_gain_reduction, bool protect_quiet_lbrr, opus_int16* input_buffer, silk_lbrr_channel_state* sealed) {
@@ -19840,7 +19848,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   silk_gain_search_bound lower, upper;
   opus_int32 gainsID = silk_gains_ID(psEnc->sCmn.indices.GainsIndices, psEnc->sCmn.nb_subfr);
   opus_int16 gainMult_Q8 = 256;
-  opus_int16 first_gain_Q8 = gainMult_Q8;
+  silk_retry_gains trial_gains{256, 256, 256, 256};
   opus_int8 LastGainIndex_copy2 = 0;
   int gain_lock[4] = {};
   opus_int16 best_gain_mult[4];
@@ -19989,7 +19997,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
         }
         if (iter == 0 || (sum < best_sum[i] && !gain_lock[i])) {
           best_sum[i] = sum;
-          best_gain_mult[i] = i == 0 ? first_gain_Q8 : gainMult_Q8;
+          best_gain_mult[i] = trial_gains[i];
         } else {
           gain_lock[i] = 1;
         }
@@ -20010,14 +20018,15 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
       const opus_int32 max_gain_Q8 = lower.multiplier + quarter_range;
       gainMult_Q8 = static_cast<opus_int16>(gainMult_Q8 < min_gain_Q8 ? min_gain_Q8 : std::min<opus_int32>(gainMult_Q8, max_gain_Q8));
     }
-    const auto retry = iter == 0 && nBits > maxBits
-                           ? silk_onset_retry(psEnc->sCmn, sEncCtrl, nsq_samples.data(), best_sum, nBits - maxBits, gainMult_Q8)
-                           : silk_retry_gains{gainMult_Q8, gainMult_Q8};
-    first_gain_Q8 = retry.first;
-    gainMult_Q8 = retry.rest;
+    if (iter == 0 && nBits > maxBits) {
+      trial_gains = silk_onset_retry(psEnc->sCmn, sEncCtrl, nsq_samples.data(), best_sum, nBits - maxBits, gainMult_Q8);
+      if (psEnc->sCmn.indices.signalType == 2)
+        gainMult_Q8 = trial_gains[1];
+    } else {
+      trial_gains.fill(gainMult_Q8);
+    }
     for (int i = 0; i < psEnc->sCmn.nb_subfr; ++i) {
-      const opus_int16 proposed = i == 0 ? first_gain_Q8 : gainMult_Q8;
-      const opus_int16 tmp = gain_lock[i] ? best_gain_mult[i] : proposed;
+      const opus_int16 tmp = gain_lock[i] ? best_gain_mult[i] : trial_gains[i];
       const auto gain_Q8 =
           static_cast<opus_int32>((static_cast<opus_int64>(sEncCtrl.GainsUnq_Q16[i]) * static_cast<opus_int16>(tmp)) >> 16);
       const auto clamped_gain_Q8 = std::clamp(gain_Q8, opus_int32_min >> 8, opus_int32_max >> 8);
