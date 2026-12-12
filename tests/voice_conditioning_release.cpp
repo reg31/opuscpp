@@ -123,7 +123,8 @@ int main() {
       using whistle = voice_background::whistle_evidence;
       encoder->hum.background.whistle = whistle::diffuse;
       CHECK(opus_encoder_ctl(encoder, OPUSCPP_SET_VOICE_DENOISE(1)) == OPUS_OK &&
-            encoder->hum.background.whistle == whistle::none, "clear provisional detection when denoising takes over");
+                encoder->hum.background.whistle == whistle::none,
+            "clear provisional detection when denoising takes over");
       opus_encoder_destroy(encoder);
     }
   }
