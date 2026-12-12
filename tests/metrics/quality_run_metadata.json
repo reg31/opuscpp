@@ -1,7 +1,7 @@
 {
-  "source_commit": "6ff90ac203592dc5ca1cac179cbf22fc3c1a52f7",
-  "source_blob": "b20d78b5c2ad85378e947e4d09fc872b9d89e12a",
-  "source_sha256": "fe6235c6f6fd534bf6321b2238f0a7954f84212325db533cfd7a35a141ccc1bb",
+  "source_commit": "54b6754e9410dee253fcab449f4c9b8c993d5a2f",
+  "source_blob": "c79e1fa9e86723ef26402c06fdef1dae9ac15ed3",
+  "source_sha256": "602b843059e7528dc27ce434d5ad604066e9cba5db0b10aad8aa4eb06f0d3e11",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -31,9 +31,9 @@
     "visqol_style": 43,
     "logband_corr": 41,
     "logband_error": 42,
-    "celt_quality": 65,
-    "celt_masked_error": 65,
-    "celt_highband_error": 133,
+    "celt_quality": 63,
+    "celt_masked_error": 63,
+    "celt_highband_error": 131,
     "stereo_width_error": 20
   },
   "publication_negatives": {
@@ -42,17 +42,17 @@
     "rms_error": 7,
     "mean_abs_error": 6,
     "pesq_style": 5,
-    "visqol_style": 22,
+    "visqol_style": 20,
     "logband_corr": 26,
-    "logband_error": 22,
-    "celt_quality": 44,
-    "celt_masked_error": 44,
-    "celt_highband_error": 140,
+    "logband_error": 20,
+    "celt_quality": 40,
+    "celt_masked_error": 40,
+    "celt_highband_error": 138,
     "stereo_width_error": 12
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "feb0e271688d8601f062fdd2da931d592e9abb3df1b134ac15b4be2dff0baa58",
-  "input_manifest_sha256": "c129ef019d4ebde7b15a471edcebb9b8d104c1f721f1b41842575503aba96767",
+  "quality_binary_sha256": "0b222cdd3d8570b0d12240c6ed06781e721031f8d2b289c3febdc9e1f83416c0",
+  "input_manifest_sha256": "649534fbdacd01a6b64d26bc59d258bd3178293abf99f7a52dc64d0631f6d826",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,13 +933,13 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "0f00396b5f66760a7766a4eb1f9bc248bcbbe7ef",
+    "reference_source_commit": "6ff90ac203592dc5ca1cac179cbf22fc3c1a52f7",
     "distinct_executions": 971,
     "field_count": 12,
     "summary": {
-      "current_values": 44,
-      "improved_fields": 25,
-      "closed_deficits": 2
+      "current_values": 66,
+      "improved_fields": 61,
+      "closed_deficits": 14
     },
     "widened_existing_deficits": []
   }
