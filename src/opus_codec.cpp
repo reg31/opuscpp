@@ -9088,6 +9088,29 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       if (first > start && next < end && !tf_res[next] && late_proj_offsets[next])
         std::fill(tf_res.begin() + first, tf_res.begin() + next, 0);
     }
+    if (energy_round == 1 && !late_proj_commit && C == 2 && shortBlocks == 8 && start == 0 && end == nbEBands &&
+        tf_select && tf_basis_dual_stereo && !tf_res[0] &&
+        round0_coded > st->intensity && round0_coded < end) {
+      int first = 1;
+      while (first <= fold_anchor && !tf_res[first])
+        ++first;
+      if (first <= fold_anchor && first < st->intensity) {
+        const auto power = [&](int b) {
+          return bandE[b] * bandE[b] + bandE[nbEBands + b] * bandE[nbEBands + b];
+        };
+        const float top = power(end - 1);
+        const auto* cache = cache_bits50.data() + cache_index50[4 * nbEBands];
+        const auto sparse = [&](int b) {
+          return top > 1024.f * power(b) && celt_decode_pulse_index(cache, pulses[b] / 2) == 1;
+        };
+        for (int b = 1; b + 1 < first; ++b) {
+          if (pulses[b - 1] > pulses[b] && pulses[b] < pulses[b + 1] && sparse(b) && sparse(b + 1)) {
+            std::fill(tf_res.begin() + b, tf_res.begin() + first, 1);
+            break;
+          }
+        }
+      }
+    }
     process_tf_changes<true>(start, end, isTransient, tf_res.data(), LM, tf_select, enc);
 
     const bool signal_spread = ec_tell(enc) + 4 <= total_bits;
