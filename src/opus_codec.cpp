@@ -6305,6 +6305,7 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
 struct celt_fold_attack {
   std::array<float, 24> original;
   unsigned quiet = 0;
+  int paired_band = -1;
 };
 
 static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_norm* right, int n, int quota, unsigned quiet, bool last_source) {
@@ -6338,6 +6339,28 @@ static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_nor
     if (align_tail) {
       std::copy_n(right, 2 * blocks, left);
       return;
+    }
+    if (ctx.tf_change == 1) {
+      float peak = 0.f;
+      int pair = 0;
+      for (int t = 0; t < blocks; t += 2) {
+        if (masked(t))
+          continue;
+        const float energy = right[t] * right[t] + right[t + 1] * right[t + 1] +
+                             right[t + blocks] * right[t + blocks] + right[t + blocks + 1] * right[t + blocks + 1];
+        if (energy > peak) {
+          peak = energy;
+          pair = t;
+        }
+      }
+      const auto projection = [&](int j) { return left[j] + left[j + 1]; };
+      const int j = std::abs(projection(pair)) >= std::abs(projection(pair + blocks)) ? pair : pair + blocks;
+      const float sum = projection(j);
+      if (std::abs(sum) > 1e-6f) {
+        std::fill_n(left, 2 * blocks, 0.f);
+        left[j] = left[j + 1] = std::copysign(.7071067811865475f, sum);
+        return;
+      }
     }
     const float scale = 1.f / std::sqrt(weak);
     for (int j = 0; j < n; ++j)
@@ -6614,7 +6637,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
       }
       if (!donor_encoded && attack && i < 8 && tf_change <= 1)
         donor_encoded = celt_encode_fold_pair(ctx, X, Y, b / 2, *attack, codedBands == end && b > (N << 3) && pulses[i + 1] <= (N << 3));
-      if (attack && N > 8 && tf_change <= 0 && codedBands < end)
+      if (attack && N > 8 && codedBands < end && (tf_change <= 0 || (tf_change == 1 && N == 16 && i == attack->paired_band)))
         celt_align_fold_pulse(ctx, X, Y, N, b / 2, attack->quiet, i + 1 == codedBands && codedBands == intensity);
       if (!donor_encoded) {
         x_cm = quant_band(&ctx, X, N, b / 2, B, lowband, LM, lowband_out, 1.0f, lowband_scratch, x_cm);
@@ -8716,9 +8739,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   bool upper_exchange_applied = false;
   bool upper_exchange_atom_applied = false;
   int upper_exchange_stock_coded = 0;
+  celt_fold_attack attack;
   int round0_coded = 0;
   opus_int32 upper_exchange_tell_delta = 0;
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
+    attack.paired_band = -1;
     upper_exchange_applied = false;
     upper_exchange_atom_applied = false;
     upper_exchange_stock_coded = 0;
@@ -9089,12 +9114,22 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         std::fill(tf_res.begin() + first, tf_res.begin() + next, 0);
     }
     if (energy_round == 1 && !late_proj_commit && C == 2 && shortBlocks == 8 && start == 0 && end == nbEBands &&
-        tf_select && tf_basis_dual_stereo && !tf_res[0] &&
+        tf_select && tf_basis_dual_stereo &&
         round0_coded > st->intensity && round0_coded < end) {
       int first = 1;
-      while (first <= fold_anchor && !tf_res[first])
+      while (first < st->intensity && tf_res[first] == tf_res[0])
         ++first;
-      if (first <= fold_anchor && first < st->intensity) {
+      if (tf_res[0] && first == st->intensity && !tf_res[first] && first > fold_anchor) {
+        bool sparse = true;
+        for (int b = fold_anchor; b < first; ++b) {
+          const auto* cache = cache_bits50.data() + cache_index50[4 * nbEBands + b];
+          sparse &= celt_decode_pulse_index(cache, pulses[b] / 2) == 1;
+        }
+        if (sparse) {
+          std::fill(tf_res.begin() + fold_anchor, tf_res.begin() + first, 0);
+          attack.paired_band = first - 1;
+        }
+      } else if (!tf_res[0] && first <= fold_anchor && first < st->intensity) {
         const auto power = [&](int b) {
           return bandE[b] * bandE[b] + bandE[nbEBands + b] * bandE[nbEBands + b];
         };
@@ -9833,7 +9868,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   st->intensity_history = track_stereo_intensity ? requested_intensity : st->intensity;
   process_fine_energy<true, false>(start, end, oldBandE, error, fine_quant.data(), nullptr, static_cast<opus_int32>(enc->storage * 8) - ec_tell(enc), enc, C);
 
-  celt_fold_attack attack;
   constexpr int upper_width = 8 * (eband5ms[nbEBands] - eband5ms[nbEBands - 1]);
   if (C == 2 && LM == 3 && shortBlocks == 8 && start == 0 && end == nbEBands && !hybrid && !silence &&
       (codedBands < end || pulses[end - 1] < 2 * upper_width))
