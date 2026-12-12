@@ -283,22 +283,36 @@ inline bool finite_samples(const float* input, int count) noexcept {
   return true;
 }
 
+#if defined(OPUSCPP_SIMD_AVX2)
+using pvq_key_t = __m256i;
+inline auto pvq_key(std::uint32_t i) noexcept { return _mm256_set1_epi32(static_cast<std::int32_t>(i)); }
+inline auto pvq_index(__m256i k) noexcept { return static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm256_castsi256_si128(k))); }
+[[nodiscard]] inline int pvq_floor8(const std::uint32_t* table, int top, pvq_key_t& key, int& sign) noexcept {
+  const auto t = pvq_key(table[top + 1]);
+  const auto next = _mm256_min_epu32(key, _mm256_sub_epi32(key, t));
+  sign = ~static_cast<int>(pvq_index(_mm256_cmpeq_epi32(key, next)));
+  int lo = std::max(0, top - 7);
+  for (;;) {
+    const auto e = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(table + lo));
+    const auto valid = _mm256_cmpeq_epi32(_mm256_min_epu32(e, next), e);
+    const auto mask = static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(valid)));
+    if (mask) {
+      auto d = _mm256_sub_epi32(next, e);
+      d = _mm256_min_epu32(d, _mm256_permute2x128_si256(d, d, 1));
+      d = _mm256_min_epu32(d, _mm256_shuffle_epi32(d, _MM_SHUFFLE(1, 0, 3, 2)));
+      key = _mm256_min_epu32(d, _mm256_shuffle_epi32(d, _MM_SHUFFLE(2, 3, 0, 1)));
+      return lo + std::popcount(mask) - 1;
+    }
+    lo = std::max(0, lo - 8);
+  }
+}
+
+#else
 // Largest j in [0, top] with table[j] <= value. Preconditions: table is non-decreasing over
 // [0, max(top + 1, 7)], table[0] <= value and table[top + 1] > value. Scans 8-entry windows downward
 // from top, so a decrement below 8 costs one compare and one well-predicted branch.
 [[nodiscard]] inline int monotone_floor8(const std::uint32_t* table, int top, std::uint32_t value) noexcept {
   int lo = std::max(0, top - 7);
-#if defined(OPUSCPP_SIMD_AVX2)
-  const auto bias = _mm256_set1_epi32(INT32_MIN);
-  const auto key = _mm256_xor_si256(_mm256_set1_epi32(static_cast<std::int32_t>(value)), bias);
-  for (;;) {
-    const auto entries = _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(table + lo)), bias);
-    const auto above = static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(entries, key))));
-    if (above != 0xffU)
-      return lo + 7 - std::popcount(above);
-    lo = std::max(0, lo - 8);
-  }
-#else
   const auto key = vdupq_n_u32(value);
   for (;;) {
     const auto low = vreinterpretq_s32_u32(vcleq_u32(vld1q_u32(table + lo), key));
@@ -308,8 +322,8 @@ inline bool finite_samples(const float* input, int count) noexcept {
       return lo + below - 1;
     lo = std::max(0, lo - 8);
   }
-#endif
 }
+#endif
 
 namespace nsq {
 #if defined(OPUSCPP_SIMD_AVX2)

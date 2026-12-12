@@ -5810,12 +5810,25 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
     int sign;
 #if defined(OPUSCPP_HAS_SIMD)
     if (n <= 8 || k >= n) {
+#if defined(OPUSCPP_SIMD_AVX2)
+      auto key = opuscpp_simd::pvq_key(index);
+      do {
+        const int k1 = k;
+        k = opuscpp_simd::pvq_floor8(celt_pvq_row(static_cast<unsigned>(n)), k, key, sign);
+        const auto value = static_cast<opus_int16>((k1 - k + sign) ^ sign);
+        out[position++] = value;
+        yy += static_cast<opus_uint32>(value * value);
+      } while (--n > 3 && (n <= 8 || k >= n));
+      index = opuscpp_simd::pvq_index(key);
+      continue;
+#else
       const auto* row = celt_pvq_row(static_cast<unsigned>(n));
       const auto threshold = row[k + 1];
       sign = -(index >= threshold);
       index = index < threshold ? index : index - threshold;
       k = opuscpp_simd::monotone_floor8(row, k, index);
       p = row[k];
+#endif
 #else
     if (k >= n) {
       const auto* row = celt_pvq_row(static_cast<unsigned>(n));
