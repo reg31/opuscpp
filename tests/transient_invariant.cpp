@@ -201,7 +201,9 @@ static bool check_late_attack() {
 static bool check_upper_stereo() {
   using profile = celt_upper_stereo;
   std::array<float, 2 * kBands> levels{}, history{};
-  const auto classify = [&] { return celt_upper_profile(levels.data(), history.data()); };
+  const auto classify = [&] {
+    return celt_upper_profile(levels.data(), history.data());
+  };
   levels.fill(2.f);
   if (classify() != profile::ordinary)
     return false;
