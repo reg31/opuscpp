@@ -7438,6 +7438,17 @@ static double haar_l1_metric(celt_norm* output, const celt_norm* input, int N0, 
   return l1_metric(output + summed, N0 * stride - summed, LM, bias, side_input != nullptr ? side_output + summed : nullptr, L1, side_L1);
 }
 
+static bool celt_pair_late_attack(const CeltEncoderInternal& encoder, const celt_norm* spectrum, int end, int blocks) {
+  if (!encoder.peak_hold || blocks < 4 || end < 1 || encoder.lastCodedBands < end - 1)
+    return false;
+  float tail = 0.f;
+  for (int i = eband5ms[end - 1] * blocks; i < eband5ms[end] * blocks; i += blocks) {
+    const auto* pair = spectrum + i + blocks - 2;
+    tail += pair[0] * pair[0] + pair[1] * pair[1];
+  }
+  return tail > .9f;
+}
+
 static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X, int N0, int LM, opus_val16 tf_estimate, int tf_chan, int coupled_end, const celt_ener* bandE, int intensity_start) {
   const opus_val16 bias = .04f * std::max(-.25f, .5f - tf_estimate);
   std::array<int, celt_default_nb_ebands> path0, path1;
@@ -9056,7 +9067,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const int analyzed_dual_stereo = C == 2 && LM != 0 ? stereo_analysis_tf(X, LM, N, analyzed_intensity, 0, no_tf_change.data()) : 0;
   const bool shared_stereo = C == 2 && empty_channel[0] == empty_channel[1] && !common_source;
   int tf_select = 0;
-  if (enable_tf_analysis) {
+  if (enable_tf_analysis && celt_pair_late_attack(*st, X, end, shortBlocks)) {
+    tf_select = 1;
+    std::fill_n(tf_res.data(), end, 0);
+  } else if (enable_tf_analysis) {
     tf_select = tf_analysis(end, isTransient, tf_res.data(), X, N, LM, tf_estimate, tf_chan, shared_stereo && analyzed_dual_stereo == 0 ? analyzed_intensity : 0, bandE, shared_stereo ? analyzed_intensity : -1);
   } else if (hybrid && effectiveBytes < 15 && st->silk_info.signalType != 2) {
     std::fill_n(tf_res.data(), static_cast<std::size_t>(end), weak_transient || preserve_hybrid_tf_time_support ? 1 : 0);

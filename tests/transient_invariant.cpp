@@ -168,7 +168,39 @@ static bool check_peak_allocation() {
   return step() && !encoder.peak_hold && !offsets[0];
 }
 
+static bool check_late_attack() {
+  CeltEncoderInternal encoder{};
+  encoder.peak_hold = 8;
+  encoder.lastCodedBands = kBands - 1;
+  for (const int blocks : {4, 8}) {
+    std::array<celt_norm, kFrame> spectrum{};
+    const auto select = [&] { return celt_pair_late_attack(encoder, spectrum.data(), kBands, blocks); };
+    const int end = eband5ms[kBands] * blocks;
+    spectrum[end - 3] = 1.f;
+    if (select())
+      return false;
+    spectrum[end - 3] = 0.f;
+    spectrum[end - 2] = .6f;
+    spectrum[end - 1 - blocks] = .8f;
+    if (!select())
+      return false;
+    encoder.lastCodedBands = kBands - 2;
+    if (select())
+      return false;
+    encoder.lastCodedBands = kBands - 1;
+    encoder.peak_hold = 0;
+    if (select())
+      return false;
+    encoder.peak_hold = 8;
+  }
+  return !celt_pair_late_attack(encoder, nullptr, kBands, 2);
+}
+
 int main() {
+  if (!check_late_attack()) {
+    std::fprintf(stderr, "late attack pairing invariant failed\n");
+    return 1;
+  }
   if (!check_peak_allocation()) {
     std::fprintf(stderr, "peak allocation invariant failed\n");
     return 1;
