@@ -770,6 +770,7 @@ static void classical_leak_get_info(classical_leak_state* s, classical_leak_info
 struct CeltEncoderInternal {
   opus_uint8 channels, stream_channels, complexity, upsample, start, end;
   bool prefilter_history_valid = false;
+  opus_uint8 peak_hold = 0;
   opus_int32 bitrate, midrate_quality_boost_bps;
   bool vbr, constrained_vbr;
   opus_uint8 lsb_depth, loss_rate;
@@ -7714,7 +7715,7 @@ struct IntraAdjPairInput {
 
 static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes, bool allow_coarse_rd, const IntraAdjPairInput* adj_pair = nullptr);
 
-static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr) {
+static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr) {
   constexpr int nbEBands = celt_default_nb_ebands;
   const int start = st->start;
   const int end = st->end;
@@ -7725,6 +7726,7 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
   std::array<celt_glog, celt_default_nb_ebands> noise_floor;
   zero_n_items(offsets, static_cast<std::size_t>(nbEBands));
   celt_glog maxDepth = -(31.9f);
+  int saturated_peaks = 0;
   const bool analyze_followers = effectiveBytes >= (30 + 5 * LM) || st->lowrate_refinement;
   for (i = 0; i < end; i++) {
     noise_floor[i] = celt_noise_floor_base[i] + (9 - st->lsb_depth);
@@ -7812,7 +7814,10 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
           const celt_glog bracket =
               ((right_center - center) * bandLogE[i - 1] + (center - left_center) * bandLogE[i + 1]) /
               (right_center - left_center);
-          follower[i] = std::max(follower[i], std::max(0.f, bandLogE[i] - bracket));
+          const float peak = bandLogE[i] - bracket;
+          if (peak >= 4.f && source_energy && source_energy[i] < source_energy[0])
+            ++saturated_peaks;
+          follower[i] = std::max(follower[i], peak);
         }
       }
       follower[i] = std::min(follower[i], 4.0f);
@@ -7877,6 +7882,26 @@ static inline celt_glog dynalloc_analysis(const CeltEncoderInternal* st, const c
     if (give >= 0) {
       --offsets[take];
       ++offsets[give];
+    }
+  }
+  if (start != 0 || st->channels != 1 || !source_energy)
+    st->peak_hold = 0;
+  else if (saturated_peaks >= 2)
+    st->peak_hold = 64;
+  else if (st->peak_hold)
+    st->peak_hold = std::max(0, st->peak_hold - (1 << LM));
+  if (st->peak_hold) {
+    constexpr int max_steps = 5;
+    const auto quantum = [LM](int band) {
+      const int width = (eband5ms[band + 1] - eband5ms[band]) << LM;
+      return std::min(width << 3, std::max(6 << 3, width));
+    };
+    for (int band = end - 1; band > 0 && offsets[0] < max_steps; --band) {
+      if (offsets[band] <= 1 || quantum(band) != quantum(0) || source_energy[band] >= source_energy[0])
+        continue;
+      const int steps = std::min(max_steps - offsets[0], offsets[band] - 1);
+      offsets[band] -= steps;
+      offsets[0] += steps;
     }
   }
   *tot_boost_ = tot_boost;
@@ -8809,6 +8834,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                                             toneishness, &transient_mask);
     }
     const bool prefilter_history_valid = st->prefilter_history_valid;
+    if (!prefilter_history_valid || silence)
+      st->peak_hold = 0;
     prefilter = celt_encode_prefilter(st, in, prefilter_mem, enc, N, nbAvailableBytes, total_bits, tell, silence, tone_frequency,
                                       toneishness, tf_estimate, input_metrics.abs_sum, freq);
     st->prefilter_history_valid = true;
