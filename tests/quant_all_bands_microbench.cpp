@@ -75,6 +75,21 @@ void check_three_dimensions() {
   }
 }
 
+void check_rotation_coefficients() {
+  for (int n = 4; n <= 32; n += 4) {
+    for (int k = 1; 2 * k < n; ++k) {
+      for (int spread = 1; spread <= 3; ++spread) {
+        celt_rotation_cache cache{};
+        std::array<float, 32> values{};
+        exp_rotation(values.data(), n, 1, 1, k, spread, &cache);
+        const auto angle = celt_rotation_angle(n, k, spread);
+        if (cache.c != static_cast<float>(std::cos(angle)) || cache.s != static_cast<float>(std::sin(angle)))
+          throw std::runtime_error("CELT rotation coefficient mismatch");
+      }
+    }
+  }
+}
+
 void check_cwrs_roundtrip() {
   const auto has_entry = [](int dimensions, int pulses) {
     const auto row = static_cast<unsigned>(std::min(dimensions, pulses));
@@ -95,6 +110,11 @@ void check_cwrs_roundtrip() {
         const int k = q < 8 ? q : (8 + (q & 7)) << ((q >> 3) - 1);
         if (!has_entry(n, k) || !has_entry(n, k + 1))
           throw std::runtime_error("CWRS packed bounds failed: n=" + std::to_string(n) + " k=" + std::to_string(k));
+
+        const bool by_pulses = n >= static_cast<int>(celt_pvq_table_row_count);
+        const auto row = static_cast<unsigned>(by_pulses ? k + 1 : n);
+        if (row >= celt_pvq_table_row_count || (by_pulses ? n : k + 1) > celt_pvq_fast_row_max_columns[row])
+          throw std::runtime_error("CWRS direct rank bounds failed");
 
         const auto total = static_cast<std::uint64_t>(celt_pvq_u_entry(n, k)) + celt_pvq_u_entry(n, k + 1);
         if (total < 2 || total > std::numeric_limits<opus_uint32>::max())
@@ -213,6 +233,7 @@ void prepare_case(const QuantCase& test, int LM, std::vector<celt_norm>& source,
 int main() {
   try {
     check_three_dimensions();
+    check_rotation_coefficients();
     check_cwrs_roundtrip();
     const std::array cases{
         QuantCase{"mono-mid", 1, 6},

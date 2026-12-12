@@ -5883,8 +5883,55 @@ static void exp_rotation1(celt_norm* X, int len, int stride, opus_val16 c, opus_
   }
 }
 
+constexpr auto celt_sine(double angle) noexcept -> double {
+  constexpr double pi = 3.14159265358979323846264338327950288;
+  constexpr double two_pi = 2.0 * pi;
+  while (angle > pi) {
+    angle -= two_pi;
+  }
+  while (angle < -pi) {
+    angle += two_pi;
+  }
+  if (angle > pi / 2.0) {
+    angle = pi - angle;
+  } else if (angle < -pi / 2.0) {
+    angle = -pi - angle;
+  }
+  const double squared = angle * angle;
+  double term = angle;
+  double result = angle;
+  for (int index = 1; index < 12; ++index) {
+    term *= -squared / static_cast<double>((index * 2) * (index * 2 + 1));
+    result += term;
+  }
+  return result;
+}
+
+constexpr auto celt_cosine(double angle) noexcept -> double {
+  constexpr double half_pi = 1.57079632679489661923132169163975144;
+  return celt_sine(half_pi + angle);
+}
+
+static constexpr double celt_rotation_angle(int len, int pulses, int spread) noexcept {
+  constexpr std::array<int, 3> factors{15, 10, 5};
+  const auto gain = static_cast<float>(len) / static_cast<float>(len + factors[spread - 1] * pulses);
+  return (.5 * 3.1415926535897931) * (.5f * gain * gain);
+}
+
+static constexpr auto celt_rotation_coefficients = [] consteval {
+  std::array<std::array<std::array<float, 2>, 64>, 3> table{};
+  for (int spread = 1; spread <= 3; ++spread) {
+    for (int n = 1; n <= 8; ++n) {
+      for (int k = 1; k < 2 * n; ++k) {
+        const double angle = celt_rotation_angle(4 * n, k, spread);
+        table[spread - 1][(n - 1) * (n - 1) + k - 1] = {static_cast<float>(celt_cosine(angle)), static_cast<float>(celt_sine(angle))};
+      }
+    }
+  }
+  return table;
+}();
+
 static void exp_rotation(celt_norm* X, int len, int dir, int stride, int K, int spread, celt_rotation_cache* cache = nullptr) {
-  constexpr std::array<opus_uint8, 3> SPREAD_FACTOR{15, 10, 5};
   if (2 * K >= len || spread == 0) {
     return;
   }
@@ -5894,9 +5941,14 @@ static void exp_rotation(celt_norm* X, int len, int dir, int stride, int K, int 
   if (cache != nullptr && cache->key == key) {
     entry = *cache;
   } else {
-    const auto gain = static_cast<opus_val16>(static_cast<opus_val32>(len) / static_cast<opus_val32>(len + SPREAD_FACTOR[spread - 1] * K));
-    const auto angle = (.5f * 3.1415926535897931) * static_cast<opus_val16>(.5f * gain * gain);
-    entry = {key, static_cast<opus_val16>(std::cos(angle)), static_cast<opus_val16>(std::sin(angle)), 0};
+    if (len <= 32 && len % 4 == 0 && K > 0) {
+      const int row = len / 4 - 1;
+      const auto& pair = celt_rotation_coefficients[spread - 1][row * row + K - 1];
+      entry = {key, pair[0], pair[1], 0};
+    } else {
+      const double angle = celt_rotation_angle(len, K, spread);
+      entry = {key, static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle)), 0};
+    }
     if (len >= 8 * stride) {
       entry.stride2 = 1;
       for (; (entry.stride2 * entry.stride2 + entry.stride2) * stride + (stride >> 2) < len; ++entry.stride2) {}
@@ -5905,7 +5957,8 @@ static void exp_rotation(celt_norm* X, int len, int dir, int stride, int K, int 
       *cache = entry;
   }
   const opus_val16 c = entry.c, s = entry.s;
-  len = celt_udiv(len, stride);
+  if (stride != 1)
+    len = celt_udiv(len, stride);
   for (int i = 0; i < stride; ++i) {
     auto* x = X + i * len;
     if (dir < 0) {
@@ -6119,17 +6172,25 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
       iy[receiver] += 2 * moved;
     }
   }
-  const int last = iy[N - 1];
-  int k = last >> 1;
-  opus_uint32 index = k ? last & 1 : 0;
-  for (int j = N - 2; j >= 0; --j) {
-    const int packed = iy[j];
-    index += celt_pvq_u_entry(N - j, k);
-    k += packed >> 1;
-    const bool negative = (packed > 1) & (packed & 1);
-    index += celt_pvq_u_entry(N - j, k + 1) * static_cast<unsigned>(negative);
-  }
-  return index;
+  const auto rank = [&]<bool by_pulses>() {
+    const int last = iy[N - 1];
+    int k = last >> 1;
+    opus_uint32 index = k ? last & 1 : 0;
+    for (int j = N - 2; j >= 0; --j) {
+      const int packed = iy[j];
+      const int before = k;
+      k += packed >> 1;
+      const unsigned negative = (packed > 1) & (packed & 1);
+      if constexpr (by_pulses) {
+        index += celt_pvq_row(before)[N - j] + celt_pvq_row(k + 1)[N - j] * negative;
+      } else {
+        const auto* row = celt_pvq_row(N - j);
+        index += row[before] + row[k + 1] * negative;
+      }
+    }
+    return index;
+  };
+  return N < static_cast<int>(celt_pvq_table_row_count) ? rank.template operator()<false>() : rank.template operator()<true>();
 }
 
 static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
@@ -11439,35 +11500,6 @@ static int hybrid_celt_funding_reserve(int LM, int channels, int end, int nomina
   const int target_frac = std::max((nominal_bits + 150) * 8, 50 * 8);
   const int additional_frac = metadata_bits * 8 + std::max(boost_frac + (37 + 16) * 8, target_frac + 32);
   return ((additional_frac + 63) / 64 + 1) * 8;
-}
-
-constexpr auto celt_sine(double angle) noexcept -> double {
-  constexpr double pi = 3.14159265358979323846264338327950288;
-  constexpr double two_pi = 2.0 * pi;
-  while (angle > pi) {
-    angle -= two_pi;
-  }
-  while (angle < -pi) {
-    angle += two_pi;
-  }
-  if (angle > pi / 2.0) {
-    angle = pi - angle;
-  } else if (angle < -pi / 2.0) {
-    angle = -pi - angle;
-  }
-  const double squared = angle * angle;
-  double term = angle;
-  double result = angle;
-  for (int index = 1; index < 12; ++index) {
-    term *= -squared / static_cast<double>((index * 2) * (index * 2 + 1));
-    result += term;
-  }
-  return result;
-}
-
-constexpr auto celt_cosine(double angle) noexcept -> double {
-  constexpr double half_pi = 1.57079632679489661923132169163975144;
-  return celt_sine(half_pi + angle);
 }
 
 static bool celt_track_wide_noise(CeltEncoderInternal& st, const celt_ener* energy, const celt_glog* log_energy, const celt_glog* previous, int LM) noexcept {
