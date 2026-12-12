@@ -2662,7 +2662,7 @@ struct OpusEncoder {
       lightweight_music_score_Q7, lightweight_vad_score_Q7, lightweight_analysis_frames;
   int lightweight_harmonic_music_Q7, lightweight_high_z_tonal_Q7, audio_preprocess_mode, audio_preprocess_hold;
   int centred_harmonic_music_Q7;
-  bool centred_counter_evidence, harmonic_lower_arm, plucked_lower_arm;
+  bool centred_counter_evidence, harmonic_lower_arm, plucked_lower_arm, low_tone_music;
   int preprocess_filter_state;
   StereoWidthState width_mem;
   opus_val32 peak_signal_energy;
@@ -3169,6 +3169,18 @@ static void update_voip_noise_confidence(OpusEncoder* st, const frame_activity_m
   return leaks(el, er) || leaks(er, el);
 }
 
+[[nodiscard]] static bool sustained_low_tones(const classical_leak_state& history, bool held) noexcept {
+  if (!history.out_info.valid || history.count < 8 || history.prev_tonality < .125f)
+    return false;
+  const int first_upper_band = held ? 7 : 4;
+  float low = 0.f, high = 0.f;
+  for (int i = 0; i < first_upper_band; ++i)
+    low += history.meanE[i];
+  for (int i = first_upper_band; i < std::ssize(history.meanE); ++i)
+    high += history.meanE[i];
+  return high < (held ? 1e-3f : 1e-6f) * low;
+}
+
 [[nodiscard]] static opus_int32 quality_mode_threshold(int voice_weight, opus_val16 stereo_width, bool voip_style, int prev_mode) noexcept {
   const auto mode_voice =
       static_cast<opus_int32>((1.0f - stereo_width) * mono_voice_mode_threshold + stereo_width * stereo_voice_mode_threshold);
@@ -3555,6 +3567,8 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   const bool plucked_lower_arm_held = st->plucked_lower_arm && st->prev_mode == opus_mode_celt_only;
   st->harmonic_lower_arm = false;
   st->plucked_lower_arm = false;
+  const bool held_tone = st->low_tone_music && st->prev_mode == opus_mode_celt_only;
+  st->low_tone_music = false;
   if (!st->use_vbr) {
     const opus_int32 cbr_budget_bytes = (bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate) + 4) / 8;
     const auto cbr_bytes = std::min(cbr_budget_bytes, max_data_bytes);
@@ -3633,7 +3647,11 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   if (st->application == OPUS_APPLICATION_RESTRICTED_LOWDELAY) {
     st->mode = opus_mode_celt_only;
   } else {
-    const auto threshold = quality_mode_threshold(mode_voice_weight, stereo_width, voip_style, st->prev_mode);
+    st->low_tone_music = voip_style && st->channels == 1 && !st->silk_mode.useInBandFEC && !st->use_dtx &&
+                         !frame_metrics.is_silence && frame_metrics.mono_diff_ratio < .025f &&
+                         sustained_low_tones(st->classical_leak, held_tone);
+    const auto threshold = quality_mode_threshold(st->low_tone_music ? 0 : mode_voice_weight, stereo_width,
+                                                  voip_style && !st->low_tone_music, st->prev_mode);
     st->mode = (equiv_rate >= threshold) ? opus_mode_celt_only : opus_mode_silk_only;
     threshold_requested_silk = st->mode == opus_mode_silk_only;
     const bool mature = st->lightweight_analysis_frames >= audio_preprocess_warmup_frames;
@@ -3749,7 +3767,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   };
   if (st->mode == opus_mode_celt_only) {
     st->auto_bandwidth = select_auto_bandwidth(equiv_rate);
-    st->bandwidth = celt_bandwidth(st->auto_bandwidth, equiv_rate);
+    st->bandwidth = st->low_tone_music ? 1101 : celt_bandwidth(st->auto_bandwidth, equiv_rate);
     st->silk_mode.LBRR_coded = 0;
   } else {
     const bool inherited_bandwidth = !first && !st->silk_mode.allowBandwidthSwitch;
