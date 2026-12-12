@@ -81,6 +81,42 @@ double run_clean_frames(voice_conditioning_channel& state, int frames, std::vect
 }
 
 int main() {
+  for (int rate : {8000, 12000, 16000, 24000, 48000}) {
+    for (int quarters : {1, 2, 4, 8, 16, 24}) {
+      const int n = rate * quarters / 400;
+      std::vector<float> input(n), output(n);
+      for (int freq : {50, 60, 120}) {
+        for (float harmonic : {0.f, .35f}) {
+          voice_hum_filter filter{};
+          const bool hum = freq < 100 && harmonic > 0.f;
+          double before = 0, after = 0;
+          int changed = 0;
+          for (int frame = 0; frame * n < rate; ++frame) {
+            for (int i = 0; i < n; ++i) {
+              const float phase = (2.f * test_pi * freq / rate) * (frame * n + i);
+              input[i] = .1f * (std::sin(phase) + harmonic * std::sin(2.f * phase));
+            }
+            output = input;
+            suppress_voice_hum(filter, input.data(), output.data(), n, rate);
+            changed += input != output;
+            if (frame * n >= rate / 2) {
+              for (int i = 0; i < n; ++i) {
+                before += input[i] * input[i];
+                after += output[i] * output[i];
+              }
+            }
+          }
+          CHECK(hum ? after < .04 * before : changed == 0, "suppress harmonic hum and preserve single tones and voice fundamentals");
+          std::fill(input.begin(), input.end(), 0.f);
+          for (int i = 0; i < rate; i += n) {
+            output = input;
+            suppress_voice_hum(filter, input.data(), output.data(), n, rate);
+          }
+          CHECK(!filter.held, "release the notches after hum ends");
+        }
+      }
+    }
+  }
 
   {
     voice_conditioning_channel normal, provisional;

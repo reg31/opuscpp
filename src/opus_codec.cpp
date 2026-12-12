@@ -2606,6 +2606,13 @@ static void reset_voice_denoise_state(VoiceDenoiseState& state) noexcept {
   state = {.gain = {1, 1, 1}, .target_gain = {1, 1, 1}};
 }
 
+struct voice_hum_filter {
+  std::array<float, 40> means;
+  int used, partial, held;
+  float sum, hz;
+  std::array<std::array<float, 2>, 2> memory;
+};
+
 struct voice_conditioning_channel {
   opus_val32 raw_dc_memory, hp_dc_memory;
   opus_val32 cond_lf_state, cond_dc_state, cond_score, cond_mix;
@@ -2649,6 +2656,7 @@ struct OpusEncoder {
   opus_val32 peak_signal_energy;
   opus_int32 rate_servo_bits;
   std::array<voice_conditioning_channel, 2> conditioning;
+  voice_hum_filter hum;
   opus_uint32 rangeFinal;
   int nb_no_activity_ms_Q1;
   bool previous_frame_omitted;
@@ -4038,6 +4046,107 @@ static void update_voice_conditioning(voice_conditioning_channel& state, const o
   }
 }
 
+static float voice_hum_frequency(std::span<const float> x) {
+  float energy = 0.f, slope = 0.f;
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    energy += x[i] * x[i];
+    if (i > 0)
+      slope += (x[i] - x[i - 1]) * (x[i] - x[i - 1]);
+  }
+  if (energy < 1e-5f || slope > .28f * energy || slope < .06f * energy)
+    return 0.f;
+  float hz;
+  if (x.size() == 20) {
+    std::array<float, 12> smooth{};
+    for (int i = 0; i < 12; ++i)
+      for (int j = 0; j < 9; ++j)
+        smooth[i] += x[i + j];
+    float dot = 0.f, norm = 0.f;
+    for (int i = 1; i < 11; ++i) {
+      dot += (smooth[i - 1] + smooth[i + 1]) * smooth[i];
+      norm += smooth[i] * smooth[i];
+    }
+    if (!(dot > 1.83f * norm && dot < 1.92f * norm))
+      return 0.f;
+    hz = std::acos(dot / (2.f * norm)) * (500.f / std::numbers::pi_v<float>);
+  } else {
+    std::array<float, 11> error{};
+    for (int lag = 14; lag <= 24; ++lag) {
+      for (int i = lag; i < 40; ++i) {
+        const float d = x[i] - x[i - lag];
+        error[lag - 14] += d * d;
+      }
+      error[lag - 14] /= 40 - lag;
+    }
+    const auto i = std::min_element(error.begin(), error.end()) - error.begin();
+    if (i == 0 || i == 10 || error[i] > .0015f * energy)
+      return 0.f;
+    const float a = error[i - 1], b = error[i], c = error[i + 1];
+    const float lag = 14.f + i + .5f * (a - c) / (a + c - 2.f * b);
+    hz = 1000.f / lag;
+  }
+  if (!(hz >= 45.f && hz <= 65.f))
+    return 0.f;
+  const float half = 500.f / hz;
+  const int offset = static_cast<int>(half);
+  const float frac = half - offset;
+  float even = 0.f;
+  for (std::size_t i = offset + 1; i < x.size(); ++i) {
+    const float v = x[i] + std::lerp(x[i - offset], x[i - offset - 1], frac);
+    even += v * v;
+  }
+  return even > .06f * energy && even < .85f * energy ? hz : 0.f;
+}
+
+static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float* out, int len, int rate) {
+  const bool starting = filter.held == 0;
+  const int step = rate / 1000;
+  for (int i = 0; i < len;) {
+    const int n = std::min(len - i, step - filter.partial);
+    for (int j = 0; j < n; ++j)
+      filter.sum += pcm[i++];
+    filter.partial += n;
+    if (filter.partial != step)
+      break;
+    filter.means[filter.used++] = filter.sum / step;
+    filter.sum = 0.f;
+    filter.partial = 0;
+    if (filter.used == 20 || filter.used == 40) {
+      const float hz = voice_hum_frequency(std::span{filter.means}.first(filter.used));
+      if (hz > 0.f && (filter.used == 20 || std::abs(filter.hz - hz) < 3.f)) {
+        filter.hz = hz;
+        filter.held = filter.used == 20 ? 20 : 600;
+      } else if (!filter.held) {
+        filter.hz = hz;
+      } else {
+        filter.held -= 20;
+        if (filter.held == 0) {
+          filter.memory = {};
+          filter.hz = 0.f;
+        }
+      }
+      if (filter.used == 40) {
+        std::copy_n(filter.means.begin() + 20, 20, filter.means.begin());
+        filter.used = 20;
+      }
+    }
+  }
+  if (!filter.held)
+    return;
+  for (int h = 0; h < 2; ++h) {
+    auto& [s1, s2] = filter.memory[h];
+    const float g = std::tan(std::numbers::pi_v<float> * (h + 1) * filter.hz / rate);
+    const float k = starting ? .18f : .05f;
+    const float a = 1.f / (1.f + g * (g + k));
+    for (int i = 0; i < len; ++i) {
+      const float v = a * (s1 + g * (out[i] - s2));
+      s1 = 2.f * v - s1;
+      s2 += (2.f * g) * v;
+      out[i] -= k * v;
+    }
+  }
+}
+
 static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const opus_res* pcm, opus_res* frame_pcm, int frame_size, const frame_activity_metrics& frame_metrics) {
   const voice_conditioning_coefficients coefficients{st->Fs};
   const int hp_freq_smth1 = st->mode == opus_mode_celt_only ? silk_log_60_q15 : silk_encoder_channel_states(silk_enc)[0].sCmn.variable_HP_smth1_Q15;
@@ -4099,6 +4208,12 @@ static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const op
     state.raw_dc_memory = zero_tiny_float_mem(raw_memory);
     state.hp_dc_memory = zero_tiny_float_mem(hp_memory);
     state.cond_mix = state.cond_score;
+  }
+  if (stride == 1) {
+    if (!frame_metrics.is_silence)
+      suppress_voice_hum(st->hum, pcm, frame_pcm, frame_size, st->Fs);
+    else if (st->hum.used || st->hum.partial)
+      st->hum = {};
   }
   if (st->channels != 1 || st->voice_denoise == nullptr) {
     return false;
