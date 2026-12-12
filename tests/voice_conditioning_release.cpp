@@ -91,7 +91,9 @@ int main() {
         previous = correlation * previous + (static_cast<int>(seed >> 16) - 32768) * 1e-6f;
         sample = previous;
       }
-      const auto detected = [&] { return steady_colored_noise(signal.data(), test_frame, measure_frame_activity(signal.data(), test_frame, 1, 16)); };
+      const auto detected = [&] {
+        return steady_colored_noise(signal.data(), test_frame, measure_frame_activity(signal.data(), test_frame, 1, 16));
+      };
       CHECK(detected() == (correlation > 0), "separate steady colored noise from white noise");
       std::fill_n(signal.begin(), test_frame / 4, 0.f);
       CHECK(!detected(), "a noise onset is not stationary");
