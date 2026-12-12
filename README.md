@@ -68,15 +68,15 @@ Both builds use `-O2 -DNDEBUG`. The official Opus build enables x86 intrinsics. 
 
 | Bitrate | AUDIO encode speed vs official | AUDIO decode speed vs official | PESQ-style delta | ViSQOL-style delta | opuscpp effective bitrate | official Opus effective bitrate |
 |---:|---:|---:|---:|---:|---:|---:|
-| 16&nbsp;kbps | 1.154x | 2.228x | +0.5554 | +0.3132 | 16.771 kbps | 17.065 kbps |
-| 24&nbsp;kbps | 1.276x | 1.561x | +0.6136 | +0.1478 | 25.103 kbps | 25.229 kbps |
-| 32&nbsp;kbps | 1.271x | 1.595x | +0.5224 | +0.0940 | 33.603 kbps | 33.613 kbps |
-| 48&nbsp;kbps | 1.218x | 1.527x | +0.6600 | +0.0649 | 48.457 kbps | 48.560 kbps |
-| 64&nbsp;kbps | 1.220x | 1.461x | +0.6615 | +0.0497 | 64.485 kbps | 64.613 kbps |
-| 96&nbsp;kbps | 1.259x | 1.454x | +0.3992 | +0.0383 | 96.408 kbps | 96.697 kbps |
-| 128&nbsp;kbps | 1.306x | 1.390x | +0.2713 | +0.0293 | 128.407 kbps | 128.759 kbps |
-| 192&nbsp;kbps | 1.248x | 1.373x | +0.0754 | +0.0182 | 192.404 kbps | 192.900 kbps |
-| 256&nbsp;kbps | 1.218x | 1.364x | +0.0359 | +0.0139 | 256.400 kbps | 256.737 kbps |
+| 16&nbsp;kbps | 1.190x | 2.420x | +0.5554 | +0.3132 | 16.771 kbps | 17.065 kbps |
+| 24&nbsp;kbps | 1.197x | 1.558x | +0.6136 | +0.1478 | 25.103 kbps | 25.229 kbps |
+| 32&nbsp;kbps | 1.242x | 1.648x | +0.5224 | +0.0940 | 33.603 kbps | 33.613 kbps |
+| 48&nbsp;kbps | 1.225x | 1.567x | +0.6600 | +0.0649 | 48.457 kbps | 48.560 kbps |
+| 64&nbsp;kbps | 1.238x | 1.547x | +0.6615 | +0.0497 | 64.485 kbps | 64.613 kbps |
+| 96&nbsp;kbps | 1.241x | 1.484x | +0.3992 | +0.0383 | 96.408 kbps | 96.697 kbps |
+| 128&nbsp;kbps | 1.328x | 1.467x | +0.2713 | +0.0293 | 128.407 kbps | 128.759 kbps |
+| 192&nbsp;kbps | 1.274x | 1.400x | +0.0754 | +0.0182 | 192.404 kbps | 192.900 kbps |
+| 256&nbsp;kbps | 1.244x | 1.411x | +0.0359 | +0.0139 | 256.400 kbps | 256.737 kbps |
 
 VOIP mono speech-like quality spot check (phase-integrated voiced/formant fixture with 30 dB breath-noise SNR):
 
@@ -98,10 +98,10 @@ Memory uses 256 instances per group across three fresh processes with FEC and de
 
 | State | opuscpp | official Opus | Difference |
 |---:|---:|---:|---:|
-| Encoder mono | 21,712 B | 31,824 B | -31.8% |
+| Encoder mono | 21,616 B | 31,888 B | -32.2% |
 | Encoder stereo | 32,448 B | 48,880 B | -33.6% |
-| Decoder mono | 10,608 B | 18,336 B | -42.1% |
-| Decoder stereo | 18,272 B | 27,392 B | -33.3% |
+| Decoder mono | 10,624 B | 18,368 B | -42.2% |
+| Decoder stereo | 18,288 B | 27,296 B | -33.0% |
 
 ## Compatibility coverage
 

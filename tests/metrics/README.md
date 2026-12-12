@@ -8,8 +8,8 @@ These benchmarks compare Opuscpp with official Opus.
 
 | Suite | Cases | Fields | Below official |
 |---|---:|---:|---:|
-| Matrix | 498 | 12 | 562 |
-| Publication | 806 | 12 | 444 |
+| Matrix | 498 | 12 | 538 |
+| Publication | 806 | 12 | 373 |
 
 | Metric | Better direction | Below official / 498 matrix cases | Below official / 806 publication cases |
 |---|---|---:|---:|
@@ -18,12 +18,12 @@ These benchmarks compare Opuscpp with official Opus.
 | rms_error | Lower | 23 | 7 |
 | mean_abs_error | Lower | 15 | 6 |
 | pesq_style | Higher | 23 | 5 |
-| visqol_style | Higher | 47 | 27 |
+| visqol_style | Higher | 43 | 22 |
 | logband_corr | Higher | 41 | 26 |
-| logband_error | Lower | 48 | 31 |
-| celt_quality | Higher | 76 | 77 |
-| celt_masked_error | Lower | 76 | 77 |
-| celt_highband_error | Lower | 145 | 162 |
+| logband_error | Lower | 42 | 22 |
+| celt_quality | Higher | 71 | 54 |
+| celt_masked_error | Lower | 71 | 54 |
+| celt_highband_error | Lower | 141 | 151 |
 | stereo_width_error | Lower | 20 | 12 |
 
 In the retained scalar S17 checkpoint, music EOF quality met the frozen tolerance in 107/108 fields across 9 rates. Music16 high-band error retained its pre-audit miss. Each 60-second stereo clip uses one 20 ms drain. [Music EOF quality and payload rates](quality_run_metadata.json).
@@ -34,12 +34,12 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Workload | Encode ratios | Decode ratios |
 |---|---:|---:|
-| AUDIO | 1.15x to 1.31x | 1.36x to 2.23x |
-| Speech and FEC60 | 1.01x to 1.41x | 1.60x to 2.04x |
+| AUDIO | 1.19x to 1.33x | 1.40x to 2.42x |
+| Speech and FEC60 | 1.11x to 1.39x | 1.55x to 2.07x |
 
 [Durations, ratios and payload rates](speed_vs_official_intrinsics_60s.csv) · [Encode](encode_speed_vs_official.csv) · [Decode](decode_speed_vs_official.csv) · [Speech and FEC60 data](voice_speed_vs_official.csv).
 
-Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.076x for Hazel and 1.104x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
+Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.096x for Hazel and 1.085x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
 
 The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% decoder CPU time across the two link orders, compared with the source before the stride-4 refinement. These values are historical. [Native recheck and control](speed_run_metadata.json).
 
@@ -49,14 +49,14 @@ The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% de
 
 | State | Private bytes/instance | Working-set bytes/instance | Official API bytes |
 |---|---:|---:|---:|
-| current_encoder_ch1 | 21712 | 21968 | Not exposed |
-| official_encoder_ch1 | 31824 | 31840 | 31668 |
-| current_decoder_ch1 | 10608 | 10096 | Not exposed |
-| official_decoder_ch1 | 18336 | 18528 | 18468 |
+| current_encoder_ch1 | 21616 | 21936 | Not exposed |
+| official_encoder_ch1 | 31888 | 31936 | 31668 |
+| current_decoder_ch1 | 10624 | 10080 | Not exposed |
+| official_decoder_ch1 | 18368 | 18560 | 18468 |
 | current_encoder_ch2 | 32448 | 32320 | Not exposed |
 | official_encoder_ch2 | 48880 | 48720 | 48684 |
-| current_decoder_ch2 | 18272 | 18336 | Not exposed |
-| official_decoder_ch2 | 27392 | 27280 | 27236 |
+| current_decoder_ch2 | 18288 | 18336 | Not exposed |
+| official_decoder_ch2 | 27296 | 27248 | 27236 |
 
 [Memory data](memory_vs_official.csv).
 
@@ -66,8 +66,8 @@ The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% de
 
 | Object | Text bytes | Data bytes | BSS bytes | Total bytes |
 |---|---:|---:|---:|---:|
-| host | 494776 | 0 | 15136 | 509912 |
-| android | 465248 | 344 | 17176 | 482768 |
+| host | 497668 | 0 | 15136 | 512804 |
+| android | 467560 | 344 | 17176 | 485080 |
 
 [Object-size data](binary_size.csv).
 
