@@ -4499,7 +4499,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     if (!other_filter && background.blocks >= 25 && background.correlation < 1.f / 6.f)
       target = .25f;
     else if (background.diffuse.bed > .25f * background.peak)
-      target = std::min(.15f, 1.f - .25f * background.peak / background.diffuse.bed);
+      target = std::min(.15f, 2.f * (1.f - .25f * background.peak / background.diffuse.bed));
     if (target > 0.f || background.mix > 0.f) {
       const float step = (target - background.mix) / frame_size;
       for (int i = 0; i < frame_size; ++i)
