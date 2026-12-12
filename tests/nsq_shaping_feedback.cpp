@@ -183,6 +183,36 @@ int main() {
       }
     }
   }
+  for (int order = 2; order <= 24; order += 2) {
+    for (int warp : {-32768, -1, 0, 1, 7864, 11796, 15728, 24326, 32767}) {
+      std::array<opus_int16, 24> zero{};
+      std::array<opus_int32, 4 * 26> actual;
+      for (auto& sample : actual)
+        sample = random();
+      auto expected = actual;
+      for (int trial = 0; trial < 200; ++trial) {
+        opus_int32 diff[4]{random(), random(), random(), random()};
+        if (trial == 0) {
+          diff[0] = INT32_MIN;
+          diff[1] = INT32_MAX;
+          diff[2] = 65535;
+          diff[3] = -65536;
+        }
+        silk_nsq_noise_shape_feedback<4>(diff, actual.data() + 4, nullptr, order, warp);
+        for (int lane = 0; lane < 4; ++lane) {
+          opus_int32 history[24];
+          for (int i = 0; i < order; ++i)
+            history[i] = expected[4 + 4 * i + lane];
+          reference_feedback(diff[lane], history, zero.data(), order, warp);
+          for (int i = 0; i < order; ++i)
+            expected[4 + 4 * i + lane] = history[i];
+        }
+        ++checks;
+        if (actual != expected && ++failures <= 5)
+          std::fprintf(stderr, "four-state feedback mismatch: order=%d warp=%d trial=%d\n", order, warp, trial);
+      }
+    }
+  }
   std::printf("nsq_shaping_feedback checks=%d failures=%d\n", checks, failures);
   return failures ? 1 : 0;
 }

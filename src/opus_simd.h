@@ -362,6 +362,23 @@ template <int N> inline auto shr(Vector a) {
 template <int N> inline auto shl(Vector a) {
   return _mm_slli_epi32(a, N);
 }
+
+inline void advance_feedback(const std::int32_t* diff, std::int32_t* state, int order, std::int16_t warping) noexcept {
+  const auto low = set(static_cast<std::uint16_t>(warping));
+  const auto high = shl<16>(low);
+  const auto correction = set(warping < 0 ? 65535 : 0);
+  const auto warp = [=](Vector delta) {
+    return add(_mm_madd_epi16(delta, high), sub(_mm_mulhi_epu16(delta, low), vand(delta, correction)));
+  };
+  auto last = set(0);
+  auto previous = load(diff);
+  for (int i = 0; i < order; ++i) {
+    const auto next = load(state + 4 * i);
+    last = add(previous, warp(sub(next, last)));
+    store(state + 4 * i, last);
+    previous = next;
+  }
+}
 #else
 using Vector = int32x4_t;
 inline auto load(const std::int32_t* x) {
