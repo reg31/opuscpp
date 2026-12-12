@@ -98,6 +98,32 @@ bool check(settings config, int pattern, bool should_activate) {
 }
 
 int main() {
+  {
+    const auto dominant = [](float right) {
+      const float signal[] = {.5f, right, -.5f, -right};
+      StereoWidthState width{};
+      opus_val16 estimate{};
+      return measure_frame_activity<true>(signal, 2, 2, 16, &width, &estimate).side_dominant;
+    };
+    if (!dominant(-.5f) || dominant(.5f) || dominant(0.f))
+      return 1;
+  }
+  {
+    stereo_enc_state stereo{};
+    stereo.mid_side_amp_Q0 = {100, 201, 40, 20};
+    stereo.smth_width_Q14 = 1 << 14;
+    if (narrowing_side_dominates(stereo))
+      return 1;
+    --stereo.smth_width_Q14;
+    if (!narrowing_side_dominates(stereo))
+      return 1;
+    stereo.mid_side_amp_Q0[1] = 200;
+    if (narrowing_side_dominates(stereo))
+      return 1;
+    stereo.mid_side_amp_Q0 = {100, 201, 40, 40};
+    if (narrowing_side_dominates(stereo))
+      return 1;
+  }
   if (!check({}, 0, true))
     return 1;
   for (int pattern = 1; pattern <= 5; ++pattern)
