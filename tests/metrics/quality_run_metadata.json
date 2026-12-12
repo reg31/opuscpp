@@ -1,7 +1,7 @@
 {
-  "source_commit": "431de2d86c33769c1e50c93f5928a6bce0d10200",
-  "source_blob": "897f8e6492278755862efe2e26d749b49fd73c5f",
-  "source_sha256": "fdb3a6fe0fa2d497e1fc6b1ef9ef65466fa4997658a8f8ccf6cca2f2beb1a64a",
+  "source_commit": "48e9b195f6f56dea0aac1bc59c8e7351478b4ae7",
+  "source_blob": "7a7510cd8fed56e33e686da413cda66a1b2c2ff6",
+  "source_sha256": "e1d81e13952f2788d309c9885998afcd2bb1226fd21660652f901ba63acfebdd",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -33,7 +33,7 @@
     "logband_error": 42,
     "celt_quality": 71,
     "celt_masked_error": 71,
-    "celt_highband_error": 141,
+    "celt_highband_error": 135,
     "stereo_width_error": 20
   },
   "publication_negatives": {
@@ -47,12 +47,12 @@
     "logband_error": 22,
     "celt_quality": 54,
     "celt_masked_error": 54,
-    "celt_highband_error": 151,
+    "celt_highband_error": 144,
     "stereo_width_error": 12
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "4b69fe511f584b5e0ce98a0f4fffdfc7cc32e7d48d2f2afd18caf874381257c0",
-  "input_manifest_sha256": "1cf6da5135965d9f6531a3dd959ad1a4d3147d25756ff668375ce95b242e47ce",
+  "quality_binary_sha256": "202e501c7106d8c99e26c1a2a4c1882dfc45f02e7917ea591ba849e9deaafc07",
+  "input_manifest_sha256": "2edc64d49d2d64effb0e835b4d10113b99ed9f7e9d38126aeb1c9ee351487544",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,13 +933,13 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "5b3cd4f5759c0d38be9f6e1ed858753813010add",
+    "reference_source_commit": "431de2d86c33769c1e50c93f5928a6bce0d10200",
     "distinct_executions": 971,
     "field_count": 12,
     "summary": {
-      "current_values": 1648,
-      "improved_fields": 914,
-      "closed_deficits": 79
+      "current_values": 150,
+      "improved_fields": 37,
+      "closed_deficits": 5
     },
     "widened_existing_deficits": []
   }
