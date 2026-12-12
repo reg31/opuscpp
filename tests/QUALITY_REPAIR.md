@@ -8,6 +8,12 @@ Record the current commit, the proposed change, the official Opus reference, the
 
 Pick the reproducer, an independent case with the same mechanism, and a nearby case expected to stay unchanged. Add each case that justified the behavior being changed. For the SILK stereo collapse threshold, include the 48 kbps high-band guard alongside the release tone and reference music.
 
+### Speech references
+
+For replacement corpus v1, run `python tests/scripts/align_quality_references.py <v1> <new-v2-directory>` on the same volume. Use the resulting v2 manifest, quality recipe and audio together. Treat both fixture directories as immutable because the unchanged files share storage. The original 97 inputs and references remain available.
+
+The two contaminated Hazel inputs require clean Hazel references normalized over the corresponding capture duration. The multilingual challenge uses its own clean composite. The v1 recipe compared all three with David. Re-score both encoders against the same references and report this baseline correction separately from codec changes.
+
 ## 2. Require the repair to address the cause
 
 First reproduce the failure on the current encoder. Trace the first decision or state change that causes it. Run a control with the intervention disabled and verify that it reproduces the current packet tape. Change one producer at a time and verify that it changes the intended decision.
