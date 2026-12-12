@@ -1,7 +1,7 @@
 {
-  "source_commit": "54b6754e9410dee253fcab449f4c9b8c993d5a2f",
-  "source_blob": "c79e1fa9e86723ef26402c06fdef1dae9ac15ed3",
-  "source_sha256": "602b843059e7528dc27ce434d5ad604066e9cba5db0b10aad8aa4eb06f0d3e11",
+  "source_commit": "900a9f6ec6af3eec2c9a1cc0cb9eefbbfb5800d2",
+  "source_blob": "c32842cbb102ff0f3d3a64e7964f15f1946b6e36",
+  "source_sha256": "27d4b00ff33642dbfd06936e7e1cdf242f54267706e6a7eebbfbb285c8356414",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -216,7 +216,7 @@
         "testvector12_2ch"
       ],
       "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
-      "audit_sha256": "9da626d6778c8f44e19007f0403d7ec5ae358ea76c8f5024f5371b40d0f046e6"
+      "audit_sha256": "e878d3d457982bec1295c4cc43d62645619fd2bbce23428752c994eedfe4901e"
     },
     "same_misses": true
   },
@@ -228,7 +228,7 @@
     },
     "native_off_waveform": {
       "status": "MEASURED",
-      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-54b6754e\\official\\libopus.a",
+      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-900a9f6e\\official\\libopus.a",
       "configured_official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
       "scope": "Independent fresh 48kHz Float32 Native/OFF decoder defaults per case, continuous same packets, decode_fec=0, raw frame support without lookahead crop; numeric errors exclude reported nonfinite pairs.",
       "acceptance_threshold": null,
