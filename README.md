@@ -1,6 +1,6 @@
 # opuscpp
 
-The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
+The current figures use benchmark corpus replacement-benchmark-v2 with 99 pinned audio fixtures, including corrected clean references for two contaminated speech inputs and the multilingual composite. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
 
 `opuscpp` is a C++23 implementation of the standard Opus single-stream codec API,
 derived from [Xiph's official Opus project](https://github.com/xiph/opus) version 1.6.1.
@@ -68,15 +68,15 @@ Both builds use `-O2 -DNDEBUG`. The official Opus build enables x86 intrinsics. 
 
 | Bitrate | AUDIO encode speed vs official | AUDIO decode speed vs official | PESQ-style delta | ViSQOL-style delta | opuscpp effective bitrate | official Opus effective bitrate |
 |---:|---:|---:|---:|---:|---:|---:|
-| 16&nbsp;kbps | 1.295x | 2.727x | +0.5554 | +0.3132 | 16.771 kbps | 17.065 kbps |
-| 24&nbsp;kbps | 1.332x | 1.692x | +0.6136 | +0.1478 | 25.103 kbps | 25.229 kbps |
-| 32&nbsp;kbps | 1.292x | 1.924x | +0.5224 | +0.0940 | 33.603 kbps | 33.613 kbps |
-| 48&nbsp;kbps | 1.252x | 1.625x | +0.6600 | +0.0649 | 48.457 kbps | 48.560 kbps |
-| 64&nbsp;kbps | 1.249x | 1.615x | +0.6615 | +0.0497 | 64.485 kbps | 64.613 kbps |
-| 96&nbsp;kbps | 1.338x | 1.508x | +0.3992 | +0.0383 | 96.408 kbps | 96.697 kbps |
-| 128&nbsp;kbps | 1.344x | 1.491x | +0.2713 | +0.0293 | 128.407 kbps | 128.759 kbps |
-| 192&nbsp;kbps | 1.359x | 1.480x | +0.0754 | +0.0182 | 192.404 kbps | 192.900 kbps |
-| 256&nbsp;kbps | 1.287x | 1.640x | +0.0359 | +0.0139 | 256.400 kbps | 256.737 kbps |
+| 16&nbsp;kbps | 1.226x | 2.504x | +0.5554 | +0.3132 | 16.771 kbps | 17.065 kbps |
+| 24&nbsp;kbps | 1.270x | 1.670x | +0.6136 | +0.1478 | 25.103 kbps | 25.229 kbps |
+| 32&nbsp;kbps | 1.130x | 1.557x | +0.5224 | +0.0940 | 33.603 kbps | 33.613 kbps |
+| 48&nbsp;kbps | 1.145x | 1.571x | +0.6600 | +0.0649 | 48.457 kbps | 48.560 kbps |
+| 64&nbsp;kbps | 1.309x | 1.408x | +0.6615 | +0.0497 | 64.485 kbps | 64.613 kbps |
+| 96&nbsp;kbps | 1.316x | 1.495x | +0.3992 | +0.0383 | 96.408 kbps | 96.697 kbps |
+| 128&nbsp;kbps | 1.167x | 1.255x | +0.2713 | +0.0293 | 128.407 kbps | 128.759 kbps |
+| 192&nbsp;kbps | 1.246x | 1.419x | +0.0754 | +0.0182 | 192.404 kbps | 192.900 kbps |
+| 256&nbsp;kbps | 1.376x | 1.625x | +0.0359 | +0.0139 | 256.400 kbps | 256.737 kbps |
 
 VOIP mono speech-like quality spot check (phase-integrated voiced/formant fixture with 30 dB breath-noise SNR):
 
@@ -98,10 +98,10 @@ Memory uses 256 instances per group across three fresh processes with FEC and de
 
 | State | opuscpp | official Opus | Difference |
 |---:|---:|---:|---:|
-| Encoder mono | 21,712 B | 31,824 B | -31.8% |
+| Encoder mono | 21,616 B | 31,888 B | -32.2% |
 | Encoder stereo | 32,448 B | 48,880 B | -33.6% |
-| Decoder mono | 10,608 B | 18,320 B | -42.1% |
-| Decoder stereo | 18,272 B | 27,408 B | -33.3% |
+| Decoder mono | 10,624 B | 18,352 B | -42.1% |
+| Decoder stereo | 18,272 B | 27,296 B | -33.1% |
 
 ## Compatibility coverage
 

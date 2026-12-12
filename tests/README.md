@@ -1,6 +1,6 @@
 # Tests and Metrics
 
-The current figures use benchmark corpus replacement-benchmark-v1 with 97 pinned audio fixtures. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
+The current figures use benchmark corpus replacement-benchmark-v2 with 99 pinned audio fixtures, including corrected clean references for two contaminated speech inputs and the multilingual composite. Current and official measurements share these inputs. Quality values from earlier fixture sets retain their original baseline.
 
 This directory contains portable test harnesses and benchmark documentation for `opuscpp`.
 
@@ -194,15 +194,15 @@ Both builds use `-O2 -DNDEBUG` with x86 SIMD enabled. Measurements use Windows M
 
 | Bitrate | Encode speed vs official | Decode speed vs official | opuscpp encode real-time | Official encode real-time | opuscpp decode real-time | Official decode real-time |
 |---:|---:|---:|---:|---:|---:|---:|
-| 16&nbsp;kbps | 1.295x | 2.727x | 342x | 264x | 2716x | 996x |
-| 24&nbsp;kbps | 1.332x | 1.692x | 388x | 291x | 1837x | 1086x |
-| 32&nbsp;kbps | 1.292x | 1.924x | 385x | 298x | 1843x | 958x |
-| 48&nbsp;kbps | 1.252x | 1.625x | 354x | 283x | 1519x | 935x |
-| 64&nbsp;kbps | 1.249x | 1.615x | 309x | 247x | 1264x | 783x |
-| 96&nbsp;kbps | 1.338x | 1.508x | 276x | 207x | 971x | 644x |
-| 128&nbsp;kbps | 1.344x | 1.491x | 253x | 188x | 845x | 566x |
-| 192&nbsp;kbps | 1.359x | 1.480x | 226x | 166x | 687x | 464x |
-| 256&nbsp;kbps | 1.287x | 1.640x | 182x | 142x | 643x | 392x |
+| 16&nbsp;kbps | 1.226x | 2.504x | 279x | 227x | 2078x | 830x |
+| 24&nbsp;kbps | 1.270x | 1.670x | 275x | 216x | 1321x | 791x |
+| 32&nbsp;kbps | 1.130x | 1.557x | 269x | 238x | 1273x | 818x |
+| 48&nbsp;kbps | 1.145x | 1.571x | 267x | 234x | 1064x | 677x |
+| 64&nbsp;kbps | 1.309x | 1.408x | 271x | 207x | 970x | 689x |
+| 96&nbsp;kbps | 1.316x | 1.495x | 215x | 163x | 840x | 562x |
+| 128&nbsp;kbps | 1.167x | 1.255x | 186x | 159x | 604x | 481x |
+| 192&nbsp;kbps | 1.246x | 1.419x | 156x | 125x | 515x | 363x |
+| 256&nbsp;kbps | 1.376x | 1.625x | 151x | 110x | 472x | 290x |
 
 ## Quality metrics vs official Opus
 
@@ -268,15 +268,15 @@ Optional denoiser state: 76 bytes; state/bounds/reset coverage: 90 configuration
 
 | Bitrate | PESQ-style gain | ViSQOL-style gain | Encode overhead |
 |---:|---:|---:|---:|
-| 16&nbsp;kbps | +0.2128 | +0.1237 | 5.1% |
-| 24&nbsp;kbps | +0.2294 | +0.1313 | -3.7% |
-| 32&nbsp;kbps | +0.2228 | +0.1239 | 9.9% |
-| 48&nbsp;kbps | +0.2775 | +0.1593 | -1.3% |
-| 64&nbsp;kbps | +0.2613 | +0.1754 | 4.7% |
-| 96&nbsp;kbps | +0.2772 | +0.1933 | 5.7% |
-| 128&nbsp;kbps | +0.2795 | +0.1944 | 5.6% |
-| 192&nbsp;kbps | +0.2825 | +0.1970 | 3.6% |
-| 256&nbsp;kbps | +0.2832 | +0.1971 | 9.7% |
+| 16&nbsp;kbps | +0.2128 | +0.1237 | 12.2% |
+| 24&nbsp;kbps | +0.2294 | +0.1313 | 11.9% |
+| 32&nbsp;kbps | +0.2228 | +0.1239 | 3.4% |
+| 48&nbsp;kbps | +0.2775 | +0.1593 | -3.6% |
+| 64&nbsp;kbps | +0.2613 | +0.1754 | -9.0% |
+| 96&nbsp;kbps | +0.2772 | +0.1933 | 2.9% |
+| 128&nbsp;kbps | +0.2795 | +0.1944 | 10.9% |
+| 192&nbsp;kbps | +0.2825 | +0.1970 | 3.8% |
+| 256&nbsp;kbps | +0.2832 | +0.1971 | -4.6% |
 
 Sources: `metrics/voice_denoise_quality_voip.csv`, `metrics/voice_denoise_timing.csv`, `metrics/voice_denoise_boundary.csv`, and `metrics/voice_denoise_provenance.json`.
 
@@ -293,10 +293,10 @@ Memory uses 256 instances across three processes with FEC and denoising disabled
 
 | State | opuscpp | official Opus | Difference |
 |---:|---:|---:|---:|
-| Encoder mono | 21,712 B | 31,824 B | -31.8% |
+| Encoder mono | 21,616 B | 31,888 B | -32.2% |
 | Encoder stereo | 32,448 B | 48,880 B | -33.6% |
-| Decoder mono | 10,608 B | 18,320 B | -42.1% |
-| Decoder stereo | 18,272 B | 27,408 B | -33.3% |
+| Decoder mono | 10,624 B | 18,352 B | -42.1% |
+| Decoder stereo | 18,272 B | 27,296 B | -33.1% |
 
 Source CSV:
 
@@ -306,5 +306,5 @@ Source CSV:
 
 | Build | Text | Data | Total measured image (text+data+bss) |
 |---:|---:|---:|---:|
-| Host MinGW GCC `-O2` | 515,000 B | 0 B | 530,136 B |
-| Android arm64 Clang `-O2` | 483,404 B | 344 B | 500,924 B |
+| Host MinGW GCC `-O2` | 523,080 B | 0 B | 538,216 B |
+| Android arm64 Clang `-O2` | 489,572 B | 344 B | 507,092 B |

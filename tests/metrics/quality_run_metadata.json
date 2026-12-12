@@ -1,7 +1,7 @@
 {
-  "source_commit": "52b4d431fa3ea0d55d8655258d41427e1a6a362e",
-  "source_blob": "0a697a4504e17a3ebc7f4ac727731cb9af9d20d7",
-  "source_sha256": "9b3d4c50d247374ae36efd70d4d7bce9bc91c28ed4ce701cf3030fd1da8835cc",
+  "source_commit": "d3507d41c7dc4eb5d4bc7c0876dd2d71bd93e132",
+  "source_blob": "716fd4d3e4c86695d5740a7741d7e6ae9b159a03",
+  "source_sha256": "7610229fe19b1e4f75c5e9f74d6e441649843180cd3d9acd9bc5effe528dcfcb",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -23,17 +23,17 @@
     "stereo_width_error"
   ],
   "quality_negatives": {
-    "snr_db": 21,
-    "segmental_snr_db": 23,
-    "rms_error": 21,
-    "mean_abs_error": 14,
-    "pesq_style": 23,
-    "visqol_style": 41,
-    "logband_corr": 39,
-    "logband_error": 40,
-    "celt_quality": 62,
-    "celt_masked_error": 62,
-    "celt_highband_error": 116,
+    "snr_db": 17,
+    "segmental_snr_db": 9,
+    "rms_error": 17,
+    "mean_abs_error": 10,
+    "pesq_style": 9,
+    "visqol_style": 25,
+    "logband_corr": 30,
+    "logband_error": 24,
+    "celt_quality": 53,
+    "celt_masked_error": 53,
+    "celt_highband_error": 111,
     "stereo_width_error": 18
   },
   "publication_negatives": {
@@ -51,8 +51,8 @@
     "stereo_width_error": 10
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "4de750ca1b53d852f2a07077d52612211bc19ef35934c0cbee4f76dc59501ff1",
-  "input_manifest_sha256": "2bd90c6807ad14a8e4cf878e9071bceaa9c4ab4474156f8d41085c53fc01435b",
+  "quality_binary_sha256": "86f7b69cf7aa717dbc0a896233117ed52fbca439e6ae1159a9f8ad3ed72b88d3",
+  "input_manifest_sha256": "9a9a264f2c3102e00ff3f11b2f895bdf0cfaba8b413cb92563cabe7ccd363a48",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,13 +933,91 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "900a9f6ec6af3eec2c9a1cc0cb9eefbbfb5800d2",
+    "reference_source_commit": "52b4d431fa3ea0d55d8655258d41427e1a6a362e",
+    "comparison_basis": "Both versions scored against replacement-benchmark-v2. Rescored 18 cases with corrected clean references after verifying unchanged packet hashes and the original scores for both codecs.",
+    "prior_below_official_as_published": 597,
+    "prior_below_official_aligned": 547,
+    "current_below_official": 493,
+    "reference_corrections": {
+      "matrix_100": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "a255c4e1be132a4b4fbe06580b39bc99de9b4596cbb3e5558f64c7590e168a5c"
+      ],
+      "matrix_101": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "a255c4e1be132a4b4fbe06580b39bc99de9b4596cbb3e5558f64c7590e168a5c"
+      ],
+      "matrix_68": [
+        "81a2f6237d4df977207720041f7d51b688aed838f0bbe437de9bc938118d1ad6",
+        "871154e5d84db930d6c7c8349529d7bb14c70e35fb1e8fa048e771cd42c06b2c"
+      ],
+      "matrix_69": [
+        "81a2f6237d4df977207720041f7d51b688aed838f0bbe437de9bc938118d1ad6",
+        "871154e5d84db930d6c7c8349529d7bb14c70e35fb1e8fa048e771cd42c06b2c"
+      ],
+      "matrix_71": [
+        "81a2f6237d4df977207720041f7d51b688aed838f0bbe437de9bc938118d1ad6",
+        "871154e5d84db930d6c7c8349529d7bb14c70e35fb1e8fa048e771cd42c06b2c"
+      ],
+      "matrix_73": [
+        "81a2f6237d4df977207720041f7d51b688aed838f0bbe437de9bc938118d1ad6",
+        "871154e5d84db930d6c7c8349529d7bb14c70e35fb1e8fa048e771cd42c06b2c"
+      ],
+      "matrix_76": [
+        "81a2f6237d4df977207720041f7d51b688aed838f0bbe437de9bc938118d1ad6",
+        "871154e5d84db930d6c7c8349529d7bb14c70e35fb1e8fa048e771cd42c06b2c"
+      ],
+      "matrix_77": [
+        "81a2f6237d4df977207720041f7d51b688aed838f0bbe437de9bc938118d1ad6",
+        "871154e5d84db930d6c7c8349529d7bb14c70e35fb1e8fa048e771cd42c06b2c"
+      ],
+      "matrix_78": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "44678ad4e824ee86afebbae56568209eb5629aa27c8aef432d8df4ae36c7b8b5"
+      ],
+      "matrix_79": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "44678ad4e824ee86afebbae56568209eb5629aa27c8aef432d8df4ae36c7b8b5"
+      ],
+      "matrix_80": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "44678ad4e824ee86afebbae56568209eb5629aa27c8aef432d8df4ae36c7b8b5"
+      ],
+      "matrix_81": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "44678ad4e824ee86afebbae56568209eb5629aa27c8aef432d8df4ae36c7b8b5"
+      ],
+      "matrix_82": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "44678ad4e824ee86afebbae56568209eb5629aa27c8aef432d8df4ae36c7b8b5"
+      ],
+      "matrix_83": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "44678ad4e824ee86afebbae56568209eb5629aa27c8aef432d8df4ae36c7b8b5"
+      ],
+      "matrix_96": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "a255c4e1be132a4b4fbe06580b39bc99de9b4596cbb3e5558f64c7590e168a5c"
+      ],
+      "matrix_97": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "a255c4e1be132a4b4fbe06580b39bc99de9b4596cbb3e5558f64c7590e168a5c"
+      ],
+      "matrix_98": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "a255c4e1be132a4b4fbe06580b39bc99de9b4596cbb3e5558f64c7590e168a5c"
+      ],
+      "matrix_99": [
+        "e6b1303da26847c3fecdc7b3a7395e5403cda6b67253cc3888ab2d8813cc6cb0",
+        "a255c4e1be132a4b4fbe06580b39bc99de9b4596cbb3e5558f64c7590e168a5c"
+      ]
+    },
     "distinct_executions": 971,
     "field_count": 12,
     "summary": {
-      "current_values": 503,
-      "improved_fields": 257,
-      "closed_deficits": 45
+      "current_values": 288,
+      "improved_fields": 278,
+      "closed_deficits": 54
     },
     "widened_existing_deficits": []
   }
