@@ -226,7 +226,49 @@ static bool check_upper_stereo() {
   return classify() == profile::ordinary;
 }
 
+static bool check_fold_onset() {
+  constexpr int blocks = 8;
+  std::array<float, 2 * kFrame> spectrum{};
+  std::array<float, 2 * kBands> gains{};
+  std::array<int, kBands> pulses{};
+  for (int strong : {0, 1}) {
+    gains.fill(0.f);
+    gains[strong * kBands] = 2.f;
+    gains[(1 - strong) * kBands] = 1.f;
+    gains[kBands - 1] = 16.f;
+    for (int coded : {7, 8, 9}) {
+      spectrum.fill(0.f);
+      for (int c : {0, 1}) {
+        spectrum[c * kFrame] = .6f;
+        spectrum[c * kFrame + 2] = .8f;
+      }
+      const int top = eband5ms[kBands - 1] * blocks;
+      for (int j : {2, 4, 6})
+        spectrum[top + j] = std::sqrt(1.f / 3.f);
+      celt_fold_attack plan{};
+      celt_shape_fold_sources(spectrum.data(), kFrame, gains.data(), coded, pulses.data(), plan);
+      if (plan.quiet != 1u)
+        return false;
+      for (int c : {0, 1}) {
+        const float a = spectrum[c * kFrame], b = spectrum[c * kFrame + 2];
+        if (std::fabs(a * a + b * b - 1.f) > 1e-6f)
+          return false;
+        if (coded < 8 && c == strong) {
+          if (std::fabs(a / b - .375f) > 1e-6f)
+            return false;
+        } else if (a != .6f || b != .8f)
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
 int main() {
+  if (!check_fold_onset()) {
+    std::fprintf(stderr, "fold onset invariant failed\n");
+    return 1;
+  }
   if (!check_upper_stereo()) {
     std::fprintf(stderr, "upper stereo profile failed\n");
     return 1;
