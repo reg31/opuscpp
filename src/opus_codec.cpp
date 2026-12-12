@@ -6315,7 +6315,7 @@ static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_nor
   const auto* cache = cache_bits50.data() + cache_index50[4 * bands + ctx.i];
   if (celt_pulse_index_for_bits(cache, quota - 1) != 1 || ctx.remaining_bits < 2 * (cache[1] + 1))
     return;
-  const bool align_tail = last_source && n == 2 * blocks && ctx.tf_change < 0;
+  const bool align_tail = last_source && n == 2 * blocks && ctx.tf_change != 0;
   const int required = align_tail ? top_width : 4 * top_width;
   for (int c : {0, bands}) {
     const float top = ctx.bandE[c + bands - 1];
@@ -6680,8 +6680,12 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
       }
       if (!donor_encoded && attack && i < 8 && tf_change <= 1)
         donor_encoded = celt_encode_fold_pair(ctx, X, Y, b / 2, *attack, codedBands == end && b > (N << 3) && pulses[i + 1] <= (N << 3));
-      if (attack && N > 8 && codedBands < end && (tf_change <= 0 || (tf_change == 1 && N == 16 && i == attack->paired_band)))
-        celt_align_fold_pulse(ctx, X, Y, N, b / 2, attack->quiet, i + 1 == codedBands && codedBands == intensity);
+      if (attack && N > 8 && codedBands < end) {
+        const bool last_dual = i + 1 == intensity;
+        const bool single_pair = last_dual && tf_change == 1 && N == 16 && !spread && std::popcount(attack->quiet) == 3;
+        if (tf_change <= 0 || single_pair || (tf_change == 1 && N == 16 && i == attack->paired_band))
+          celt_align_fold_pulse(ctx, X, Y, N, b / 2, attack->quiet, single_pair || (last_dual && codedBands == intensity));
+      }
       if (!donor_encoded) {
         x_cm = quant_band(&ctx, X, N, b / 2, B, lowband, LM, lowband_out, 1.0f, lowband_scratch, x_cm);
         y_cm = quant_band(&ctx, Y, N, b / 2, B, lowband2, LM, lowband_out2, 1.0f, lowband_scratch, y_cm);
