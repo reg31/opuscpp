@@ -1,7 +1,7 @@
 {
-  "source_commit": "0f00396b5f66760a7766a4eb1f9bc248bcbbe7ef",
-  "source_blob": "bf15813c83478170d7b880eb3a68acdf5c7f68da",
-  "source_sha256": "b18a93c0e5b42b10cab14186c358c7e0a8042edcc72a1abf4821e9c6ebed96ed",
+  "source_commit": "6ff90ac203592dc5ca1cac179cbf22fc3c1a52f7",
+  "source_blob": "b20d78b5c2ad85378e947e4d09fc872b9d89e12a",
+  "source_sha256": "fe6235c6f6fd534bf6321b2238f0a7954f84212325db533cfd7a35a141ccc1bb",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -31,8 +31,8 @@
     "visqol_style": 43,
     "logband_corr": 41,
     "logband_error": 42,
-    "celt_quality": 66,
-    "celt_masked_error": 66,
+    "celt_quality": 65,
+    "celt_masked_error": 65,
     "celt_highband_error": 133,
     "stereo_width_error": 20
   },
@@ -45,14 +45,14 @@
     "visqol_style": 22,
     "logband_corr": 26,
     "logband_error": 22,
-    "celt_quality": 45,
-    "celt_masked_error": 45,
+    "celt_quality": 44,
+    "celt_masked_error": 44,
     "celt_highband_error": 140,
     "stereo_width_error": 12
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "2ea00483e1bef0e66c3ace6377cc688f83c24c7a2dec7598b7f0fcca59c0a4d8",
-  "input_manifest_sha256": "51a51ce0f4708b3a8037f349c7ac26d6b8733b16b2c9677ecf0bbd97306b541b",
+  "quality_binary_sha256": "feb0e271688d8601f062fdd2da931d592e9abb3df1b134ac15b4be2dff0baa58",
+  "input_manifest_sha256": "c129ef019d4ebde7b15a471edcebb9b8d104c1f721f1b41842575503aba96767",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,13 +933,13 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "c3c67f14433dc83052dc618b29d8f59e0362b6cd",
+    "reference_source_commit": "0f00396b5f66760a7766a4eb1f9bc248bcbbe7ef",
     "distinct_executions": 971,
     "field_count": 12,
     "summary": {
-      "current_values": 242,
-      "improved_fields": 162,
-      "closed_deficits": 21
+      "current_values": 44,
+      "improved_fields": 25,
+      "closed_deficits": 2
     },
     "widened_existing_deficits": []
   }
