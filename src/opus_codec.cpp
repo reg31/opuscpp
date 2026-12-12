@@ -8663,6 +8663,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   int transfer_intensity = -1;
   int late_pair_intensity = -1;
   int uniform_tf_retry = 0;
+  constexpr int fold_anchor = 8;
+  static_assert(eband5ms[fold_anchor] == fold_anchor);
+  int fold_donor = -1, fold_boost = 0;
   std::array<int, celt_default_nb_ebands> native_tf{}, native_fine{};
   bool native_refinement = false;
   int late_proj_unproj_nb = 0;
@@ -9096,6 +9099,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       round0_pre_dyn_tell = ec_tell_frac(enc);
     } else if (late_proj_commit) {
       std::copy_n(late_proj_offsets.data(), end, offsets.data());
+    } else if (fold_boost) {
+      offsets[fold_anchor] += fold_boost;
+      offsets[fold_donor] -= fold_boost - 1;
     }
     tell = process_celt_dynalloc<true>(enc, offsets, cap, start, end, C, LM, total_bits, total_boost);
     dual_stereo = tf_basis_dual_stereo;
@@ -9760,6 +9766,23 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       std::swap_ranges(native_tf.begin(), native_tf.begin() + end, energy_stage_tf.begin());
       std::swap_ranges(native_fine.begin(), native_fine.begin() + end, fine_quant.begin());
       if (uniform_tf_retry == 1) {
+        if (energy_needs_refinement && dual_stereo && st->intensity > fold_anchor + 1 &&
+            codedBands > st->intensity && codedBands < end && tf_res[fold_anchor] > 0 && offsets[fold_anchor]) {
+          constexpr int width = (eband5ms[fold_anchor + 1] - eband5ms[fold_anchor]) << 3;
+          constexpr int step = (6 << 3) / 2;
+          const int budget = pulses[fold_anchor];
+          if (budget >= width * 4 && budget <= width * 8 - step) {
+            const int needed = (width * 8 - budget) / step + 1;
+            const auto power = [&](int b) {
+              return bandE[b] * bandE[b] + bandE[b + nbEBands] * bandE[b + nbEBands];
+            };
+            for (int b = 0; b < fold_anchor; ++b)
+              if (energy_stage_offsets[b] >= needed && (fold_donor < 0 || power(b) < power(fold_donor)))
+                fold_donor = b;
+            if (fold_donor >= 0 && power(fold_anchor) > 16.f * power(fold_donor))
+              fold_boost = needed;
+          }
+        }
         native_refinement = energy_needs_refinement;
         round0_coded = codedBands;
       }
