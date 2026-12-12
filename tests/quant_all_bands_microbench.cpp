@@ -61,6 +61,20 @@ struct BenchResult {
   return index;
 }
 
+void check_three_dimensions() {
+  for (int k = 0; k < celt_pvq_fast_row_max_columns[3]; ++k) {
+    const auto total = celt_pvq_v_entry(3, k);
+    for (opus_uint32 rank = 0; rank < total; ++rank) {
+      std::array<opus_int16, 3> y{};
+      const auto energy = celt_pvq_unrank(3, k, rank, y.data());
+      const int pulses = std::abs(y[0]) + std::abs(y[1]) + std::abs(y[2]);
+      const int squared = y[0] * y[0] + y[1] * y[1] + y[2] * y[2];
+      if (pulses != k || rank_cwrs(y) != rank || energy != static_cast<float>(squared))
+        throw std::runtime_error("CWRS triple failed: k=" + std::to_string(k) + " index=" + std::to_string(rank));
+    }
+  }
+}
+
 void check_cwrs_roundtrip() {
   const auto has_entry = [](int dimensions, int pulses) {
     const auto row = static_cast<unsigned>(std::min(dimensions, pulses));
@@ -198,6 +212,7 @@ void prepare_case(const QuantCase& test, int LM, std::vector<celt_norm>& source,
 
 int main() {
   try {
+    check_three_dimensions();
     check_cwrs_roundtrip();
     const std::array cases{
         QuantCase{"mono-mid", 1, 6},
