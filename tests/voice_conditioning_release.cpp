@@ -91,12 +91,26 @@ int main() {
         previous = correlation * previous + (static_cast<int>(seed >> 16) - 32768) * 1e-6f;
         sample = previous;
       }
-      const auto detected = [&] {
-        return steady_colored_noise(signal.data(), test_frame, measure_frame_activity(signal.data(), test_frame, 1, 16));
+      const auto detected = [&](bool white) {
+        return steady_noise(signal.data(), test_frame, measure_frame_activity(signal.data(), test_frame, 1, 16), white);
       };
-      CHECK(detected() == (correlation > 0), "separate steady colored noise from white noise");
+      CHECK(detected(false) == (correlation > 0), "recognize steady colored noise");
+      CHECK(detected(true) == (correlation == 0), "recognize steady white noise");
+      if (correlation == 0) {
+        int err;
+        auto* encoder = opus_encoder_create(test_fs, 1, OPUS_APPLICATION_VOIP, &err);
+        CHECK(encoder && err == OPUS_OK, "create voice encoder");
+        if (!encoder)
+          return 1;
+        std::array<unsigned char, 1500> packet;
+        const auto encode = [&] { return opus_encode_float(encoder, signal.data(), test_frame, packet.data(), packet.size()); };
+        CHECK(encode() > 0 && encoder->white_hold <= 0, "one white burst does not activate smoothing");
+        CHECK(encode() > 0 && encoder->white_hold > 0, "persistent noise enables tracking");
+        CHECK(opus_encoder_ctl(encoder, OPUS_RESET_STATE) == OPUS_OK && encoder->white_hold == 0, "reset clears noise tracking");
+        opus_encoder_destroy(encoder);
+      }
       std::fill_n(signal.begin(), test_frame / 4, 0.f);
-      CHECK(!detected(), "a noise onset is not stationary");
+      CHECK(!detected(true) && !detected(false), "a noise onset is not stationary");
     }
   }
 

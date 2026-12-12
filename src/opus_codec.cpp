@@ -2658,7 +2658,7 @@ struct OpusEncoder {
   std::array<voice_conditioning_channel, 2> conditioning;
   voice_hum_filter hum;
   float noise_mix;
-  int noise_run, noise_hold;
+  int noise_run, noise_hold, white_hold;
   opus_uint32 rangeFinal;
   int nb_no_activity_ms_Q1;
   bool previous_frame_omitted;
@@ -4149,8 +4149,9 @@ static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float
   }
 }
 
-static bool steady_colored_noise(const float* pcm, int n, const frame_activity_metrics& metrics) {
-  if (metrics.energy < 1e-6f || metrics.mono_diff_ratio < .17f || metrics.mono_diff_ratio > .92f || metrics.mono_zero_cross_rate < .13f)
+static bool steady_noise(const float* pcm, int n, const frame_activity_metrics& metrics, bool white) {
+  if (metrics.energy < 1e-6f || (white ? metrics.mono_zero_cross_rate <= .32f
+                                       : metrics.mono_diff_ratio < .17f || metrics.mono_diff_ratio > .92f || metrics.mono_zero_cross_rate < .13f))
     return false;
   float total = 0.f, cross = 0.f, floor = std::numeric_limits<float>::max();
   for (int part = 0; part < 4; ++part) {
@@ -4162,12 +4163,14 @@ static bool steady_colored_noise(const float* pcm, int n, const frame_activity_m
       corr += delta * prev;
       prev = delta;
     }
-    if (corr >= -.055f * power || corr <= -.44f * power)
+    if (white ? corr >= -.36f * power || corr <= -.63f * power : corr >= -.055f * power || corr <= -.44f * power)
       return false;
     total += power;
     cross += corr;
     floor = std::min(floor, power);
   }
+  if (white)
+    return 4.f * floor > .65f * total && cross > -.56f * total && cross < -.44f * total;
   return 4.f * floor > .55f * total && cross > -.37f * total && cross < -.12f * total;
 }
 
@@ -4178,9 +4181,15 @@ static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const op
   const bool was_noisy = st->noise_hold > 0;
   if (st->channels == 1) {
     const int need = st->Fs / 10;
-    const bool evidence = steady_colored_noise(pcm, frame_size, frame_metrics);
-    st->noise_run = evidence ? std::min(st->noise_run + frame_size, need) : 0;
-    if (evidence && (!st->conditioning[0].cond_init_done || st->noise_run >= need || was_noisy))
+    const bool white = frame_metrics.mono_diff_ratio > 1.2f;
+    const bool stationary = steady_noise(pcm, frame_size, frame_metrics, white);
+    const bool colored = stationary && !white;
+    if (stationary && white)
+      st->white_hold = st->white_hold == 0 ? -1 : st->Fs / 2;
+    else
+      st->white_hold = std::max(0, st->white_hold - frame_size);
+    st->noise_run = colored ? std::min(st->noise_run + frame_size, need) : 0;
+    if (colored && (!st->conditioning[0].cond_init_done || st->noise_run >= need || was_noisy))
       st->noise_hold = st->Fs / 2;
     else
       st->noise_hold = std::max(0, st->noise_hold - frame_size);
@@ -4410,6 +4419,17 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   }
   if (st->voice_denoise != nullptr && !denoise_handled) {
     apply_voice_denoise(st, frame_pcm.data(), frame_size, metrics, false);
+  }
+  if (st->white_hold > 0 && st->application == OPUS_APPLICATION_VOIP && st->channels == 1 &&
+      st->voip_noise_confidence_Q7 >= voip_noise_confidence_apply_Q7 && !denoise_handled && !st->noise_hold) {
+    const float rate_ratio = st->Fs * (1.f / 48000.f);
+    const float scale = .25f * rate_ratio * rate_ratio * std::min(1.f, metrics.mono_diff_ratio);
+    float prev = frame_pcm[0];
+    for (int i = 1; i < frame_size - 1; ++i) {
+      const float cur = frame_pcm[i];
+      frame_pcm[i] += scale * (prev + frame_pcm[i + 1] - 2.f * cur);
+      prev = cur;
+    }
   }
   copy_n_items(stage_storage.data() + frame_size * st->channels, history_samples, encoder_delay_buffer(st));
   opus_val16 HB_gain = 1.0f;
