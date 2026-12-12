@@ -46,7 +46,40 @@ static bool onset_shaping_matches(float next, float residual, float gain, float 
   });
 }
 
+static bool onset_retry_matches() {
+  silk_encoder_state state{};
+  state.nb_subfr = 4;
+  state.subfr_length = 80;
+  state.indices.signalType = 2;
+  state.prevSignalType = 1;
+  silk_encoder_control_FLP control{};
+  std::array<opus_int16, 80> samples{};
+  std::fill_n(samples.begin(), 40, 1000);
+  const int pulses[] = {26, 42, 19, 25};
+  const auto check = [&](float gain, opus_int16 peak, int excess, int first, int rest) {
+    std::fill_n(samples.begin() + 40, 40, peak);
+    control.Gains[0] = 500;
+    control.Gains[1] = gain;
+    const auto retry = silk_onset_retry(state, control, samples.data(), pulses, excess, 384);
+    return retry.first == first && retry.rest == rest;
+  };
+  if (!check(2000, 5000, 10, 160, 351) || !check(1500, 5000, 10, 192, 384) ||
+      !check(1000, 5000, 10, 384, 384) || !check(2000, 4000, 10, 384, 384) ||
+      !check(2000, 5000, 12, 384, 384))
+    return false;
+  state.prevSignalType = 2;
+  if (!check(2000, 5000, 10, 384, 384))
+    return false;
+  state.prevSignalType = 1;
+  state.nb_subfr = 2;
+  return check(2000, 5000, 10, 384, 384);
+}
+
 int main() {
+  if (!onset_retry_matches()) {
+    std::fprintf(stderr, "onset retry mismatch\n");
+    return 1;
+  }
   if (!onset_shaping_matches(16, 12, 8, 1) || !onset_shaping_matches(20, 4, 8, 1) ||
       !onset_shaping_matches(20, 12, 8, .5f) || !onset_shaping_matches(20, 16, 4, std::sqrt(.75f)) ||
       !onset_shaping_matches(20, 32, 16, 0)) {
