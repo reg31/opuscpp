@@ -61,7 +61,7 @@ static bool onset_retry_matches() {
     control.Gains[0] = 500;
     control.Gains[1] = gain;
     const auto retry = silk_onset_retry(state, control, samples.data(), pulses, excess, 384);
-    return retry.first == first && retry.rest == rest;
+    return retry[0] == first && retry[1] == rest && retry[2] == rest && retry[3] == rest;
   };
   if (!check(2000, 5000, 10, 160, 351) || !check(1500, 5000, 10, 192, 384) ||
       !check(1000, 5000, 10, 384, 384) || !check(2000, 4000, 10, 384, 384) ||
@@ -72,7 +72,32 @@ static bool onset_retry_matches() {
     return false;
   state.prevSignalType = 1;
   state.nb_subfr = 2;
-  return check(2000, 5000, 10, 384, 384);
+  if (!check(2000, 5000, 10, 384, 384))
+    return false;
+  state.indices.signalType = 1;
+  const int rising_pulses[] = {30, 32, 44, 36};
+  control.Gains[0] = 100;
+  control.Gains[1] = 120;
+  control.Gains[2] = 260;
+  control.Gains[3] = 400;
+  const auto rising = [&](int excess) {
+    return silk_onset_retry(state, control, samples.data(), rising_pulses, excess, 384);
+  };
+  constexpr silk_retry_gains uniform{384, 384, 384, 384};
+  if (rising(22) != uniform)
+    return false;
+  state.nb_subfr = 4;
+  if (rising(22) != silk_retry_gains{384, 300, 384, 256} || rising(23) != uniform)
+    return false;
+  const int supported[] = {30, 32, 44, 44};
+  if (silk_onset_retry(state, control, samples.data(), supported, 22, 384) != uniform)
+    return false;
+  control.Gains[3] = 399;
+  if (rising(22) != uniform)
+    return false;
+  control.Gains[3] = 400;
+  control.Gains[2] = 120;
+  return rising(22) == uniform;
 }
 
 static bool transient_shaping_matches() {
