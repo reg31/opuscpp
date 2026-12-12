@@ -9,22 +9,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 87.7,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\native16_mono.pcm",
-      "native_pcm_sha256": "a9c136d2a90d1a5a8c1e19ccda454b7ac7f4b331e6b7e32bf92e5ee05db60bbd",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "85ee6ecbef79e2dbb6b8f26681ae6febf812a985540dab693c216c533ce93d86",
-      "packet_sha256": "d05632dbbe31ef9d220e7672fb5c5c133097f6e88d491cd9908381ebcffb32ee",
-      "ranges_sha256": "646966fb27d5d4d49782ebe9f023846e9bce07d97b993b5a2981f790854f0a45",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\native16_mono.pcm",
+      "native_pcm_sha256": "b60cf9ca706afe75d97ae4a10d8c6792844b59ad442ca4615632a9002e1b2951",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "50986eb14e8508f3cbd06044d4d62ec601cc2bd0a68d1c85825fb5216fd6da50",
+      "packet_sha256": "2ce9ef0bc5164e87e2a0e8db77c9a0e9d098c4d6b07c2a2709825d2de4637da9",
+      "ranges_sha256": "55e827ab69a868a99e16adfa6744571c74718e626ba9b53c8ef3ed40e7cd6043",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b16000\\compare.stderr.txt"
     },
     {
       "complexity": 0,
@@ -34,22 +34,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 83.5,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\native16_mono.pcm",
-      "native_pcm_sha256": "bc64f3c240823008b913f69f45624a2b3a8ae941432f402d5c4d0aa6bedcefbd",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "aa449a2fa8516729d8123a95a5ae3491ba125c78204f5bef518efc45e7c118c7",
-      "packet_sha256": "a299a792bdae121082790414c6b79431b12b39136d65a9978ba88398ed88fdba",
-      "ranges_sha256": "06d9b2588d9c23b5321a998103db4c1d612bf1151325e92d30ba515d1d044715",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\native16_mono.pcm",
+      "native_pcm_sha256": "d989d3e4c9dbd4eb7fb67f411c1a8264df6e6d6994922cdf0c96f84d53143552",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "e92a27ac0cf6a5e651e84480459ea6b4ecd82a25cbba34a0ae4caa1c3a109e1a",
+      "packet_sha256": "29b998d8db023d0ad286da209f160c9a75d51d8b666273ee1bd378e85080088b",
+      "ranges_sha256": "09c1c815b4097a833f8a63934c30769c27a05e764a86d877dc4b80816ea4d158",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b24000\\compare.stderr.txt"
     },
     {
       "complexity": 0,
@@ -59,22 +59,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 89.1,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\native16_mono.pcm",
-      "native_pcm_sha256": "6f6fc7ae40955438c8c3aca80266fd70bd4173d2141d7866cbb27b021e72af8a",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "024763e800f60a81c016328df3be0b92ffc9e197dc6e286838e752c1e24682b3",
-      "packet_sha256": "45f49d3ec315c36cb66978318f18f28b9b46e947d2f0ed78af6f80f958e30fa4",
-      "ranges_sha256": "1ca6bb60cbb329877fc34e0ff861763e5e48aac4b120062347b4972d92422f78",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\native16_mono.pcm",
+      "native_pcm_sha256": "14b76d7a277d1a1eb38d4a8c9a8ec526c79f2b2b2b97c378c16e2bf97645ef17",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "dceffa56252df628307837c3abc8a4cdd186909c652931f5d684754aa6dfa076",
+      "packet_sha256": "51897526ba2f491732c1ac8a25883b6c21bf8302df2ef31798e3c11043bb1e11",
+      "ranges_sha256": "46accee377db5ff399bc3a0a67921fd985ead91266f43b1817465c23dc43e57d",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b32000\\compare.stderr.txt"
     },
     {
       "complexity": 0,
@@ -84,22 +84,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
-      "quality_metric": 87.4,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\native16_mono.pcm",
-      "native_pcm_sha256": "5ca19736087cc5cf7ca8262c0e444da7c4d42775cf791452738c9dd30a3eabb0",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "1fc6c17bb27b2412cd436d7ad74eed56e8e0d1fd904c16388915f53e946ffffa",
-      "packet_sha256": "38a8cdb75df43f5c48524aee1a94da3932d8d9a4e7be9b4be2136de98386babc",
-      "ranges_sha256": "5e846dd58e77176377a3c669e49806b78acb0a0a5aaf7853e0db59f9d182eed1",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\compare.stderr.txt"
+      "quality_metric": 87.5,
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\native16_mono.pcm",
+      "native_pcm_sha256": "c1068e25fc4017e8d609c3338e20d80c3a8c78f6714263c64877533d3fff96c0",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "963276ea166e49a6062da456b4cb2a50f2c85cb3d393ec4881c43db04c708e1b",
+      "packet_sha256": "1587c70ee10278baa0b55a90feab177d76b7d964227bf1b75482607851f15ac0",
+      "ranges_sha256": "6b755dc04f1bf57ee57f7c23b0692fcb52e29f513983bc5f7102eaa259b2bfec",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c0_b48000\\compare.stderr.txt"
     },
     {
       "complexity": 5,
@@ -109,22 +109,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 87.3,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\native16_mono.pcm",
-      "native_pcm_sha256": "19e12a5703e924007b32321f7bfdfa19050b5b95e5108c0e12b4c9bcbb5017fc",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "a7b6ea3602f624feba8fa73703521ad7183efdef02be027c522d4b74937e5567",
-      "packet_sha256": "f140ad3ea7123d4651536f6cf21f694fbee29b95991f9112a1275f4771b2e1d4",
-      "ranges_sha256": "f77cd138c7e4c6003ad2fcbf0d47078241106caa87af76492afda397beab1116",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\native16_mono.pcm",
+      "native_pcm_sha256": "d1aa5b82a2194883ec283b909064a270b2fdfbf6d6dfc326f32478c1942e7b9f",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "f93c1dde492b3d78bde91fc5732dd1cedf86b6152448f042b28c067661a07be8",
+      "packet_sha256": "6103fa56ab8d8eaca6b24bf4d5c65cc8789ba9580438aa3b0368af51588f6e99",
+      "ranges_sha256": "a585a61614ac38a2b9ec08de8e1710b543657b703e2ceb43dcb11b1f675824ed",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b16000\\compare.stderr.txt"
     },
     {
       "complexity": 5,
@@ -134,22 +134,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 81.9,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\native16_mono.pcm",
-      "native_pcm_sha256": "1e0868c4c5b973f636388091763db4a4bbd50e14c18b1a823dbac20491710a9c",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "67c0d2aedd9e4ad3d60031aa596c08101d2764b3d8c3f3dfc3e2022e860ceea4",
-      "packet_sha256": "e5479987ed1484d3b013e5c0b099517af46c6cfc2882744f99ac808c1ab721cb",
-      "ranges_sha256": "2037c25e1af00f8e893850a036c353bde4108bb4678d7c03b36b0f530d06ecfe",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\native16_mono.pcm",
+      "native_pcm_sha256": "3bf7933105ae247862e116dfe1e3f986e7918b6699f8a1b55bd96f8ba7e7c560",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "bf2dd70813d2f8583083120f82b172d682335822414def1af4888fcb0d465697",
+      "packet_sha256": "650adbb6a23ae399aa50e8fe34e399933d3680c17b9e0fade4d62d16537cfe42",
+      "ranges_sha256": "e1626e4adb02281a6935354479be1ba32a40394db4ab98ee62043206ba902b70",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b24000\\compare.stderr.txt"
     },
     {
       "complexity": 5,
@@ -159,22 +159,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 83.8,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\native16_mono.pcm",
-      "native_pcm_sha256": "508373412db3b8eaaf2d6125d0354a2c2020988681298cc419937ae8175d4e79",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "28e96c13eb1df284d2bf97bdd6ac7a1508fcd7810f8d71f7da6484bfb449df93",
-      "packet_sha256": "e5e7a58811477460d0d6035d0d026f7346f515cd70914ab852122a7b8625cdf3",
-      "ranges_sha256": "7fcf0c933a0cef0035ef33916914dc38db87aa4559ce5cb03c12d168922ee2c6",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\native16_mono.pcm",
+      "native_pcm_sha256": "f80bb08722932f8664a6101d737e7f1437e6fde66a30d1e88953d2317c688349",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "d2387859e88b419a284428d8a3710693bc2cda737bfecbb6be2b6d7f202baf82",
+      "packet_sha256": "ee43d7ab2356a04cd6f335cf8d6a52ca16b64d5b4c7ec71e63ea10b7993ea881",
+      "ranges_sha256": "8fdc243df8f208b29473cfa20961d2882270a95c6bfef7718374cf58badc55e8",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b32000\\compare.stderr.txt"
     },
     {
       "complexity": 5,
@@ -184,22 +184,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 84.9,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\native16_mono.pcm",
-      "native_pcm_sha256": "7fcf8d8c0076acb9813065cce5bf3ce81927a86ae28810bb2161f45de758106a",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "9e5e4c6c4d6a91e7d319b91c8bed085ce6d5e48cf163abe706e0062b4e0f94da",
-      "packet_sha256": "6fac2cda93505fb49c24dcc974cbf64abd60f3477cc58aa6c1cdf3778ba9d1aa",
-      "ranges_sha256": "941d2ff3403f67389edaae46ccbfe95783c334a6ed704e18bf6b68256bd4d258",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\native16_mono.pcm",
+      "native_pcm_sha256": "6f4030b4104744e08829923d968e787221acd47499dc3dae50680e132fe72918",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "8ce3707dd314c0c739162f1dbbae71c2f7e49e751f4c8289b08a50f1e8ada340",
+      "packet_sha256": "e8cfd6b864d11cd38c49f745b27d25e292d5c289031983abbf0a44899acd705f",
+      "ranges_sha256": "f5399ac07b4525fab7cc7add52e572985f9825ea37a538c64bfabf7161e34de3",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c5_b48000\\compare.stderr.txt"
     },
     {
       "complexity": 9,
@@ -209,22 +209,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
-      "quality_metric": 86.4,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\native16_mono.pcm",
-      "native_pcm_sha256": "edf9e3e6f3b94e1297edd145541c88e15015099692c11d9ada9e45d209c22516",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "45cdaa3c8738841c340c0a1e78bd4b1efadaa07d5dc8bd89f3bae52ebc3e05ae",
-      "packet_sha256": "07b7b99b07df2a2d34c725b4c755fb18ecdbde5ff2d2bdfa2a4f06f056695a30",
-      "ranges_sha256": "9cf823bc329d89ca87e2111562dd3db424673f7dfedf2854449f78dfc4818e1e",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\compare.stderr.txt"
+      "quality_metric": 86.3,
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\native16_mono.pcm",
+      "native_pcm_sha256": "59ea10dad87c5bbdb42886e35109257138823e338e31d9dac4395d73e14b5b6f",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "5f7b84ea835e6ab1899fc888f24872eb0a87136c4ae79a4f082b4954a08214d6",
+      "packet_sha256": "37ab5a13af992676899807da82eba7516c052b5b44e16b194b6c33bf3b7696b3",
+      "ranges_sha256": "57b864ede714a461645240df337f7b89972406c42dce2cc07f1e4a018741b462",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b16000\\compare.stderr.txt"
     },
     {
       "complexity": 9,
@@ -234,22 +234,22 @@
       "hybrid_frames": 0,
       "celt_frames": 136,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 73.6,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\native16_mono.pcm",
-      "native_pcm_sha256": "c6fd88e54d163f44f52cb98ed900e58b0c617540bfe2b895ffbab016fbece963",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "1744d8762d00355d1cc1cb1dcdb2e171acec2c40fe81ce1f628d4aa88f7a9517",
-      "packet_sha256": "50e85839e7546a697a9248e3b4eb32175d84d213c82def89231695e5af7d7a44",
-      "ranges_sha256": "651fc87e27cfae00d6db88ba3b630e008c0342f7637fc58a66078a9212401e77",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\native16_mono.pcm",
+      "native_pcm_sha256": "dd64a802a12b83eaea42531a3e2c9405081923fbb258c639a9cd21701b14a1ee",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "a62fce85c1a7a1c5a428410cabadeffd4ecdb5efa28876500de72b60748f234c",
+      "packet_sha256": "e898bc7d27aecb54e960f3a95e43748ca7f8dc06367f7799cbc7692892574c66",
+      "ranges_sha256": "f5eb7f8efae6c4b11a8c2ed068b663570783b8fb5bf24187887e98ea5f7bdb7d",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b24000\\compare.stderr.txt"
     },
     {
       "complexity": 9,
@@ -259,22 +259,22 @@
       "hybrid_frames": 0,
       "celt_frames": 153,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 59.6,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\native16_mono.pcm",
-      "native_pcm_sha256": "2be259d5409b89ba4c1cf3294ccca2136b51a6b0dff337c1db9e164f885dba01",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "c7c9bd76a33a8e4933ba8ec4ff72a198a97c7c0ea37970ca1251f9c2f6349aa2",
-      "packet_sha256": "193448bfd9b0e102b154307c3e62dc66b82debea94d7df29b83e6a29b8581ac8",
-      "ranges_sha256": "dd601e04ee53d5852e5d6a61180e97c604e6fab50ac7f7051cce6e2389a3504e",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\native16_mono.pcm",
+      "native_pcm_sha256": "539e706d99180169cbe020cd06b258758a64159e918b80d59de2511cee9dac6e",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "989190214b196f4f23737eb992e599bca81a01ee270707bd514662b5fc69b54e",
+      "packet_sha256": "24e9ec1448b036f69820dd2c5ee49910a2ad767f756440d495c725c7c2331c23",
+      "ranges_sha256": "09fa4710290cbe56edc0df84b19773b658374e28932bce942c384055e7f74c47",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b32000\\compare.stderr.txt"
     },
     {
       "complexity": 9,
@@ -284,22 +284,22 @@
       "hybrid_frames": 0,
       "celt_frames": 173,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 64.4,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\native16_mono.pcm",
-      "native_pcm_sha256": "02e3edeadb66d496e6987ebc31f8ae8ecb1b8c1a8c656308c3f0ab8de8ef9932",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "af81d0bf7bca43e5fbc4af6184dbca5d11353d1d1da2e256570482aa326e16b8",
-      "packet_sha256": "69977d1f6af3a34cba9aa275413e6dba8448f8a8a393f2591ef22bc28c285d72",
-      "ranges_sha256": "7de177556b5adc062067ea5a9bc6cd6b335996977abb18da66a16df5c86fd2ae",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\native16_mono.pcm",
+      "native_pcm_sha256": "7d2bfe2cd4ded6aeb4c29e619f34df7b54ebfb4e87ad8df723c3b81369376c0a",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "ffb4b4f7107507bcf0b332b811dca37c7dfae3a3bebd9816e6dbf6accaa0d517",
+      "packet_sha256": "1afa532e986cd00f89269a2ee5b4effee58ff007af558d1c486f9bce699156a3",
+      "ranges_sha256": "1b611a19e6edf8bc900f58fda46c92cd91d70cea773db06f355d97e5d5d4a0bb",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c9_b48000\\compare.stderr.txt"
     },
     {
       "complexity": 10,
@@ -309,22 +309,22 @@
       "hybrid_frames": 0,
       "celt_frames": 0,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
-      "quality_metric": 86.4,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\native16_mono.pcm",
-      "native_pcm_sha256": "edf9e3e6f3b94e1297edd145541c88e15015099692c11d9ada9e45d209c22516",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "45cdaa3c8738841c340c0a1e78bd4b1efadaa07d5dc8bd89f3bae52ebc3e05ae",
-      "packet_sha256": "07b7b99b07df2a2d34c725b4c755fb18ecdbde5ff2d2bdfa2a4f06f056695a30",
-      "ranges_sha256": "9cf823bc329d89ca87e2111562dd3db424673f7dfedf2854449f78dfc4818e1e",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\compare.stderr.txt"
+      "quality_metric": 86.3,
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\native16_mono.pcm",
+      "native_pcm_sha256": "59ea10dad87c5bbdb42886e35109257138823e338e31d9dac4395d73e14b5b6f",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "5f7b84ea835e6ab1899fc888f24872eb0a87136c4ae79a4f082b4954a08214d6",
+      "packet_sha256": "37ab5a13af992676899807da82eba7516c052b5b44e16b194b6c33bf3b7696b3",
+      "ranges_sha256": "57b864ede714a461645240df337f7b89972406c42dce2cc07f1e4a018741b462",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b16000\\compare.stderr.txt"
     },
     {
       "complexity": 10,
@@ -334,22 +334,22 @@
       "hybrid_frames": 0,
       "celt_frames": 136,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 73.6,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\native16_mono.pcm",
-      "native_pcm_sha256": "c6fd88e54d163f44f52cb98ed900e58b0c617540bfe2b895ffbab016fbece963",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "1744d8762d00355d1cc1cb1dcdb2e171acec2c40fe81ce1f628d4aa88f7a9517",
-      "packet_sha256": "50e85839e7546a697a9248e3b4eb32175d84d213c82def89231695e5af7d7a44",
-      "ranges_sha256": "651fc87e27cfae00d6db88ba3b630e008c0342f7637fc58a66078a9212401e77",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\native16_mono.pcm",
+      "native_pcm_sha256": "dd64a802a12b83eaea42531a3e2c9405081923fbb258c639a9cd21701b14a1ee",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "a62fce85c1a7a1c5a428410cabadeffd4ecdb5efa28876500de72b60748f234c",
+      "packet_sha256": "e898bc7d27aecb54e960f3a95e43748ca7f8dc06367f7799cbc7692892574c66",
+      "ranges_sha256": "f5eb7f8efae6c4b11a8c2ed068b663570783b8fb5bf24187887e98ea5f7bdb7d",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b24000\\compare.stderr.txt"
     },
     {
       "complexity": 10,
@@ -359,22 +359,22 @@
       "hybrid_frames": 0,
       "celt_frames": 153,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 59.6,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\native16_mono.pcm",
-      "native_pcm_sha256": "2be259d5409b89ba4c1cf3294ccca2136b51a6b0dff337c1db9e164f885dba01",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "c7c9bd76a33a8e4933ba8ec4ff72a198a97c7c0ea37970ca1251f9c2f6349aa2",
-      "packet_sha256": "193448bfd9b0e102b154307c3e62dc66b82debea94d7df29b83e6a29b8581ac8",
-      "ranges_sha256": "dd601e04ee53d5852e5d6a61180e97c604e6fab50ac7f7051cce6e2389a3504e",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\native16_mono.pcm",
+      "native_pcm_sha256": "539e706d99180169cbe020cd06b258758a64159e918b80d59de2511cee9dac6e",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "989190214b196f4f23737eb992e599bca81a01ee270707bd514662b5fc69b54e",
+      "packet_sha256": "24e9ec1448b036f69820dd2c5ee49910a2ad767f756440d495c725c7c2331c23",
+      "ranges_sha256": "09fa4710290cbe56edc0df84b19773b658374e28932bce942c384055e7f74c47",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b32000\\compare.stderr.txt"
     },
     {
       "complexity": 10,
@@ -384,22 +384,22 @@
       "hybrid_frames": 0,
       "celt_frames": 173,
       "compare_argv": [
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
         "-r",
         "16000",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\official48_stereo.pcm",
-        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\native16_mono.pcm"
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\official48_stereo.pcm",
+        "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\native16_mono.pcm"
       ],
       "compare_exit": 0,
       "quality_metric": 64.4,
-      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\native16_mono.pcm",
-      "native_pcm_sha256": "02e3edeadb66d496e6987ebc31f8ae8ecb1b8c1a8c656308c3f0ab8de8ef9932",
-      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\official48_stereo.pcm",
-      "reference_pcm_sha256": "af81d0bf7bca43e5fbc4af6184dbca5d11353d1d1da2e256570482aa326e16b8",
-      "packet_sha256": "69977d1f6af3a34cba9aa275413e6dba8448f8a8a393f2591ef22bc28c285d72",
-      "ranges_sha256": "7de177556b5adc062067ea5a9bc6cd6b335996977abb18da66a16df5c86fd2ae",
-      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\compare.stdout.txt",
-      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\compare.stderr.txt"
+      "native_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\native16_mono.pcm",
+      "native_pcm_sha256": "7d2bfe2cd4ded6aeb4c29e619f34df7b54ebfb4e87ad8df723c3b81369376c0a",
+      "reference_pcm_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\official48_stereo.pcm",
+      "reference_pcm_sha256": "ffb4b4f7107507bcf0b332b811dca37c7dfae3a3bebd9816e6dbf6accaa0d517",
+      "packet_sha256": "1afa532e986cd00f89269a2ee5b4effee58ff007af558d1c486f9bce699156a3",
+      "ranges_sha256": "1b611a19e6edf8bc900f58fda46c92cd91d70cea773db06f355d97e5d5d4a0bb",
+      "stdout_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\compare.stdout.txt",
+      "stderr_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\compatibility\\api_behavior\\lpc_matrix\\c10_b48000\\compare.stderr.txt"
     }
   ],
   "failures": [],
@@ -410,13 +410,13 @@
   "reference_rate": 48000,
   "reference_channels": 2,
   "format": "headerless signed16 little-endian PCM",
-  "comparator_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261211-dea0468e\\official\\opus_compare.exe",
+  "comparator_path": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-5b3cd4f5\\official\\opus_compare.exe",
   "comparator_sha256": "a4889f7bbb082167e895723d0155090d8901faa3b70ae2d5f740cb915fca7c2c",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
-  "source_sha256": "74e2a4b7ef9a607e8d237d942d9185a5e8fb388977b349d7c0efa3b6139bfaed",
+  "source_sha256": "33a7c82e66bae8d65b5675daa58b4370571c3640483630016bbe263a966fa3ac",
   "oracle": "RFC6716 section6 opus_compare exit0 for each configuration plus per-packet exact final ranges; no per-frame PCM tolerance",
   "status_from_current_run": true,
-  "source_commit": "dea0468effd61d1dbc4ed6da36ee11b19cc67540",
+  "source_commit": "5b3cd4f5759c0d38be9f6e1ed858753813010add",
   "test_sha256": "4c08ddcaf69747297abfd0da9d648a8d314f36b53107cfafc44debbce08886d8",
   "adapter_sha256": "b64eca38bf96f8945bfd999ca08f11861b8fd22bbb326daedb6bb1b68cd0dac1"
 }
