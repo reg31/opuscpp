@@ -2635,8 +2635,10 @@ struct voice_conditioning_channel {
   opus_val32 cond_lf_state, cond_dc_state, cond_score, cond_mix;
   opus_val32 cond_mid_hp, cond_mid_hp2, cond_mid_lp;
   opus_val32 cue_lf_ref;
-  int cue_provisional, cue_dc_seen;
-  opus_val32 cue_dc_idle;
+  int cue_provisional;
+  enum class bias : opus_int16 { unknown, estimated, fixed } dc_state;
+  opus_int16 bias_mismatch;
+  opus_val32 cue_dc_idle, cue_dc_lp;
   opus_int64 cue_provisional_run, cue_adapt_count, cue_consec;
   opus_val64 cue_adapt_sum;
   opus_int64 cue_run, cue_unknown_run, cue_floor_hold, cue_strict_run, cue_adapt_run, cue_rumble_consec;
@@ -3978,15 +3980,26 @@ static void update_voice_conditioning(voice_conditioning_channel& state, const o
   const opus_val32 ac_power = static_cast<opus_val32>(ac_power_d);
   const opus_val32 ac_rms = std::sqrt(ac_power);
   const bool low_ac = ac_rms < .01f;
+  if (stride == 1 && ac_power_d == 0 && std::fabs(frame_mean) > .02f && std::fabs(frame_mean) < .95f &&
+      std::all_of(pcm + 1, pcm + frame_size, [first = pcm[0]](float v) { return v == first; })) {
+    state.dc_state = voice_conditioning_channel::bias::fixed;
+    state.bias_mismatch = 0;
+    state.cue_dc_idle = frame_mean;
+  } else if (state.dc_state == voice_conditioning_channel::bias::fixed) {
+    const bool drift = std::fabs(dc - state.cue_dc_idle) > .5f * std::fabs(state.cue_dc_idle);
+    state.bias_mismatch = drift ? static_cast<opus_int16>(state.bias_mismatch + frame_size) : 0;
+    if ((low_ac && std::fabs(frame_mean - state.cue_dc_idle) > .01f) || state.bias_mismatch >= sample_rate / 10)
+      state.dc_state = voice_conditioning_channel::bias::estimated;
+  }
   if (low_ac && (state.cond_init_done || raw_e > 0.0)) {
-    if (state.cue_dc_seen == 0) {
+    if (state.dc_state == voice_conditioning_channel::bias::unknown) {
       state.cue_dc_idle = frame_mean;
-      state.cue_dc_seen = 1;
-    } else {
+      state.dc_state = voice_conditioning_channel::bias::estimated;
+    } else if (state.dc_state != voice_conditioning_channel::bias::fixed) {
       state.cue_dc_idle += (frame_mean - state.cue_dc_idle) * .2f;
     }
   }
-  const bool dc_evidence = state.cue_dc_seen != 0 && std::fabs(state.cue_dc_idle) > .02f;
+  const bool dc_evidence = state.dc_state != voice_conditioning_channel::bias::unknown && std::fabs(state.cue_dc_idle) > .02f;
   const bool dc_fast = active && std::fabs(frame_mean) > .02f && std::fabs(frame_mean) > .8f * ac_rms;
   const bool evidence = active && lf_abs > 3e-6f && (lf_abs + mid_abs) > 1e-7f;
   const bool source_supported = ac_power > 3e-6f;
@@ -4013,7 +4026,7 @@ static void update_voice_conditioning(voice_conditioning_channel& state, const o
     state.cue_provisional = 1;
     state.cue_provisional_run = 0;
   }
-  const bool dc_cleared = state.cue_dc_seen != 0 && std::fabs(state.cue_dc_idle) <= .02f;
+  const bool dc_cleared = state.dc_state != voice_conditioning_channel::bias::unknown && std::fabs(state.cue_dc_idle) <= .02f;
   const bool floor_declined = state.cue_dirty != 0 &&
                               ((state.cue_lf_ref > 0.f && lf_abs < 0.5f * state.cue_lf_ref) ||
                                (dc_cleared && state.cue_rumble_consec == 0 && !rumble_evidence));
@@ -4376,12 +4389,22 @@ static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const op
     auto& state = st->conditioning[channel];
     update_voice_conditioning(state, pcm + channel, frame_size, stride, st->Fs, coefficients);
     opus_val32 hp0 = st->hp_mem[2 * channel], hp1 = st->hp_mem[2 * channel + 1], mix = state.cond_mix;
-    float raw_memory = state.raw_dc_memory, hp_memory = state.hp_dc_memory;
+    const bool fixed_bias = state.dc_state == voice_conditioning_channel::bias::fixed;
+    if (fixed_bias && hp0 == 0 && hp1 == 0) {
+      hp1 = r * state.cue_dc_idle;
+      hp0 = -hp1;
+    }
+    const float w = 6.283185f * cutoff_Hz / st->Fs;
+    const float dc_pole = w / (1.f + w);
+    float raw_memory = state.raw_dc_memory, hp_memory = state.hp_dc_memory, dc_lp = state.cue_dc_lp;
     const opus_val32 step = (state.cond_score - state.cond_mix) / static_cast<opus_val32>(frame_size);
     float noise_mix = st->noise_mix;
     const float attack = 960.f / st->Fs;
     for (int i = 0; i < frame_size; ++i) {
-      const float raw = pcm[i * stride + channel];
+      float raw = pcm[i * stride + channel];
+      if (fixed_bias && i >= 2 && i + 2 < frame_size && std::fabs(raw - pcm[i - 1]) > .25f && pcm[i - 2] == pcm[i - 1] &&
+          pcm[i - 1] == pcm[i + 1] && pcm[i + 1] == pcm[i + 2])
+        raw = pcm[i - 1];
       const opus_val32 filtered_input = r * raw;
       const opus_val32 hp = hp0 + filtered_input;
       hp0 = hp1 - hp * A[0] - 2.f * filtered_input;
@@ -4397,6 +4420,11 @@ static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const op
       }
       mix += step;
       float output = raw + mix * (protected_sample - raw);
+      if (fixed_bias) {
+        const float dry = raw - state.cue_dc_idle;
+        dc_lp += dc_pole * ((dry - hp) - dc_lp);
+        output = dry - .5f * dc_lp;
+      }
       if (condition_noise) {
         noise_mix += (noise_target - noise_mix) * attack;
         output += noise_mix * (.85f * hp - output);
@@ -4407,6 +4435,7 @@ static bool voip_prepare_frame(OpusEncoder* st, silk_encoder* silk_enc, const op
     st->hp_mem[2 * channel + 1] = zero_tiny_float_mem(hp1);
     state.raw_dc_memory = zero_tiny_float_mem(raw_memory);
     state.hp_dc_memory = zero_tiny_float_mem(hp_memory);
+    state.cue_dc_lp = fixed_bias ? zero_tiny_float_mem(dc_lp) : 0.f;
     state.cond_mix = state.cond_score;
   }
   st->noise_mix = noise_target;
