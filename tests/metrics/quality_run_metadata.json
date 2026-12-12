@@ -1,7 +1,7 @@
 {
-  "source_commit": "900a9f6ec6af3eec2c9a1cc0cb9eefbbfb5800d2",
-  "source_blob": "c32842cbb102ff0f3d3a64e7964f15f1946b6e36",
-  "source_sha256": "27d4b00ff33642dbfd06936e7e1cdf242f54267706e6a7eebbfbb285c8356414",
+  "source_commit": "52b4d431fa3ea0d55d8655258d41427e1a6a362e",
+  "source_blob": "0a697a4504e17a3ebc7f4ac727731cb9af9d20d7",
+  "source_sha256": "9b3d4c50d247374ae36efd70d4d7bce9bc91c28ed4ce701cf3030fd1da8835cc",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -23,36 +23,36 @@
     "stereo_width_error"
   ],
   "quality_negatives": {
-    "snr_db": 23,
-    "segmental_snr_db": 25,
-    "rms_error": 23,
-    "mean_abs_error": 15,
+    "snr_db": 21,
+    "segmental_snr_db": 23,
+    "rms_error": 21,
+    "mean_abs_error": 14,
     "pesq_style": 23,
-    "visqol_style": 43,
-    "logband_corr": 41,
-    "logband_error": 42,
-    "celt_quality": 63,
-    "celt_masked_error": 63,
-    "celt_highband_error": 131,
-    "stereo_width_error": 20
+    "visqol_style": 41,
+    "logband_corr": 39,
+    "logband_error": 40,
+    "celt_quality": 62,
+    "celt_masked_error": 62,
+    "celt_highband_error": 116,
+    "stereo_width_error": 18
   },
   "publication_negatives": {
-    "snr_db": 7,
-    "segmental_snr_db": 7,
-    "rms_error": 7,
-    "mean_abs_error": 6,
+    "snr_db": 4,
+    "segmental_snr_db": 5,
+    "rms_error": 4,
+    "mean_abs_error": 4,
     "pesq_style": 5,
-    "visqol_style": 20,
-    "logband_corr": 26,
-    "logband_error": 20,
-    "celt_quality": 40,
-    "celt_masked_error": 40,
-    "celt_highband_error": 138,
-    "stereo_width_error": 12
+    "visqol_style": 18,
+    "logband_corr": 24,
+    "logband_error": 18,
+    "celt_quality": 36,
+    "celt_masked_error": 36,
+    "celt_highband_error": 114,
+    "stereo_width_error": 10
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "3377fcb3b9e9e91e585e59b46724937934712e3ca43acc0ec986f03e5ae403f1",
-  "input_manifest_sha256": "fad7e55baf27978487ff16f62fbb0b53492ac001b6de92881fd07fae913a4c3e",
+  "quality_binary_sha256": "4de750ca1b53d852f2a07077d52612211bc19ef35934c0cbee4f76dc59501ff1",
+  "input_manifest_sha256": "2bd90c6807ad14a8e4cf878e9071bceaa9c4ab4474156f8d41085c53fc01435b",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,10 +933,14 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "54b6754e9410dee253fcab449f4c9b8c993d5a2f",
+    "reference_source_commit": "900a9f6ec6af3eec2c9a1cc0cb9eefbbfb5800d2",
     "distinct_executions": 971,
     "field_count": 12,
-    "summary": {},
+    "summary": {
+      "current_values": 503,
+      "improved_fields": 257,
+      "closed_deficits": 45
+    },
     "widened_existing_deficits": []
   }
 }

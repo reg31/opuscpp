@@ -8,23 +8,23 @@ These benchmarks compare Opuscpp with official Opus.
 
 | Suite | Cases | Fields | Below official |
 |---|---:|---:|---:|
-| Matrix | 498 | 12 | 512 |
-| Publication | 806 | 12 | 328 |
+| Matrix | 498 | 12 | 480 |
+| Publication | 806 | 12 | 278 |
 
 | Metric | Better direction | Below official / 498 matrix cases | Below official / 806 publication cases |
 |---|---|---:|---:|
-| snr_db | Higher | 23 | 7 |
-| segmental_snr_db | Higher | 25 | 7 |
-| rms_error | Lower | 23 | 7 |
-| mean_abs_error | Lower | 15 | 6 |
+| snr_db | Higher | 21 | 4 |
+| segmental_snr_db | Higher | 23 | 5 |
+| rms_error | Lower | 21 | 4 |
+| mean_abs_error | Lower | 14 | 4 |
 | pesq_style | Higher | 23 | 5 |
-| visqol_style | Higher | 43 | 20 |
-| logband_corr | Higher | 41 | 26 |
-| logband_error | Lower | 42 | 20 |
-| celt_quality | Higher | 63 | 40 |
-| celt_masked_error | Lower | 63 | 40 |
-| celt_highband_error | Lower | 131 | 138 |
-| stereo_width_error | Lower | 20 | 12 |
+| visqol_style | Higher | 41 | 18 |
+| logband_corr | Higher | 39 | 24 |
+| logband_error | Lower | 40 | 18 |
+| celt_quality | Higher | 62 | 36 |
+| celt_masked_error | Lower | 62 | 36 |
+| celt_highband_error | Lower | 116 | 114 |
+| stereo_width_error | Lower | 18 | 10 |
 
 In the retained scalar S17 checkpoint, music EOF quality met the frozen tolerance in 107/108 fields across 9 rates. Music16 high-band error retained its pre-audit miss. Each 60-second stereo clip uses one 20 ms drain. [Music EOF quality and payload rates](quality_run_metadata.json).
 
@@ -34,12 +34,12 @@ In the retained scalar S17 checkpoint, music EOF quality met the frozen toleranc
 
 | Workload | Encode ratios | Decode ratios |
 |---|---:|---:|
-| AUDIO | 1.09x to 1.35x | 1.40x to 2.26x |
-| Speech and FEC60 | 1.07x to 1.39x | 1.61x to 2.37x |
+| AUDIO | 1.25x to 1.36x | 1.48x to 2.73x |
+| Speech and FEC60 | 1.08x to 1.39x | 1.59x to 2.00x |
 
 [Durations, ratios and payload rates](speed_vs_official_intrinsics_60s.csv) · [Encode](encode_speed_vs_official.csv) · [Decode](decode_speed_vs_official.csv) · [Speech and FEC60 data](voice_speed_vs_official.csv).
 
-Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.077x for Hazel and 1.125x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
+Two focused 24 kbps FEC60 repeats kept the same executable and inputs. The three-run mean encode ratios were 1.061x for Hazel and 1.076x for David. The table uses the initial complete suite. [Repeat results](speed_run_metadata.json).
 
 The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% decoder CPU time across the two link orders, compared with the source before the stride-4 refinement. These values are historical. [Native recheck and control](speed_run_metadata.json).
 
@@ -49,14 +49,14 @@ The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% de
 
 | State | Private bytes/instance | Working-set bytes/instance | Official API bytes |
 |---|---:|---:|---:|
-| current_encoder_ch1 | 21616 | 21936 | Not exposed |
-| official_encoder_ch1 | 31888 | 31888 | 31668 |
-| current_decoder_ch1 | 10624 | 10080 | Not exposed |
-| official_decoder_ch1 | 18352 | 18544 | 18468 |
+| current_encoder_ch1 | 21712 | 21952 | Not exposed |
+| official_encoder_ch1 | 31824 | 31888 | 31668 |
+| current_decoder_ch1 | 10608 | 10112 | Not exposed |
+| official_decoder_ch1 | 18320 | 18528 | 18468 |
 | current_encoder_ch2 | 32448 | 32320 | Not exposed |
 | official_encoder_ch2 | 48880 | 48720 | 48684 |
 | current_decoder_ch2 | 18272 | 18336 | Not exposed |
-| official_decoder_ch2 | 27280 | 27248 | 27236 |
+| official_decoder_ch2 | 27408 | 27280 | 27236 |
 
 [Memory data](memory_vs_official.csv).
 
@@ -66,8 +66,8 @@ The retained 2026-12-07 A9 Pro Hazel FEC60 recheck measured -0.19% and -0.13% de
 
 | Object | Text bytes | Data bytes | BSS bytes | Total bytes |
 |---|---:|---:|---:|---:|
-| host | 504272 | 0 | 15136 | 519408 |
-| android | 473948 | 344 | 17176 | 491468 |
+| host | 515000 | 0 | 15136 | 530136 |
+| android | 483404 | 344 | 17176 | 500924 |
 
 [Object-size data](binary_size.csv).
 

@@ -1,7 +1,7 @@
 {
-  "source_commit": "900a9f6ec6af3eec2c9a1cc0cb9eefbbfb5800d2",
-  "source_blob": "c32842cbb102ff0f3d3a64e7964f15f1946b6e36",
-  "source_sha256": "27d4b00ff33642dbfd06936e7e1cdf242f54267706e6a7eebbfbb285c8356414",
+  "source_commit": "52b4d431fa3ea0d55d8655258d41427e1a6a362e",
+  "source_blob": "0a697a4504e17a3ebc7f4ac727731cb9af9d20d7",
+  "source_sha256": "9b3d4c50d247374ae36efd70d4d7bce9bc91c28ed4ce701cf3030fd1da8835cc",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -216,7 +216,7 @@
         "testvector12_2ch"
       ],
       "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
-      "audit_sha256": "e878d3d457982bec1295c4cc43d62645619fd2bbce23428752c994eedfe4901e"
+      "audit_sha256": "7b7d8ac4407ba66cc1a01ceee685fdbe4cfd92d151fe4281d3078fec3a6554d3"
     },
     "same_misses": true
   },
@@ -228,7 +228,7 @@
     },
     "native_off_waveform": {
       "status": "MEASURED",
-      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-900a9f6e\\official\\libopus.a",
+      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261212-52b4d431\\official\\libopus.a",
       "configured_official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
       "scope": "Independent fresh 48kHz Float32 Native/OFF decoder defaults per case, continuous same packets, decode_fec=0, raw frame support without lookahead crop; numeric errors exclude reported nonfinite pairs.",
       "acceptance_threshold": null,
@@ -237,12 +237,12 @@
       "frames_expected": 384750,
       "frames_compared": 384750,
       "samples": 246228960,
-      "differing_samples": 124566349,
+      "differing_samples": 124565277,
       "nonfinite_samples": 0,
       "native_return_mismatches": 0,
       "official_return_mismatches": 0,
       "max_absolute_error": 2.980232238769531e-07,
-      "sum_square_error": 3.5632192270617115e-09,
+      "sum_square_error": 3.5631213888606912e-09,
       "bit_exact_cases": 0,
       "records": [
         {
@@ -366,14 +366,14 @@
           "frames_expected": 1474,
           "frames_compared": 1474,
           "samples": 2830080,
-          "differing_samples": 2036390,
+          "differing_samples": 2035221,
           "nonfinite_samples": 0,
           "native_return_mismatches": 0,
           "official_return_mismatches": 0,
           "coded_mono_packets": 0,
           "coded_stereo_packets": 1474,
           "max_absolute_error": 1.7881393432617188e-07,
-          "sum_square_error": 2.0128680979763635e-10,
+          "sum_square_error": 2.0125652368610664e-10,
           "bit_exact": false,
           "case": "clip=testvector01m.dec scenario=audio-20ms-cbr frames=1474"
         },
@@ -1158,14 +1158,14 @@
           "frames_expected": 2502,
           "frames_compared": 2502,
           "samples": 2401920,
-          "differing_samples": 1176275,
+          "differing_samples": 1176147,
           "nonfinite_samples": 0,
           "native_return_mismatches": 0,
           "official_return_mismatches": 0,
           "coded_mono_packets": 2502,
           "coded_stereo_packets": 0,
           "max_absolute_error": 4.842877388000488e-08,
-          "sum_square_error": 3.2719900196626313e-12,
+          "sum_square_error": 3.270083741812817e-12,
           "bit_exact": false,
           "case": "clip=testvector06.dec scenario=audio-20ms-cbr frames=2502"
         },
@@ -1510,14 +1510,14 @@
           "frames_expected": 2729,
           "frames_compared": 2729,
           "samples": 2619840,
-          "differing_samples": 1180005,
+          "differing_samples": 1180230,
           "nonfinite_samples": 0,
           "native_return_mismatches": 0,
           "official_return_mismatches": 0,
           "coded_mono_packets": 2729,
           "coded_stereo_packets": 0,
           "max_absolute_error": 4.842877388000488e-08,
-          "sum_square_error": 4.134871192707717e-12,
+          "sum_square_error": 4.069225381067203e-12,
           "bit_exact": false,
           "case": "clip=testvector08.dec scenario=audio-20ms-cbr frames=2729"
         },
@@ -2398,7 +2398,7 @@
       "exit": 0
     },
     "voice_conditioning_release": {
-      "stdout": "A: normal_f20=0.485 provisional_f20=0.485\nrumble f6=0.704 f20=0.982\nC2: dc_f1=0.706\nD: score_f240=0.004\nvoice_conditioning_release checks=633 failures=0\n",
+      "stdout": "A: normal_f20=0.485 provisional_f20=0.485\nrumble f6=0.704 f20=0.982\nC2: dc_f1=0.706\nD: score_f240=0.004\nvoice_conditioning_release checks=646 failures=0\n",
       "exit": 0
     },
     "voice_denoise_state": {
@@ -2420,7 +2420,7 @@
   },
   "focused_source_bound_regressions": {
     "voice_conditioning_release": {
-      "stdout": "A: normal_f20=0.485 provisional_f20=0.485\nrumble f6=0.704 f20=0.982\nC2: dc_f1=0.706\nD: score_f240=0.004\nvoice_conditioning_release checks=633 failures=0\n",
+      "stdout": "A: normal_f20=0.485 provisional_f20=0.485\nrumble f6=0.704 f20=0.982\nC2: dc_f1=0.706\nD: score_f240=0.004\nvoice_conditioning_release checks=646 failures=0\n",
       "exit": 0
     },
     "voice_denoise_state": {
