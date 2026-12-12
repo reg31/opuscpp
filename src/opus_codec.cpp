@@ -10301,7 +10301,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           alignas(32) std::array<opus_val16, 2 * nbEBands> dry_old{};
           alignas(32) std::array<opus_val16, 2 * nbEBands> dry_err{};
           alignas(32) std::array<int, nbEBands> dry_tf{};
-          const auto run_dry_coarse = [&] {
+          const auto run_dry_coarse = [&]() -> opus_int32 {
             std::memcpy(dry_coarse_buf, energy_stage_buffer.data(), energy_stage_coder.storage);
             dry_coarse_enc = energy_stage_coder;
             dry_coarse_enc.buf = dry_coarse_buf;
