@@ -8949,6 +8949,12 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     if (!transient_enabled)
       isTransient = 0;
     bool have_long_spectrum = false;
+    if (hybrid && CC == 1 && transient_enabled && !isTransient && !weak_transient && st->consec_transient == 1 &&
+        st->silk_info.signalType == 1 && transient_mask > 100 && celt_inner_prod_c(in, in + 1, overlap - 1) < 0.f) {
+      const float initial = celt_inner_prod_c(in, in, overlap);
+      isTransient = celt_inner_prod_c(in + overlap, in + overlap, overlap) > 2.f * initial &&
+                    celt_inner_prod_c(in + 2 * overlap, in + 2 * overlap, overlap) > 4.f * initial;
+    }
     const int history_end = std::min(end, static_cast<int>(st->lastCodedBands));
     if (signal_bw_main && hybrid && transient_enabled && !silence && !isTransient && !weak_transient &&
         effectiveBytes >= 15 && transient_mask > 60 && history_end > start) {
