@@ -120,6 +120,10 @@ int main() {
       CHECK(opus_encoder_ctl(encoder, OPUS_SET_INBAND_FEC(1)) == OPUS_OK, "enable FEC");
       for (int i = 0; i < 30; ++i)
         CHECK(encode(440.f) > 0 && !encoder->low_tone_music, "preserve FEC decision");
+      using whistle = voice_background::whistle_evidence;
+      encoder->hum.background.whistle = whistle::diffuse;
+      CHECK(opus_encoder_ctl(encoder, OPUSCPP_SET_VOICE_DENOISE(1)) == OPUS_OK &&
+            encoder->hum.background.whistle == whistle::none, "clear provisional detection when denoising takes over");
       opus_encoder_destroy(encoder);
     }
   }
@@ -133,12 +137,17 @@ int main() {
     CHECK(attenuate_voice_whistle(signal.data(), out, rate), "recognize a narrow upper-band whistle");
     CHECK(out[0] == signal[0] && out[n - 1] == signal[n - 1], "preserve the frame edges");
     CHECK(std::abs(out[n / 2 + 1]) < 1e-4f, "attenuate the coherent component");
+    out = signal;
+    CHECK(attenuate_voice_whistle(signal.data(), out, rate, true), "recognize a provisional whistle");
+    CHECK(out.front() == signal.front() && out.back() == signal.back(), "preserve provisional frame edges");
+    CHECK(std::abs(out[n / 2 + 1]) < .001f, "suppress the provisional whistle");
     auto short_frame = std::span(out).first(2 * lag);
     CHECK(!attenuate_voice_whistle(signal.data(), short_frame, rate), "require samples on both sides");
     for (int i = 0; i < n; ++i)
       signal[i] = .1f * std::sin(2.f * test_pi * 250.f * i / rate);
     out = signal;
     CHECK(!attenuate_voice_whistle(signal.data(), out, rate) && out == signal, "leave a voice fundamental alone");
+    CHECK(!attenuate_voice_whistle(signal.data(), out, rate, true) && out == signal, "preserve speech during provisional detection");
     std::fill(signal.begin(), signal.end(), 0.f);
     CHECK(!attenuate_voice_whistle(signal.data(), out, rate), "ignore silence");
   }

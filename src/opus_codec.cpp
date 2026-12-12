@@ -2611,7 +2611,7 @@ static void reset_voice_denoise_state(VoiceDenoiseState& state) noexcept {
 struct voice_background {
   float peak, low, high, correlation, mix;
   int blocks;
-  bool whistle;
+  enum class whistle_evidence : unsigned char { none, diffuse, sustained } whistle;
   struct {
     int active;
     float power_sum, previous_mean, coherence_sum, bed;
@@ -4243,7 +4243,7 @@ static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float
   }
 }
 
-static bool attenuate_voice_whistle(const float* pcm, std::span<float> frame, int rate) {
+static bool attenuate_voice_whistle(const float* pcm, std::span<float> frame, int rate, bool provisional = false) {
   const int n = static_cast<int>(frame.size());
   float power = 0.f, curvature = 0.f, prev = 0.f;
   for (int i = 1; i < n; ++i) {
@@ -4263,8 +4263,9 @@ static bool attenuate_voice_whistle(const float* pcm, std::span<float> frame, in
     cross += (pcm[i] - pcm[i - 1]) * (pcm[i - lag] - pcm[i - lag - 1]);
   if (!(cross < -.9f * power))
     return false;
-  const int ramp = rate / 250;
-  const float slope = .25f / ramp;
+  const int ramp = rate / (provisional ? 500 : 250);
+  const float depth = provisional ? .25f * (-cross / power) : .25f;
+  const float slope = depth / ramp;
   std::copy_n(frame.data(), lag, history.data());
   int index = 0;
   for (int i = lag; i < n - lag; ++i) {
@@ -4571,11 +4572,22 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   auto& background = st->hum.background;
   const bool other_filter = st->hum.held || st->noise_hold || st->white_hold > 0 || denoise_handled;
   const bool background_noise = background.blocks >= 5 && background.correlation < 1.f / 6.f;
-  const bool check_whistle = background_noise || background.whistle;
-  background.whistle = false;
-  if (check_whistle && !other_filter && st->channels == 1 && st->application == OPUS_APPLICATION_VOIP &&
-      metrics.mono_diff_ratio > .05f && frame_size >= st->Fs / 100)
-    background.whistle = attenuate_voice_whistle(pcm, frame_pcm.first(frame_size), st->Fs) && background_noise;
+  using whistle = voice_background::whistle_evidence;
+  const auto previous = std::exchange(background.whistle, whistle::none);
+  if (!other_filter && st->channels == 1 && st->application == OPUS_APPLICATION_VOIP &&
+      metrics.mono_diff_ratio > .05f && frame_size >= st->Fs / 100) {
+    const auto& diffuse = background.diffuse;
+    const bool early = !st->voice_denoise && background.blocks >= 2 && background.correlation < 1.f / 6.f &&
+                       diffuse.active >= 5 && 6.f * diffuse.coherence_sum < diffuse.active;
+    const bool sustained = background_noise || previous == whistle::sustained;
+    if ((sustained || early || previous == whistle::diffuse) &&
+        attenuate_voice_whistle(pcm, frame_pcm.first(frame_size), st->Fs, !sustained)) {
+      if (background_noise)
+        background.whistle = whistle::sustained;
+      else if (early && previous == whistle::none)
+        background.whistle = whistle::diffuse;
+    }
+  }
   if (other_filter)
     background.diffuse = {};
   if (background.blocks >= 25 || background.diffuse.bed > .25f * background.peak || background.mix > 0.f) {
@@ -20647,6 +20659,8 @@ template <int Maximum, typename... Commit> [[nodiscard]] static inline auto ctl_
         if (st->voice_denoise == nullptr) {
           return OPUS_ALLOC_FAIL;
         }
+        if (st->hum.background.whistle == voice_background::whistle_evidence::diffuse)
+          st->hum.background.whistle = voice_background::whistle_evidence::none;
         reset_voice_denoise_state(*st->voice_denoise);
       }
       return OPUS_OK;
