@@ -7797,7 +7797,11 @@ template <bool Encode> static inline void process_tf_changes(int start, int end,
   }
 }
 
-enum class celt_upper_stereo { ordinary, steady, peaked };
+enum class celt_upper_stereo {
+  ordinary,
+  steady,
+  peaked
+};
 
 static celt_upper_stereo celt_upper_profile(const celt_glog* energy, const celt_glog* previous) noexcept {
   constexpr int bands = celt_default_nb_ebands;
