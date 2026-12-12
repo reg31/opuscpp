@@ -7586,7 +7586,7 @@ static double haar_l1_metric(celt_norm* output, const celt_norm* input, int N0, 
 }
 
 static bool celt_opposed_peak(const celt_norm* spectrum, const celt_ener* energy, const celt_glog* previous,
-                               int band, int end, int LM, int N) noexcept {
+                              int band, int end, int LM, int N) noexcept {
   constexpr int stride = celt_default_nb_ebands;
   if (band < 1 || band + 1 >= end)
     return false;
@@ -9856,7 +9856,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         }
         st->stereo_saving = analyzed_stereo_saving;
         alloc_trim = opposed_peak && dual_stereo && !isTransient && offsets[analyzed_intensity]
-                         ? std::max(4, analyzed_alloc_trim) : analyzed_alloc_trim;
+                         ? std::max(4, analyzed_alloc_trim)
+                         : analyzed_alloc_trim;
       }
       ec_enc_icdf(enc, alloc_trim, trim_icdf.data(), 7);
       tell = ec_tell_frac(enc);
