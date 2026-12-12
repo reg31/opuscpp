@@ -1,7 +1,7 @@
 {
-  "source_commit": "dea0468effd61d1dbc4ed6da36ee11b19cc67540",
-  "source_blob": "748d03f7bf8de9d395940b60b3ef6911bba1a08a",
-  "source_sha256": "74e2a4b7ef9a607e8d237d942d9185a5e8fb388977b349d7c0efa3b6139bfaed",
+  "source_commit": "5b3cd4f5759c0d38be9f6e1ed858753813010add",
+  "source_blob": "566ffaa4af1568c90fa4377fb1db26b015d72ec9",
+  "source_sha256": "33a7c82e66bae8d65b5675daa58b4370571c3640483630016bbe263a966fa3ac",
   "header_sha256": "d804f0d92d8c420860d08bd422d457361d72146aa06281f2d0ffa2ac429bf1e1",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -23,36 +23,36 @@
     "stereo_width_error"
   ],
   "quality_negatives": {
-    "snr_db": 29,
-    "segmental_snr_db": 31,
-    "rms_error": 29,
-    "mean_abs_error": 21,
-    "pesq_style": 29,
-    "visqol_style": 82,
-    "logband_corr": 81,
-    "logband_error": 77,
-    "celt_quality": 129,
-    "celt_masked_error": 129,
-    "celt_highband_error": 143,
+    "snr_db": 23,
+    "segmental_snr_db": 25,
+    "rms_error": 23,
+    "mean_abs_error": 15,
+    "pesq_style": 23,
+    "visqol_style": 47,
+    "logband_corr": 41,
+    "logband_error": 48,
+    "celt_quality": 76,
+    "celt_masked_error": 76,
+    "celt_highband_error": 145,
     "stereo_width_error": 20
   },
   "publication_negatives": {
-    "snr_db": 19,
-    "segmental_snr_db": 19,
-    "rms_error": 19,
-    "mean_abs_error": 18,
-    "pesq_style": 17,
-    "visqol_style": 152,
-    "logband_corr": 166,
-    "logband_error": 138,
-    "celt_quality": 242,
-    "celt_masked_error": 242,
-    "celt_highband_error": 165,
+    "snr_db": 7,
+    "segmental_snr_db": 7,
+    "rms_error": 7,
+    "mean_abs_error": 6,
+    "pesq_style": 5,
+    "visqol_style": 27,
+    "logband_corr": 26,
+    "logband_error": 31,
+    "celt_quality": 77,
+    "celt_masked_error": 77,
+    "celt_highband_error": 162,
     "stereo_width_error": 12
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "e82afc540e2259c4416d3e4f5420ee50ae56038d08bcdf4ed31449c65f50507a",
-  "input_manifest_sha256": "64c4c13cf495a34272d3ea4da7d2c73366238af4b66f3fb9595f69dc43febcc0",
+  "quality_binary_sha256": "80e16b04ff1b8b31805089837085f3dbfdfa9f9f222cd4d453290ac1ffe58043",
+  "input_manifest_sha256": "9540ad6aa8b496d33088b9567f00eb353943a70433a4a8c37f7f76fb6958cfcd",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,14 +933,185 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "3f621a6e2d70327acdde5d4d9ff31fc84308f93d",
+    "reference_source_commit": "dea0468effd61d1dbc4ed6da36ee11b19cc67540",
     "distinct_executions": 971,
     "field_count": 12,
     "summary": {
-      "current_values": 48,
-      "improved_fields": 40,
-      "closed_deficits": 2
+      "current_values": 4435,
+      "improved_fields": 4051,
+      "closed_deficits": 863,
+      "worsened_deficits": 12,
+      "new_deficits": 16
     },
-    "widened_existing_deficits": []
+    "widened_existing_deficits": [
+      {
+        "case": "matrix_147",
+        "field": "celt_highband_error",
+        "prior_delta": -0.0064452450738398115,
+        "current_delta": -0.34085276897862576
+      },
+      {
+        "case": "matrix_148",
+        "field": "celt_highband_error",
+        "prior_delta": 0.004235080661387169,
+        "current_delta": -0.3192330637062475
+      },
+      {
+        "case": "matrix_149",
+        "field": "celt_quality",
+        "prior_delta": -0.00629662322202762,
+        "current_delta": -0.030339056074382142
+      },
+      {
+        "case": "matrix_149",
+        "field": "celt_masked_error",
+        "prior_delta": -0.005068389183927546,
+        "current_delta": -0.024424003273066153
+      },
+      {
+        "case": "matrix_149",
+        "field": "celt_highband_error",
+        "prior_delta": 0.0009600836413664812,
+        "current_delta": -0.32009199324721305
+      },
+      {
+        "case": "matrix_150",
+        "field": "visqol_style",
+        "prior_delta": 0.03698696343955987,
+        "current_delta": -0.0014182647246805402
+      },
+      {
+        "case": "matrix_150",
+        "field": "logband_error",
+        "prior_delta": 0.02876262967249789,
+        "current_delta": -0.005446836747428116
+      },
+      {
+        "case": "matrix_150",
+        "field": "celt_highband_error",
+        "prior_delta": -0.0023948641104440897,
+        "current_delta": -0.3599941643256031
+      },
+      {
+        "case": "matrix_151",
+        "field": "celt_highband_error",
+        "prior_delta": 0.00447538821377582,
+        "current_delta": -0.33301248565248964
+      },
+      {
+        "case": "matrix_152",
+        "field": "celt_highband_error",
+        "prior_delta": 0.008886851726771054,
+        "current_delta": -0.32491267906649124
+      },
+      {
+        "case": "matrix_153",
+        "field": "visqol_style",
+        "prior_delta": 0.041381047844913255,
+        "current_delta": -0.011461250096729714
+      },
+      {
+        "case": "matrix_153",
+        "field": "logband_error",
+        "prior_delta": 0.030712947860833395,
+        "current_delta": -0.01470398716833507
+      },
+      {
+        "case": "matrix_153",
+        "field": "celt_highband_error",
+        "prior_delta": -0.0006604480944875698,
+        "current_delta": -0.3665441749952083
+      },
+      {
+        "case": "matrix_154",
+        "field": "visqol_style",
+        "prior_delta": 0.04587714168081192,
+        "current_delta": -0.02238177538824271
+      },
+      {
+        "case": "matrix_154",
+        "field": "logband_error",
+        "prior_delta": 0.03307854018057939,
+        "current_delta": -0.02421282285180898
+      },
+      {
+        "case": "matrix_154",
+        "field": "celt_highband_error",
+        "prior_delta": -7.438567322309993e-05,
+        "current_delta": -0.369046334692895
+      },
+      {
+        "case": "matrix_155",
+        "field": "visqol_style",
+        "prior_delta": 0.051827134531978736,
+        "current_delta": -0.020312781748829778
+      },
+      {
+        "case": "matrix_155",
+        "field": "logband_error",
+        "prior_delta": 0.0375771123885412,
+        "current_delta": -0.022245945845463348
+      },
+      {
+        "case": "matrix_155",
+        "field": "celt_highband_error",
+        "prior_delta": -0.00010871397588839004,
+        "current_delta": -0.3692351526631692
+      },
+      {
+        "case": "tonal_stress_tonal_stress_voip_128000_c10_p0_d0",
+        "field": "celt_highband_error",
+        "prior_delta": -0.0001274209790370802,
+        "current_delta": -0.00749581462861296
+      },
+      {
+        "case": "tonal_stress_tonal_stress_voip_16000_c10_p0_d0",
+        "field": "celt_highband_error",
+        "prior_delta": -0.006907272920370577,
+        "current_delta": -0.015185825879664105
+      },
+      {
+        "case": "tonal_stress_tonal_stress_voip_192000_c10_p0_d0",
+        "field": "celt_highband_error",
+        "prior_delta": -6.308722714284997e-05,
+        "current_delta": -0.00796259426312469
+      },
+      {
+        "case": "tonal_stress_tonal_stress_voip_256000_c10_p0_d0",
+        "field": "celt_highband_error",
+        "prior_delta": -3.7775489121300086e-05,
+        "current_delta": -0.008024413974438399
+      },
+      {
+        "case": "tonal_stress_tonal_stress_voip_48000_c10_p0_d0",
+        "field": "logband_error",
+        "prior_delta": 0.0044534677712239484,
+        "current_delta": -4.687760468164576e-05
+      },
+      {
+        "case": "tonal_stress_tonal_stress_voip_48000_c10_p0_d0",
+        "field": "celt_highband_error",
+        "prior_delta": 0.00039465512692807986,
+        "current_delta": -0.006630145843879193
+      },
+      {
+        "case": "tonal_stress_tonal_stress_voip_64000_c10_p0_d0",
+        "field": "visqol_style",
+        "prior_delta": 0.004372782386722562,
+        "current_delta": -7.425295497665019e-05
+      },
+      {
+        "case": "tonal_stress_tonal_stress_voip_64000_c10_p0_d0",
+        "field": "logband_error",
+        "prior_delta": 0.001790178872668649,
+        "current_delta": -0.002094760593920532
+      },
+      {
+        "case": "tonal_stress_tonal_stress_voip_96000_c10_p0_d0",
+        "field": "celt_highband_error",
+        "prior_delta": -8.929120148324851e-05,
+        "current_delta": -0.005082558154149619
+      }
+    ]
   }
 }

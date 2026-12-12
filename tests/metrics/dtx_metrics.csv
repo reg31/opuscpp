@@ -6,7 +6,7 @@ dtx_reentry,16000,quiet_voice,,,0.467221,0.708030,2.707325,0.759438
 dtx_false_positive,16000,far_field,0,0,,,,
 dtx_reentry,16000,far_field,,,0.556863,0.819201,0.745584,1.110476
 dtx_false_positive,16000,noisy_voice,0,0,,,,
-dtx_reentry,16000,noisy_voice,,,0.948618,1.050055,2.323347,2.083455
+dtx_reentry,16000,noisy_voice,,,0.867626,1.050055,3.692598,2.083455
 dtx_false_positive,16000,two_speakers,0,0,,,,
 dtx_reentry,16000,two_speakers,,,0.063052,0.714022,0.002567,0.735450
 dtx_false_positive,16000,speech_music,0,0,,,,
@@ -20,7 +20,7 @@ dtx_reentry,24000,quiet_voice,,,0.284528,0.733938,0.590181,0.046976
 dtx_false_positive,24000,far_field,0,0,,,,
 dtx_reentry,24000,far_field,,,0.549187,0.800514,0.535543,1.010243
 dtx_false_positive,24000,noisy_voice,0,0,,,,
-dtx_reentry,24000,noisy_voice,,,0.949720,1.027264,1.324392,1.346731
+dtx_reentry,24000,noisy_voice,,,0.850122,1.027264,3.083738,1.346731
 dtx_false_positive,24000,two_speakers,0,0,,,,
 dtx_reentry,24000,two_speakers,,,0.082625,0.559172,0.086283,0.188358
 dtx_false_positive,24000,speech_music,0,0,,,,
