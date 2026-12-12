@@ -4135,7 +4135,15 @@ static void update_voice_background(voice_background& state, const std::array<fl
   const float similarity = std::clamp(cross * cross / (std::max(energy, 1e-5f) * power), 0.f, 1.f);
   auto& diffuse = state.diffuse;
   diffuse.power_sum += power;
-  diffuse.coherence_sum += similarity;
+  float adjacent = 0.f, center = 0.f, projection = 0.f;
+  for (int i = 21; i < 39; ++i) {
+    const float pair = means[i - 1] + means[i + 1];
+    adjacent += pair * pair;
+    center += means[i] * means[i];
+    projection += pair * means[i];
+  }
+  const bool tonal = adjacent * center - projection * projection < .0625f * center * center;
+  diffuse.coherence_sum += tonal ? 1.f : similarity;
   if (++diffuse.active == 25) {
     const float mean = diffuse.coherence_sum < 25.f / 6.f ? diffuse.power_sum / 25.f : 0.f;
     diffuse.bed = std::min(mean, diffuse.previous_mean);
@@ -4213,6 +4221,14 @@ static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float
       out[i] -= k * v;
     }
   }
+}
+
+static float voice_smoothing_weight(int bitrate, int sample_rate) {
+  const float bits_per_sample = static_cast<float>(bitrate) / sample_rate;
+  if (bits_per_sample <= .5f)
+    return 1.f;
+  const float pressure = .5f / bits_per_sample;
+  return std::max(2.f - 2.f * bits_per_sample, pressure * pressure * pressure);
 }
 
 static bool steady_noise(const float* pcm, int n, const frame_activity_metrics& metrics, bool white) {
@@ -4489,7 +4505,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   if (st->white_hold > 0 && st->application == OPUS_APPLICATION_VOIP && st->channels == 1 &&
       st->voip_noise_confidence_Q7 >= voip_noise_confidence_apply_Q7 && !denoise_handled && !st->noise_hold) {
     const float rate_ratio = st->Fs * (1.f / 48000.f);
-    const float scale = .25f * rate_ratio * rate_ratio * std::min(1.f, metrics.mono_diff_ratio);
+    const float scale = .25f * rate_ratio * rate_ratio * std::min(1.f, metrics.mono_diff_ratio) * voice_smoothing_weight(st->bitrate_bps, st->Fs);
     float prev = frame_pcm[0];
     for (int i = 1; i < frame_size - 1; ++i) {
       const float cur = frame_pcm[i];

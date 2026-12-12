@@ -84,10 +84,10 @@ int main() {
   {
     voice_background background{};
     std::array<float, 40> means{};
-    const auto block = [&](int harmonic, float gain) {
+    const auto block = [&](int harmonic, float gain, int other = 0) {
       std::copy_n(means.begin() + 20, 20, means.begin());
       for (int i = 0; i < 20; ++i)
-        means[i + 20] = gain * std::sin(test_pi * .1f * harmonic * i);
+        means[i + 20] = gain * (std::sin(test_pi * .1f * harmonic * i) + std::sin(test_pi * .1f * other * i));
       update_voice_background(background, means, 0.f);
     };
     block(3, .3f);
@@ -106,10 +106,14 @@ int main() {
     block(5, 0.f);
     CHECK(!background.blocks, "reset on silence");
     background = {};
-    for (int i = 0; i < 49; ++i)
+    for (int i = 0; i < 50; ++i)
       block(3 + i % 4, .1f);
+    CHECK(background.diffuse.bed == 0.f, "pitch changes do not turn tones into diffuse noise");
+    background = {};
+    for (int i = 0; i < 49; ++i)
+      block(1 + i % 4, .1f, 6 + i % 4);
     CHECK(background.diffuse.bed == 0.f, "require two complete diffuse windows");
-    block(4, .1f);
+    block(2, .1f, 7);
     CHECK(background.diffuse.bed > .95f * background.peak, "track a sustained diffuse floor");
     block(4, .001f);
     CHECK(background.diffuse.bed == 0.f, "release when the background drops");
@@ -119,6 +123,9 @@ int main() {
   }
 
   for (const int rate : {8000, 12000, 16000, 24000, 48000}) {
+    CHECK(voice_smoothing_weight(rate / 2, rate) == 1.f, "retain noise smoothing at low rates");
+    CHECK(voice_smoothing_weight(rate, rate) < voice_smoothing_weight(rate * 3 / 4, rate), "ease smoothing with increasing resolution");
+    CHECK(voice_smoothing_weight(rate * 2, rate) < .02f, "preserve detail with ample bits per sample");
     const int step = rate / 1000;
     std::array<float, test_frame> signal{}, out{};
     voice_hum_filter filter{};
