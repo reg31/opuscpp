@@ -9776,8 +9776,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               };
               const auto st_a = run_sim(tf_res, offsets, 0);
               const auto quantum = [&](int band) {
-                const int width = C * ((eband5ms[band + 1] - eband5ms[band]) << LM);
-                return std::min(width << 3, std::max(48, width));
+                return celt_boost_quantum(C * ((eband5ms[band + 1] - eband5ms[band]) << LM));
               };
               const auto supported = [&](const SimResult& allocation, int band) {
                 const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + band];
@@ -9922,9 +9921,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   continue;
                 if (ca_a.fine[bu] < st_a.fine[bu])
                   return;
-                const int wb = static_cast<int>(eband5ms[b + 1]) - static_cast<int>(eband5ms[b]);
-                const int bw = wb << LM;
-                const int ent = bw == 1 ? 8 : static_cast<int>(cache_bits50[cache_index50[(LM + 1) * nbEBands + b] + 1]) + 1;
+                const int ent = cache_bits50[cache_index50[(LM + 1) * nbEBands + b] + 1] + 1;
                 if (st_a.coded > b && st_a.pulses[bu] >= ent && (ca_a.coded <= b || ca_a.pulses[bu] < ent))
                   return;
               }
@@ -10314,12 +10311,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 
           if (round0_pre_dyn_tell - dry_pre_dyn_tell >= 160) {
             const auto step_q3 = [&](int b) {
-              const int width = C * ((eband5ms[b + 1] - eband5ms[b]) << LM);
-              return std::min(width << 3, std::max(48, width));
+              return celt_boost_quantum(C * ((eband5ms[b + 1] - eband5ms[b]) << LM));
             };
             auto emitted_requests = energy_stage_offsets;
             bool price_rejected = false;
-            int dry_intensity = 0, dry_dual = 0, dry_coded = 0;
+            int dry_intensity = 0, dry_dual = 0, dry_coded = 0, dry_trim = analyzed_alloc_trim;
             auto eval_dry_alloc = [&](const int* cand_in, int* out_sig, int* out_pul) -> bool {
               alignas(32) unsigned char abuf[1280];
               std::memcpy(abuf, dry_coarse_buf, dry_coarse_enc.storage);
@@ -10337,14 +10333,13 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               std::copy_n(aoffs.data(), end, out_sig);
               int atrim = 5;
               if (atell + (6 << 3) <= (total_bits << 3) - aboost) {
-                if (analyzed_alloc_trim >= 0) {
-                  atrim = analyzed_alloc_trim;
-                } else {
+                if (dry_trim < 0) {
                   auto dry_saving = std::get<1>(energy_stage_state);
                   const auto value = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &dry_saving,
                                                                analyzed_intensity, equiv_rate, tf_estimate, upper != celt_upper_stereo::ordinary);
-                  atrim = std::clamp(static_cast<int>(std::floor(.5f + value)), 0, 10);
+                  dry_trim = std::clamp(static_cast<int>(std::floor(.5f + value)), 0, 10);
                 }
+                atrim = dry_trim;
                 ec_enc_icdf(&aenc, atrim, trim_icdf.data(), 7);
                 atell = ec_tell_frac(&aenc);
               }
