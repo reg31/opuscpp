@@ -88,7 +88,7 @@ int main() {
       std::copy_n(means.begin() + 20, 20, means.begin());
       for (int i = 0; i < 20; ++i)
         means[i + 20] = gain * std::sin(test_pi * .1f * harmonic * i);
-      update_voice_background(background, means);
+      update_voice_background(background, means, 0.f);
     };
     block(3, .3f);
     for (int i = 0; i < 30; ++i)
@@ -116,6 +116,27 @@ int main() {
     for (int i = 0; i < 50; ++i)
       block(3, .1f);
     CHECK(background.diffuse.bed == 0.f, "coherent speech does not qualify as a diffuse floor");
+  }
+
+  for (const int rate : {8000, 12000, 16000, 24000, 48000}) {
+    const int step = rate / 1000;
+    std::array<float, test_frame> signal{}, out{};
+    voice_hum_filter filter{};
+    filter.background.peak = 1.f;
+    filter.used = 20;
+    for (int i = 0; i < 20 * step; ++i) {
+      const float mean = (i / step) % 2 ? .01f : -.01f;
+      signal[i] = mean + (i % step < step / 2 ? .02f : -.02f);
+    }
+    const int split = step / 2 - 1;
+    suppress_voice_hum(filter, signal.data(), out.data(), split, rate);
+    suppress_voice_hum(filter, signal.data() + split, out.data() + split, 20 * step - split, rate);
+    CHECK(filter.background.diffuse.active == 1, "retain detail cancelled by millisecond averaging");
+    CHECK(filter.detail_power == 0.f, "reset detail at the block boundary");
+    for (int i = 0; i < 20 * step; ++i)
+      signal[i] = (i / step) % 2 ? .01f : -.01f;
+    suppress_voice_hum(filter, signal.data(), out.data(), 20 * step, rate);
+    CHECK(filter.background.diffuse.active == 0, "release at the same mean power without detail");
   }
 
   {
