@@ -6370,7 +6370,7 @@ static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_nor
   }
 }
 
-static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const celt_norm* right, int quota, const celt_fold_attack& attack, bool fold_anchor) {
+static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const celt_norm* right, int quota, const celt_fold_attack& attack, bool top_coded, bool fold_anchor) {
   constexpr int bands = celt_default_nb_ebands;
   const int band = ctx.i;
   const auto power = [&](int i) {
@@ -6541,7 +6541,7 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
       y.fill(0);
       y[onset ^ 1] = -strong[onset];
       index[weak] = celt_rank_donor(y.data());
-      if (fold_anchor && 4.f * std::min(l, r) >= std::max(l, r) && pressure > total)
+      if (top_coded && fold_anchor && 4.f * std::min(l, r) >= std::max(l, r) && pressure > total)
         index[1 - weak] = index[weak];
     }
   } else {
@@ -6561,6 +6561,32 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
       if (missing == 1 && active && spare && error(reflected, gain) < best) {
         y = reflected;
         previous = 0;
+      }
+    }
+    if (top_coded && blocks == 4 && pressure > std::min(l, r)) {
+      int leak = -1, dest = -1, shared = 0;
+      bool conflict = false;
+      float peak = 0.f;
+      for (int j = 0; j < 8; ++j) {
+        if (quiet(j)) {
+          conflict |= strong[j] != 0;
+          if (y[j] != 0) {
+            conflict |= leak >= 0 || std::abs(y[j]) > 1;
+            leak = j;
+          }
+        } else {
+          shared += strong[j] * y[j] > 0;
+          conflict |= strong[j] * y[j] < 0;
+          if (!y[j] && std::abs(strong[j]) == 1 && strong[j ^ 1] * y[j ^ 1] == 1 && source[j] * strong[j] > peak) {
+            peak = source[j] * strong[j];
+            dest = j;
+          }
+        }
+      }
+      if (!conflict && shared >= 2 && leak >= 0 && dest >= 0) {
+        y[leak] = 0;
+        y[dest] = strong[dest];
+        previous = dest;
       }
     }
     if (previous >= 0)
@@ -6679,7 +6705,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
         }
       }
       if (!donor_encoded && attack && i < 8 && tf_change <= 1)
-        donor_encoded = celt_encode_fold_pair(ctx, X, Y, b / 2, *attack, codedBands == end && b > (N << 3) && pulses[i + 1] <= (N << 3));
+        donor_encoded = celt_encode_fold_pair(ctx, X, Y, b / 2, *attack, codedBands == end, b > (N << 3) && pulses[i + 1] <= (N << 3));
       if (attack && N > 8 && codedBands < end) {
         const bool last_dual = i + 1 == intensity;
         const bool single_pair = last_dual && tf_change == 1 && N == 16 && !spread && std::popcount(attack->quiet) == 3;
