@@ -6307,17 +6307,19 @@ struct celt_fold_attack {
   unsigned quiet = 0;
 };
 
-static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_norm* right, int n, int quota, unsigned quiet) {
+static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_norm* right, int n, int quota, unsigned quiet, bool last_source) {
   constexpr int bands = celt_default_nb_ebands;
   constexpr int blocks = 8;
   constexpr int top_width = blocks * (eband5ms[bands] - eband5ms[bands - 1]);
   const auto* cache = cache_bits50.data() + cache_index50[4 * bands + ctx.i];
   if (celt_pulse_index_for_bits(cache, quota - 1) != 1 || ctx.remaining_bits < 2 * (cache[1] + 1))
     return;
+  const bool align_tail = last_source && n == 2 * blocks && ctx.tf_change < 0;
+  const int required = align_tail ? top_width : 4 * top_width;
   for (int c : {0, bands}) {
     const float top = ctx.bandE[c + bands - 1];
     const float source = ctx.bandE[c + ctx.i];
-    if (!(top * top * n > 4.f * top_width * source * source))
+    if (!(top * top * n > required * source * source))
       return;
   }
   if (ctx.bandE[ctx.i] > ctx.bandE[bands + ctx.i])
@@ -6333,6 +6335,10 @@ static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_nor
     }
   }
   if (weak > 1e-12f && weak < .5f && strong > .5f) {
+    if (align_tail) {
+      std::copy_n(right, 2 * blocks, left);
+      return;
+    }
     const float scale = 1.f / std::sqrt(weak);
     for (int j = 0; j < n; ++j)
       left[j] = masked(j) ? 0.f : scale * left[j];
@@ -6609,7 +6615,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
       if (!donor_encoded && attack && i < 8 && tf_change <= 1)
         donor_encoded = celt_encode_fold_pair(ctx, X, Y, b / 2, *attack, codedBands == end && b > (N << 3) && pulses[i + 1] <= (N << 3));
       if (attack && N > 8 && tf_change <= 0 && codedBands < end)
-        celt_align_fold_pulse(ctx, X, Y, N, b / 2, attack->quiet);
+        celt_align_fold_pulse(ctx, X, Y, N, b / 2, attack->quiet, i + 1 == codedBands && codedBands == intensity);
       if (!donor_encoded) {
         x_cm = quant_band(&ctx, X, N, b / 2, B, lowband, LM, lowband_out, 1.0f, lowband_scratch, x_cm);
         y_cm = quant_band(&ctx, Y, N, b / 2, B, lowband2, LM, lowband_out2, 1.0f, lowband_scratch, y_cm);
