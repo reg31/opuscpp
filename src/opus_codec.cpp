@@ -5498,6 +5498,39 @@ static opus_val32 celt_gram_angle(opus_val32 left, opus_val32 right, opus_val32 
   return (16384 + static_cast<opus_int32>(static_cast<opus_int16>((N - 1) << 7)) * static_cast<opus_int16>(bitexact_log2tan(gains[1], gains[0]))) >> 15;
 }
 
+constexpr std::array<unsigned char, 24> LOG2_FRAC_TABLE =
+    numeric_blob_array<unsigned char>(R"blob(00080D10131517181A1B1C1D1E1F20202122222324242525)blob");
+
+[[nodiscard]] static constexpr auto celt_pulse_index_for_bits(const unsigned char* cache, int bits) noexcept -> int {
+  int lo = 0, hi = cache[0];
+  for (int step = 0; step < 6; ++step) {
+    const int mid = (lo + hi + 1) >> 1;
+    (static_cast<int>(cache[mid]) >= bits ? hi : lo) = mid;
+  }
+  return bits - (lo == 0 ? -1 : static_cast<int>(cache[lo])) <= static_cast<int>(cache[hi]) - bits ? lo : hi;
+}
+
+[[nodiscard]] static constexpr int celt_pulses_for_index(int q) noexcept {
+  return q < 8 ? q : (8 + (q & 7)) << ((q >> 3) - 1);
+}
+
+static bool celt_distributed_rise(const celt_norm* X, const celt_norm* Y, int N, int B) noexcept {
+  float early = 0, late = 0, peak_early = 0, peak_late = 0;
+  const int width = N / B;
+  for (int j = 0; j < N; j += width) {
+    float a = 0, b = 0;
+    for (int k = j; k < j + width; ++k) {
+      a += X[k] * X[k];
+      b += Y[k] * Y[k];
+    }
+    early += a;
+    late += b;
+    peak_early = std::max(peak_early, a);
+    peak_late = std::max(peak_late, b);
+  }
+  return 4 * early < late && late < 16 * early && B * peak_early < 2 * early && B * peak_late < 2 * late;
+}
+
 static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N, int* b, int B, int B0, int LM, int stereo, int* fill) {
   const int encode = ctx->encode, i = ctx->i;
   auto* ec = ctx->ec;
@@ -5517,7 +5550,20 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
   if (qn != 1) {
     if (encode) {
       if (!stereo || !ctx->rdo) {
-        itheta = (itheta * static_cast<opus_int32>(qn) + 8192) >> 14;
+        const int scaled = itheta * qn;
+        itheta = (scaled + 8192) >> 14;
+        if (!stereo && ctx->mono_plan && ctx->tf_change == -1 && B >= 4 && itheta > qn / 2 && itheta < qn &&
+            (itheta << 14) - scaled > 6144 && N % B == 0 && celt_distributed_rise(X, Y, N, B)) {
+          const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + i];
+          const int available = *b - (qn < static_cast<int>(LOG2_FRAC_TABLE.size()) ? LOG2_FRAC_TABLE[qn] : 8 * static_cast<int>(std::bit_width(static_cast<unsigned>(qn))));
+          const auto pulses = [&](int theta) {
+            const int d = celt_theta_delta(N, celt_theta_gains(celt_quantized_theta_runtime(theta, qn)));
+            const int mid = (available - d + (d >> (4 - LM))) / 2;
+            return celt_pulses_for_index(celt_pulse_index_for_bits(cache, mid - 1));
+          };
+          if (pulses(itheta) == B && pulses(itheta - 1) >= B + B / 2)
+            --itheta;
+        }
         if (!stereo && (ctx->avoid_split_noise || (ctx->avoid_pre_echo_split && B0 == 2)) && itheta > 0 && itheta < qn) {
           const int delta = celt_theta_delta(N, celt_theta_gains(celt_quantized_theta_runtime(itheta, qn)));
           if (delta > *b) {
@@ -6118,15 +6164,6 @@ static unsigned quant_band_n1(band_ctx* ctx, celt_norm* X, celt_norm* Y, celt_no
   return 1;
 }
 
-[[nodiscard]] static constexpr auto celt_pulse_index_for_bits(const unsigned char* cache, int bits) noexcept -> int {
-  int lo = 0, hi = cache[0];
-  for (int step = 0; step < 6; ++step) {
-    const int mid = (lo + hi + 1) >> 1;
-    (static_cast<int>(cache[mid]) >= bits ? hi : lo) = mid;
-  }
-  return bits - (lo == 0 ? -1 : static_cast<int>(cache[lo])) <= static_cast<int>(cache[hi]) - bits ? lo : hi;
-}
-
 [[nodiscard]] static inline auto celt_decode_pulse_index(const unsigned char* cache, int b) noexcept -> int;
 
 static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B, celt_norm* lowband, int LM, opus_val32 gain, int fill, const unsigned char* cache) {
@@ -6161,7 +6198,7 @@ static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B
   if (ctx->mono_plan != nullptr && q == 0 && gain != 0)
     ctx->mono_plan->needed_mask |= ctx->mono_plan->fold_mask;
   if (q != 0) {
-    const int K = q < 8 ? q : (8 + (q & 7)) << ((q >> 3) - 1);
+    const int K = celt_pulses_for_index(q);
     if (ctx->encode) {
       alg_quant(ctx, X, N, K, B);
       return 0;
@@ -6781,7 +6818,7 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
       quota > cache[cache[0]] + 12 || ctx.remaining_bits < 2 * (cache[q] + 1))
     return false;
 
-  const int count = q < 8 ? q : (8 + (q & 7)) << ((q >> 3) - 1);
+  const int count = celt_pulses_for_index(q);
   const int blocks = ctx.tf_change == 1 ? 4 : 8;
   const int weak = l > r;
   const auto write_indices = [&](opus_uint32 x, opus_uint32 y) {
@@ -14406,9 +14443,6 @@ static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_g
     }
   }
 }
-
-constexpr std::array<unsigned char, 24> LOG2_FRAC_TABLE =
-    numeric_blob_array<unsigned char>(R"blob(00080D10131517181A1B1C1D1E1F20202122222324242525)blob");
 
 static inline int celt_base_fine_bits(int band, int bits, int C, int LM, int intensity, int dual_stereo, int* priority) noexcept {
   const int N = (eband5ms[band + 1] - eband5ms[band]) << LM;
