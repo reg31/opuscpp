@@ -19377,6 +19377,32 @@ static inline void silk_warped_autocorrelation_FLP(std::array<float*, 4> corr, s
   }
 }
 
+struct silk_subframe_detail {
+  double power = 0;
+  double slope = 0;
+  double curvature = 0;
+};
+
+static silk_subframe_detail silk_measure_detail(const float* samples, int length) noexcept {
+  silk_subframe_detail detail;
+  for (int i = 2; i < length; ++i) {
+    const double slope = samples[i] - samples[i - 1];
+    const double curvature = samples[i] - 2 * samples[i - 1] + samples[i - 2];
+    detail.power += samples[i] * samples[i];
+    detail.slope += slope * slope;
+    detail.curvature += curvature * curvature;
+  }
+  return detail;
+}
+
+static float silk_tonal_floor(const silk_encoder_state& state, float prediction_gain) noexcept {
+  const auto& quality = state.input_quality_bands_Q15;
+  if (state.indices.signalType != 0 || state.prevSignalType != 0 || prediction_gain <= 256 ||
+      3 * quality[3] >= 2 * 32768 || 3 * quality[0] < 2 * quality[3])
+    return 0;
+  return 1.75f * (1.0f + quality[0] * (1.0f / 32768.0f));
+}
+
 static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_control_FLP* psEncCtrl, const float* pitch_res, const float* x, bool shared_with_lbrr) {
   silk_shape_state_FLP* psShapeSt = &psEnc->sShape;
   float x_windowed[4][15 * 16], auto_corr[4][24 + 1];
@@ -19414,6 +19440,7 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
   const float gain_add = silk_pow_reference(2.0f, 0.16f * 2);
   const float lf_strength = 4.0f * (1.0f + 0.5f * (psEnc->sCmn.input_quality_bands_Q15[0] * (1.0f / 32768.0f) - 1.0f)) *
                             psEnc->sCmn.speech_activity_Q8 * (1.0f / 256.0f);
+  const float tonal_floor = silk_tonal_floor(psEnc->sCmn, psEncCtrl->predGain);
   const float unvoiced_b = 1.3f / psEnc->sCmn.fs_kHz;
   const float Tilt = voiced ? -0.25f - (1 - 0.25f) * 0.35f * psEnc->sCmn.speech_activity_Q8 * (1.0f / 256.0f) : -0.25f;
   float HarmShapeGain = voiced ? 0.3f + 0.2f * (1.0f - (1.0f - psEncCtrl->coding_quality) * psEncCtrl->input_quality) : 0.0f;
@@ -19450,8 +19477,15 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
       limit_coefs<false>(ar, 3.999f);
     psEncCtrl->Gains[k] = psEncCtrl->Gains[k] * gain_mult + gain_add;
     const float b = voiced ? 0.2f / psEnc->sCmn.fs_kHz + 3.0f / psEncCtrl->pitchL[k] : unvoiced_b;
+    float strength_lf = lf_strength;
+    if (tonal_floor > 0) {
+      const int n = psEnc->sCmn.subfr_length;
+      const auto detail = silk_measure_detail(x + k * n, n);
+      if (128 * detail.slope > detail.power && 128 * detail.curvature < detail.power)
+        strength_lf = tonal_floor;
+    }
     psEncCtrl->LF_MA_shp[k] = -1.0f + b;
-    psEncCtrl->LF_AR_shp[k] = voiced ? 1.0f - b - b * lf_strength : 1.0f - b - b * lf_strength * 0.6f;
+    psEncCtrl->LF_AR_shp[k] = voiced ? 1.0f - b - b * lf_strength : 1.0f - b - b * strength_lf * 0.6f;
     psShapeSt->HarmShapeGain_smth += 0.4f * (HarmShapeGain - psShapeSt->HarmShapeGain_smth);
     psEncCtrl->HarmShapeGain[k] = psShapeSt->HarmShapeGain_smth;
     psShapeSt->Tilt_smth += 0.4f * (Tilt - psShapeSt->Tilt_smth);
@@ -19485,7 +19519,31 @@ static bool silk_zero_offset_floor_exceeds_residual(const silk_encoder_state& st
   return prefer_low_offset;
 }
 
-static void silk_process_gains_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_control_FLP* psEncCtrl, int condCoding, opus_int32 (&pGains_Q16)[4], unsigned empty_subframes) {
+static bool silk_limit_pre_attack_gain(const silk_encoder_state& state, silk_encoder_control_FLP& control, const float* samples) {
+  if (state.indices.signalType != 2 || state.prevSignalType != 2)
+    return false;
+  const int n = state.subfr_length;
+  bool limited = false;
+  for (int i = 0; i + 1 < state.nb_subfr; ++i) {
+    const float residual = control.ResNrg[i];
+    if (control.ResNrg[i + 1] <= 9 * residual || control.Gains[i + 1] >= 2 * control.Gains[i])
+      continue;
+    const float* current = samples + i * n;
+    const double curvature = silk_measure_detail(current, n).curvature;
+    if (curvature <= n || 64 * curvature >= silk_energy_FLP(current, n) ||
+        128 * curvature >= silk_measure_detail(current + n, n).curvature)
+      continue;
+    const float limit = 2 * std::sqrt(residual / n);
+    if (control.Gains[i] > limit) {
+      control.Gains[i] = limit;
+      limited = true;
+    }
+  }
+  return limited;
+}
+
+static void silk_process_gains_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_control_FLP* psEncCtrl, int condCoding, opus_int32 (&pGains_Q16)[4], unsigned empty_subframes, const float* samples) {
+  const bool pre_attack = silk_limit_pre_attack_gain(psEnc->sCmn, *psEncCtrl, samples);
   silk_shape_state_FLP* psShapeSt = &psEnc->sShape;
   int k;
   float InvMaxSqrVal, gain;
@@ -19504,7 +19562,7 @@ static void silk_process_gains_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_c
     psEncCtrl->Gains[index] = pGains_Q16[index] / 65536.0f;
   }
   if (psEnc->sCmn.indices.signalType == 2) {
-    psEnc->sCmn.indices.quantOffsetType = psEncCtrl->LTPredCodGain + psEnc->sCmn.input_tilt_Q15 * (1.0f / 32768.0f) > 1.0f ? 0 : 1;
+    psEnc->sCmn.indices.quantOffsetType = pre_attack || psEncCtrl->LTPredCodGain + psEnc->sCmn.input_tilt_Q15 * (1.0f / 32768.0f) > 1.0f ? 0 : 1;
   }
   if (psEnc->sCmn.indices.signalType != 2 && psEnc->sCmn.indices.quantOffsetType == 1 &&
       silk_zero_offset_floor_exceeds_residual(psEnc->sCmn, *psEncCtrl))
@@ -19631,7 +19689,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
     silk_find_pred_coefs_FLP(psEnc, &sEncCtrl, pitch_residual, x_frame, condCoding, prepared.ltp.data());
     const auto shaped_quant_offset_type = psEnc->sCmn.indices.quantOffsetType;
     const bool falling_gain = psEnc->sCmn.indices.signalType == 1 && sEncCtrl.Gains[0] > 1.5f * sEncCtrl.Gains[1];
-    silk_process_gains_FLP(psEnc, &sEncCtrl, condCoding, pGains_Q16, empty_subframes);
+    silk_process_gains_FLP(psEnc, &sEncCtrl, condCoding, pGains_Q16, empty_subframes, x_frame);
     if (falling_gain)
       silk_limit_onset_shaping(psEnc->sCmn, sEncCtrl, x_frame);
     if (lbrr_deferred_generate) {

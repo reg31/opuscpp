@@ -75,7 +75,48 @@ static bool onset_retry_matches() {
   return check(2000, 5000, 10, 384, 384);
 }
 
+static bool transient_shaping_matches() {
+  silk_encoder_state state{};
+  state.input_quality_bands_Q15 = {16384, 16384, 16384, 16384};
+  if (silk_tonal_floor(state, 256) != 0 || silk_tonal_floor(state, 300) != 2.625f)
+    return false;
+  state.input_quality_bands_Q15[0] = 8192;
+  if (silk_tonal_floor(state, 300) != 0)
+    return false;
+  state.nb_subfr = 2;
+  state.subfr_length = 80;
+  state.indices.signalType = 2;
+  state.prevSignalType = 2;
+  std::array<float, 160> samples{};
+  for (int i = 0; i < 160; ++i)
+    samples[i] = 1000.f + (i % 2 ? 1.f : -1.f) * (i < 80 ? 2.f : 32.f);
+  const auto detail = silk_measure_detail(samples.data(), 80);
+  if (detail.slope != 78 * 16 || detail.curvature != 78 * 64)
+    return false;
+  silk_encoder_control_FLP control{};
+  control.Gains[0] = 400;
+  control.Gains[1] = 600;
+  control.ResNrg[0] = 80 * 64 * 64;
+  control.ResNrg[1] = 9 * control.ResNrg[0];
+  if (silk_limit_pre_attack_gain(state, control, samples.data()))
+    return false;
+  control.ResNrg[1] *= 2;
+  if (!silk_limit_pre_attack_gain(state, control, samples.data()) || control.Gains[0] != 128 || control.Gains[1] != 600)
+    return false;
+  control.Gains[0] = 400;
+  state.prevSignalType = 1;
+  if (silk_limit_pre_attack_gain(state, control, samples.data()))
+    return false;
+  state.prevSignalType = 2;
+  std::copy_n(samples.begin(), 80, samples.begin() + 80);
+  return !silk_limit_pre_attack_gain(state, control, samples.data()) && control.Gains[0] == 400;
+}
+
 int main() {
+  if (!transient_shaping_matches()) {
+    std::fprintf(stderr, "transient shaping mismatch\n");
+    return 1;
+  }
   if (!onset_retry_matches()) {
     std::fprintf(stderr, "onset retry mismatch\n");
     return 1;
