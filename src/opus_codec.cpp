@@ -781,6 +781,7 @@ struct CeltEncoderInternal {
   opus_uint8 high_z_tonal_Q7, consec_transient, lastCodedBands;
   bool lowrate_refinement, content_vbr;
   opus_uint8 coarse_rd_succ_lm = 0, coarse_rd_succ_end = 0, coarse_rd_succ_c = 0;
+  opus_uint8 wide_noise = 0;
   opus_val32 delayedIntra, prefilter_gain;
   SILKInfo silk_info;
   opus_val32 preemph_memE[2];
@@ -7394,6 +7395,13 @@ static void celt_commit_band_state(celt_glog* old_band, celt_glog* old_log, celt
   }
 }
 
+static constexpr int celt_boost_quantum(int width) noexcept {
+  return std::min(width << 3, std::max(6 << 3, width));
+}
+
+static bool celt_track_wide_noise(CeltEncoderInternal& st, const celt_ener* energy, const celt_glog* log_energy, const celt_glog* previous, int LM) noexcept;
+static int celt_upper_shape_steps(int LM, int available) noexcept;
+
 template <bool Encode>
 static auto process_celt_dynalloc(ec_ctx* coder, std::span<int> offsets, std::span<const int> cap, int start, int end, int C, int LM, opus_int32 total_bits, int& total_boost) -> opus_int32 {
   int dynalloc_logp = 6;
@@ -7403,7 +7411,7 @@ static auto process_celt_dynalloc(ec_ctx* coder, std::span<int> offsets, std::sp
   for (int i = start; i < end; ++i) {
     int boost = 0, dynalloc_loop_logp = dynalloc_logp, j = 0;
     const int width = C * (eband5ms[i + 1] - eband5ms[i]) << LM;
-    const int quanta = std::min(width << 3, std::max(6 << 3, width));
+    const int quanta = celt_boost_quantum(width);
     for (; static_cast<opus_int32>(tell + (dynalloc_loop_logp << 3)) < total_bits - total_boost && boost < cap[i]; ++j) {
       const int flag = ec_code<ec_enc_bit_logp, ec_dec_bit_logp>(coder, Encode, int{Encode && j < offsets[i]}, dynalloc_loop_logp);
       tell = ec_tell_frac(coder);
@@ -8003,7 +8011,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
       }
       follower[i] = std::min(follower[i], 4.0f);
       const int width = C * (eband5ms[i + 1] - eband5ms[i]) << LM;
-      const int quanta = std::min(width << 3, std::max(6 << 3, width));
+      const int quanta = celt_boost_quantum(width);
       const int boost = width < 6 ? static_cast<int>(follower[i] + boost_rounding) : width > 48 ? static_cast<int>(follower[i] * 8 + boost_rounding)
                                                                                                 : static_cast<int>(follower[i] * width / 6 + boost_rounding);
       if ((!st->vbr || (st->constrained_vbr && !isTransient)) && (tot_boost + boost * quanta) >> 3 >> 3 > 2 * effectiveBytes / 3) {
@@ -9143,6 +9151,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     maxDepth = dynalloc_analysis(st, bandLogE, bandLogE2, oldBandE, offsets.data(), isTransient, LM, effectiveBytes,
                                  &tot_boost, bandE, common_source && !second_mdct && LM > 0, freq);
   }
+  bool fund_upper_shape = false;
+  if (C == 1 && !silence && !hybrid && !isTransient && end == nbEBands && bandLogE[end - 1] >= 0.f)
+    fund_upper_shape = celt_track_wide_noise(*st, bandE, bandLogE, oldBandE, LM);
+  else
+    st->wide_noise = 0;
   auto* X = freq;
   const bool coarse_rd_geom_match =
       st->coarse_rd_succ_lm == static_cast<opus_uint8>(LM + 1) &&
@@ -9729,6 +9742,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     } else if (fold_boost) {
       offsets[fold_anchor] += fold_boost;
       offsets[fold_donor] -= fold_boost - 1;
+    }
+    if (fund_upper_shape && tf_estimate == 0.f && !offsets[end - 1]) {
+      const int steps = celt_upper_shape_steps(LM, effectiveBytes * 64 - static_cast<int>(ec_tell_frac(enc)) - tot_boost);
+      if (steps) {
+        offsets[end - 1] = steps;
+        for (int b = end - 4; b < end - 1; ++b)
+          offsets[b] += 2;
+      }
     }
     tell = process_celt_dynalloc<true>(enc, offsets, cap, start, end, C, LM, total_bits, total_boost);
     dual_stereo = tf_basis_dual_stereo;
@@ -11318,6 +11339,58 @@ constexpr auto celt_sine(double angle) noexcept -> double {
 constexpr auto celt_cosine(double angle) noexcept -> double {
   constexpr double half_pi = 1.57079632679489661923132169163975144;
   return celt_sine(half_pi + angle);
+}
+
+static bool celt_track_wide_noise(CeltEncoderInternal& st, const celt_ener* energy, const celt_glog* log_energy, const celt_glog* previous, int LM) noexcept {
+  constexpr int end = celt_default_nb_ebands;
+  constexpr int first = end / 2;
+  static constexpr auto inverse_power = [] consteval {
+    std::array<float, end - first> scale{};
+    constexpr double k = celt_preemphasis[0];
+    for (int b = first; b < end; ++b) {
+      const double angle = 3.14159265358979323846 * (eband5ms[b] + eband5ms[b + 1]) / (2 * celt_short_mdct_size);
+      scale[b - first] = static_cast<float>(1. / ((eband5ms[b + 1] - eband5ms[b]) * (1. + k * k - 2. * k * celt_cosine(angle))));
+    }
+    return scale;
+  }();
+  float low = std::numeric_limits<float>::max(), high = 0.f, drift = 0.f;
+  bool sustained = true;
+  for (int b = first; b < end; ++b) {
+    const float power = energy[b] * energy[b] * inverse_power[b - first];
+    low = std::min(low, power);
+    high = std::max(high, power);
+    drift += std::fabs(log_energy[b] - previous[b]);
+    sustained &= log_energy[b] >= 0.f && previous[b] >= 0.f;
+  }
+  const bool flat = high < 4.f * low && drift < .75f * (end - first);
+  st.wide_noise = static_cast<opus_uint8>(std::clamp(st.wide_noise + (flat ? 1 : -1) * (1 << LM), 0, 127));
+  if (!sustained || st.wide_noise < 64)
+    return false;
+  float total = 0.f;
+  for (int b = 0; b < end; ++b)
+    total += energy[b] * energy[b];
+  return energy[end - 1] * energy[end - 1] * eband5ms[end] >= (eband5ms[end] - eband5ms[end - 1]) * total;
+}
+
+static int celt_upper_shape_steps(int LM, int available) noexcept {
+  constexpr int end = celt_default_nb_ebands;
+  constexpr int row = (celt_allocation_vector_count - 2) * end;
+  constexpr int steps = band_allocation[row + end - 1] >> 2;
+  constexpr auto limits = [] consteval {
+    std::array<int, 3> sums{};
+    for (int b = 0; b < end; ++b) {
+      const int width = eband5ms[b + 1] - eband5ms[b];
+      sums[0] += width * band_allocation[row + b];
+      sums[1] += width * band_allocation[row + end + b];
+      sums[2] += width * (end - 1 - b);
+    }
+    return sums;
+  }();
+  int reserve = steps * celt_boost_quantum((eband5ms[end] - eband5ms[end - 1]) << LM) + 8 * (steps + 6);
+  for (int b = end - 4; b < end - 1; ++b)
+    reserve += 2 * celt_boost_quantum((eband5ms[b + 1] - eband5ms[b]) << LM) + 8 * 8;
+  const int tilt = limits[2] * (LM + 1) << LM >> 3;
+  return available >= (limits[0] << LM >> 2) + reserve && available + reserve + tilt < (limits[1] << LM >> 2) ? steps : 0;
 }
 
 static bool fill_celt_tables(celt_generated_tables& tables) noexcept {
