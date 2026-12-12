@@ -105,6 +105,17 @@ int main() {
     block(4, .08f);
     block(5, 0.f);
     CHECK(!background.blocks, "reset on silence");
+    background = {};
+    for (int i = 0; i < 49; ++i)
+      block(3 + i % 4, .1f);
+    CHECK(background.diffuse.bed == 0.f, "require two complete diffuse windows");
+    block(4, .1f);
+    CHECK(background.diffuse.bed > .95f * background.peak, "track a sustained diffuse floor");
+    block(4, .001f);
+    CHECK(background.diffuse.bed == 0.f, "release when the background drops");
+    for (int i = 0; i < 50; ++i)
+      block(3, .1f);
+    CHECK(background.diffuse.bed == 0.f, "coherent speech does not qualify as a diffuse floor");
   }
 
   {
