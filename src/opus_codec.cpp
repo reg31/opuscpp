@@ -10201,7 +10201,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         };
 
         std::copy_n(bandLogE, C * nbEBands, late_proj_bandLogE.data());
-        unsigned haz_mask = 0u;
         unsigned starved_mask = 0u;
         unsigned funded_haz_mask = 0u;
         std::array<double, nbEBands> haz_err{};
@@ -10233,17 +10232,13 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         for (int k = k0; k < end && k < nbEBands; ++k) {
           const int bin0 = eband5ms[k] << LM;
           const int bin1 = eband5ms[k + 1] << LM;
-          if (bin1 > N)
-            break;
           const double eL = static_cast<double>(bandE[k]);
           const double eR = static_cast<double>(bandE[nbEBands + k]);
           const double eDom = std::max(eL, eR);
           if (eDom <= 1e-12)
             continue;
           const bool L_dom = (eL >= eR);
-          const double oldLogL = static_cast<double>(bandLogE[k]);
-          const double oldLogR = static_cast<double>(bandLogE[nbEBands + k]);
-          const double logDom = L_dom ? oldLogL : oldLogR;
+          const double logDom = static_cast<double>(bandLogE[L_dom ? k : nbEBands + k]);
 
           double slice_e[8] = {};
           double rho = 0.0;
@@ -10258,7 +10253,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           proj_rho[k] = rho;
           proj_mask |= 1u << k;
 
-          if (logDom > 0.0 && B >= 4) {
+          if (logDom > 0.0) {
             double tot = 0.0;
             for (int s = 0; s < B; ++s)
               tot += slice_e[s];
@@ -10272,7 +10267,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 const int at = static_cast<int>(std::max_element(slice_e, slice_e + B) - slice_e);
                 if (at >= B - 2 && slice_e[B - 2] + slice_e[B - 1] > 0.5 * tot)
                   late_peaks[k] = at + 1;
-                haz_mask |= (1u << k);
                 haz_err[k] = (eDom * eDom) * (unif_lead2 - lead2) * max_sl;
                 if (has_pulse(k, pulses[k])) {
                   funded_haz_mask |= (1u << k);
@@ -10379,7 +10373,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                                                        apul.data(), afq.data(), afp.data(), C, LM, &aenc,
                                                        st->lastCodedBands, signal_bandwidth, nullptr,
                                                        dry_err.data());
-              if (vbr_rate > 0 && (aenc.error || ec_tell_frac(&aenc) > (unproj_nb << 6)))
+              if (vbr_rate > 0 && (aenc.error || ec_tell_frac(&aenc) > static_cast<opus_uint32>(unproj_nb << 6)))
                 return false;
               dry_intensity = aintensity;
               dry_dual = adual;
@@ -10398,6 +10392,31 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 
             alignas(32) int base_sig[nbEBands] = {};
             alignas(32) int base_pul[nbEBands] = {};
+            const auto top_two = [&](const int* pul, const int* offs) {
+              std::array<int, 2> r{-1, -1};
+              double v0 = 0.0, v1 = 0.0;
+              for (unsigned m = starved_mask; m != 0u; m &= m - 1) {
+                const int k = std::countr_zero(m), step = step_q3(k);
+                if ((offs && offs[k] <= 0) || has_pulse(k, pul[k]))
+                  continue;
+                int cost = step;
+                if (offs) {
+                  const int nk = (eband5ms[k + 1] - eband5ms[k]) << LM;
+                  const int k1_q3 = static_cast<int>(std::ceil(8.0 * std::log2(2.0 * static_cast<double>(nk))));
+                  cost = std::max(1, k1_q3 - pul[k]) + (base_sig[k] < step ? step : 0);
+                }
+                const double v = haz_err[k] / cost;
+                if (r[0] < 0 || v > v0) {
+                  r = {k, r[0]};
+                  v1 = v0;
+                  v0 = v;
+                } else if (r[1] < 0 || v > v1) {
+                  r[1] = k;
+                  v1 = v;
+                }
+              }
+              return r;
+            };
 
             bool have_base = eval_dry_alloc(emitted_requests.data(), base_sig, base_pul);
             if (!have_base && price_rejected && vbr_rate > 0 && caller_limited && !upper_exchange_applied) {
@@ -10413,21 +10432,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   project_band(k, 1.0 - 0.25 * b_coef, 0.25 * b_coef);
               if (round0_pre_dyn_tell - run_dry_coarse() >= 160) {
                 capped_fallback = true;
-                int r0 = -1;
-                int r1 = -1;
-                const auto rank = [&](int k) {
-                  return haz_err[k] / static_cast<double>(step_q3(k));
-                };
-                for (int k = k0; k < end && k < nbEBands; ++k) {
-                  if ((starved_mask & (1u << k)) == 0u || has_pulse(k, pulses[k]))
-                    continue;
-                  if (r0 < 0 || rank(k) > rank(r0)) {
-                    r1 = r0;
-                    r0 = k;
-                  } else if (r1 < 0 || rank(k) > rank(r1)) {
-                    r1 = k;
-                  }
-                }
+                const auto [r0, r1] = top_two(pulses.data(), nullptr);
                 if (r1 >= 0) {
                   const int lo = std::min(r0, r1);
                   alignas(32) int cand_offs[nbEBands] = {};
@@ -10469,42 +10474,12 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 std::copy_n(emitted_requests.data(), end, late_proj_offsets.data());
                 late_proj_commit = true;
               } else {
-                int cand_bands[nbEBands] = {};
-                double cand_rank[nbEBands] = {};
-                int n_viable = 0;
-                for (int k = k0; k < end && k < nbEBands; ++k) {
-                  if ((starved_mask & (1u << k)) == 0u || energy_stage_offsets[k] <= 0)
-                    continue;
-                  if (has_pulse(k, base_pul[k]))
-                    continue;
-                  const int nk = (eband5ms[k + 1] - eband5ms[k]) << LM;
-                  const int k1_q3 = static_cast<int>(std::ceil(8.0 * std::log2(2.0 * static_cast<double>(nk))));
-                  const int need_q3 = std::max(1, k1_q3 - base_pul[k]);
-                  const int step = step_q3(k);
-                  const int add_boost = (base_sig[k] < step) ? step : 0;
-                  cand_bands[n_viable] = k;
-                  cand_rank[n_viable] = haz_err[k] / static_cast<double>(need_q3 + add_boost);
-                  n_viable++;
-                }
-                for (int i = 1; i < n_viable; ++i) {
-                  const int kb = cand_bands[i];
-                  const double kr = cand_rank[i];
-                  int j = i - 1;
-                  while (j >= 0 && cand_rank[j] < kr) {
-                    cand_bands[j + 1] = cand_bands[j];
-                    cand_rank[j + 1] = cand_rank[j];
-                    --j;
-                  }
-                  cand_bands[j + 1] = kb;
-                  cand_rank[j + 1] = kr;
-                }
-
-                const int max_attempts = std::min(n_viable, 2);
+                const auto picks = top_two(base_pul, energy_stage_offsets.data());
                 int memo_donor[9] = {};
                 bool memo_ok[9] = {};
                 alignas(32) int memo_pul[9][nbEBands] = {};
-                for (int attempt = 0; attempt < max_attempts && !late_proj_commit; ++attempt) {
-                  const int k = cand_bands[attempt];
+                for (int attempt = 0; attempt < 2 && picks[attempt] >= 0 && !late_proj_commit; ++attempt) {
+                  const int k = picks[attempt];
                   alignas(32) int cand_offs[nbEBands] = {};
                   std::copy_n(emitted_requests.data(), end, cand_offs);
                   bool shared = attempt > 0;
@@ -10595,17 +10570,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               std::array<double, nbEBands> src_p{};
               for (int b = start; b < end; ++b)
                 src_p[b] = static_cast<double>(bandE[b]) * bandE[b] + static_cast<double>(bandE[nbEBands + b]) * bandE[nbEBands + b];
-              int r0 = -1, r1 = -1;
-              for (int k = k0; k < end; ++k) {
-                if ((starved_mask & (1u << k)) == 0u || has_pulse(k, base_pul[k]))
-                  continue;
-                if (r0 < 0 || haz_err[k] / step_q3(k) > haz_err[r0] / step_q3(r0)) {
-                  r1 = r0;
-                  r0 = k;
-                } else if (r1 < 0 || haz_err[k] / step_q3(k) > haz_err[r1] / step_q3(r1)) {
-                  r1 = k;
-                }
-              }
+              const auto [r0, r1] = top_two(base_pul, nullptr);
               if (r0 >= 0 && r1 >= 0 && late_peaks[r0] != 0 && late_peaks[r0] == late_peaks[r1] &&
                   (r0 == end - 1 || r1 == end - 1)) {
                 const double worth = std::min(src_p[r0] / step_q3(r0), src_p[r1] / step_q3(r1));
