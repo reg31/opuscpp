@@ -5667,7 +5667,7 @@ static constexpr auto celt_pvq_u_fast_rows_storage = [] {
 static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) noexcept -> opus_val32 {
   opus_uint32 yy = 0;
   int position = 0;
-  while (n > 2) {
+  while (n > 3) {
     opus_uint32 p, q;
     const int k0 = k;
     int sign;
@@ -5692,7 +5692,7 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
       }
 #endif
     } else {
-      const int limit = std::max(2, k);
+      const int limit = std::max(3, k);
       const auto* lower = celt_pvq_row(static_cast<unsigned>(k)) + n;
       const auto* upper = celt_pvq_row(static_cast<unsigned>(k + 1)) + n;
       p = *lower;
@@ -5717,6 +5717,51 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
     out[position++] = value;
     yy += static_cast<opus_uint32>(value * value);
     --n;
+  }
+  if (n == 3) {
+    struct Tail {
+      opus_uint8 pulses;
+      opus_int8 second, last;
+      opus_uint8 energy;
+    };
+    static constexpr auto tails = [] consteval {
+      constexpr auto row = celt_pvq_u_fast_rows_storage.data() + celt_pvq_fast_row_offsets_storage[3];
+      constexpr unsigned limit = 15;
+      static_assert(limit * limit <= std::numeric_limits<opus_uint8>::max());
+      std::array<Tail, row[limit + 1]> table{};
+      for (unsigned pulses = 0; pulses <= limit; ++pulses) {
+        for (unsigned i = row[pulses]; i < row[pulses + 1]; ++i) {
+          unsigned rank = i - row[pulses];
+          const bool negative = rank >= 2 * pulses + 1;
+          if (negative)
+            rank -= 2 * pulses + 1;
+          const int last = static_cast<int>((rank + 1) >> 1);
+          const int second = static_cast<int>(pulses) - last;
+          table[i] = {static_cast<opus_uint8>(pulses), static_cast<opus_int8>(negative ? -second : second),
+                      static_cast<opus_int8>((rank & 1) ? last : -last), static_cast<opus_uint8>(second * second + last * last)};
+        }
+      }
+      return table;
+    }();
+    const auto* row = celt_pvq_row(3);
+    const auto threshold = row[k + 1];
+    const int sign = -(index >= threshold);
+    index -= threshold & sign;
+    if (index < tails.size()) {
+      const auto tail = tails[index];
+      const int first = (k - tail.pulses + sign) ^ sign;
+      out[position] = static_cast<opus_int16>(first);
+      out[position + 1] = tail.second;
+      out[position + 2] = tail.last;
+      return static_cast<opus_val32>(yy + first * first + tail.energy);
+    }
+    const int k0 = k;
+    while (row[k] > index)
+      --k;
+    index -= row[k];
+    const int first = (k0 - k + sign) ^ sign;
+    out[position++] = static_cast<opus_int16>(first);
+    yy += static_cast<opus_uint32>(first * first);
   }
   auto p = static_cast<opus_uint32>(2 * k + 1);
   const int sign0 = -(index >= p);
