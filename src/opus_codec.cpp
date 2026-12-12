@@ -16452,9 +16452,46 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
   NSQ->sLTP_buf_idx = ltp_mem_length;
   int subfr = 0;
   const auto flush_winner = [&]<int Shift>(std::integral_constant<int, Shift>, opus_int32 gain) -> const NSQ_del_dec_struct& {
-    const auto& winner = *std::min_element(states.begin(), states.end(), [](const auto& l, const auto& r) {
+    auto best = std::min_element(states.begin(), states.end(), [](const auto& l, const auto& r) {
       return l.RD_Q10 < r.RD_Q10;
     });
+    if constexpr (Shift == 14) {
+      if (role == silk_nsq_role::cap_retry) {
+        const auto primary = best;
+        const auto near = [&](const auto& state) {
+          return &state != &*primary && static_cast<opus_uint32>(state.RD_Q10) - static_cast<opus_uint32>(primary->RD_Q10) <= 8;
+        };
+        if (std::any_of(states.begin(), states.end(), near)) {
+          int source = 0;
+          for (int j = 0; j < decisionDelay; ++j)
+            source = x16[-1 - j] - source;
+          const auto measure = [&](const auto& state) {
+            int edge = 0, count = 0;
+            for (int j = 0; j < decisionDelay; ++j) {
+              const int idx = (smpl_buf_idx + j) % 40;
+              edge = scale_and_saturate_q14<Shift>(state.Xq_Q14[idx], gain) - edge;
+              count += std::abs(int(state.pulses_Q0[idx]));
+            }
+            return std::pair{edge, count};
+          };
+          const auto [edge, count] = measure(*primary);
+          if (std::abs(edge - source) > std::abs(source)) {
+            int error = std::abs(edge - source);
+            for (auto it = states.begin(); it != states.end(); ++it) {
+              if (!near(*it))
+                continue;
+              const auto [other, pulses_used] = measure(*it);
+              const int delta = std::abs(other - source);
+              if (pulses_used == count && (delta < error || (delta == error && it->RD_Q10 < best->RD_Q10))) {
+                best = it;
+                error = delta;
+              }
+            }
+          }
+        }
+      }
+    }
+    const auto& winner = *best;
     int last_smple_idx = (smpl_buf_idx + decisionDelay) % 40;
     for (int i = 0; i < decisionDelay; ++i) {
       last_smple_idx = last_smple_idx == 0 ? 39 : last_smple_idx - 1;
