@@ -2619,7 +2619,7 @@ struct voice_hum_filter {
   voice_background background;
   std::array<float, 40> means;
   int used, partial, held;
-  float sum, hz;
+  float sum, hz, first_half, detail_power;
   std::array<std::array<float, 2>, 2> memory;
 };
 
@@ -4110,7 +4110,7 @@ static float voice_hum_frequency(std::span<const float> x) {
   return even > .06f * energy && even < .85f * energy ? hz : 0.f;
 }
 
-static void update_voice_background(voice_background& state, const std::array<float, 40>& means) {
+static void update_voice_background(voice_background& state, const std::array<float, 40>& means, float detail_power) {
   float sum = 0.f, power = 0.f;
   for (int i = 20; i < 40; ++i) {
     sum += means[i];
@@ -4118,7 +4118,7 @@ static void update_voice_background(voice_background& state, const std::array<fl
   }
   power -= sum * sum * .05f;
   state.peak = std::max(state.peak * .997f, power);
-  if (power < 1e-5f || power < .004f * state.peak) {
+  if (power < 1e-5f || power + detail_power < .004f * state.peak) {
     state.blocks = 0;
     state.diffuse = {};
     return;
@@ -4162,12 +4162,17 @@ static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float
   const bool starting = filter.held == 0;
   const int step = rate / 1000;
   for (int i = 0; i < len;) {
-    const int n = std::min(len - i, step - filter.partial);
+    const int stop = filter.partial < step / 2 ? step / 2 : step;
+    const int n = std::min(len - i, stop - filter.partial);
     for (int j = 0; j < n; ++j)
       filter.sum += pcm[i++];
     filter.partial += n;
+    if (filter.partial == step / 2)
+      filter.first_half = filter.sum;
     if (filter.partial != step)
-      break;
+      continue;
+    const float detail = (2.f * filter.first_half - filter.sum) / step;
+    filter.detail_power += detail * detail;
     filter.means[filter.used++] = filter.sum / step;
     filter.sum = 0.f;
     filter.partial = 0;
@@ -4186,10 +4191,11 @@ static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float
         }
       }
       if (filter.used == 40) {
-        update_voice_background(filter.background, filter.means);
+        update_voice_background(filter.background, filter.means, filter.detail_power);
         std::copy_n(filter.means.begin() + 20, 20, filter.means.begin());
         filter.used = 20;
       }
+      filter.detail_power = 0.f;
     }
   }
   if (!filter.held)
@@ -4499,7 +4505,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     if (!other_filter && background.blocks >= 25 && background.correlation < 1.f / 6.f)
       target = .25f;
     else if (background.diffuse.bed > .25f * background.peak)
-      target = std::min(.15f, 2.f * (1.f - .25f * background.peak / background.diffuse.bed));
+      target = .15f * std::min(1.f, 50.f * (1.f - std::sqrt(.25f * background.peak / background.diffuse.bed)));
     if (target > 0.f || background.mix > 0.f) {
       const float step = (target - background.mix) / frame_size;
       for (int i = 0; i < frame_size; ++i)
