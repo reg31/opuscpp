@@ -174,7 +174,9 @@ static bool check_late_attack() {
   encoder.lastCodedBands = kBands - 1;
   for (const int blocks : {4, 8}) {
     std::array<celt_norm, kFrame> spectrum{};
-    const auto select = [&] { return celt_pair_late_attack(encoder, spectrum.data(), kBands, blocks); };
+    const auto select = [&] {
+      return celt_pair_late_attack(encoder, spectrum.data(), kBands, blocks);
+    };
     const int end = eband5ms[kBands] * blocks;
     spectrum[end - 3] = 1.f;
     if (select())
