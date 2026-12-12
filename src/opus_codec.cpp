@@ -10092,6 +10092,33 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       }
       shrink_budget(enc, nbCompressedBytes);
     }
+    if (shared_stereo && track_stereo_intensity && transfer_intensity < 0 && shortBlocks > 1 && st->intensity > 0 &&
+        st->lastCodedBands > st->intensity && 3 * (8 * nbCompressedBytes) <= 2 * (eband5ms[end] << LM)) [[unlikely]] {
+      const auto dominant_attack = [&] {
+        const int lead = bandE[0] < bandE[nbEBands] ? nbEBands : 0;
+        const int other = nbEBands - lead;
+        float power = 0.f, side = 0.f, history = 0.f;
+        for (int i = 0; i < end; ++i) {
+          const float a = bandE[lead + i], b = bandE[other + i];
+          if (!(a > 2.f * b))
+            return false;
+          power += a * a;
+          side += b * b;
+          history += energy_stage_old[lead + i] - energy_stage_old[other + i];
+        }
+        if (!(power > 64.f * side && history > end))
+          return false;
+        const auto* channel = X + (lead ? N : 0);
+        for (int i = shortBlocks / 2; i < (eband5ms[end] << LM); i += shortBlocks)
+          if (std::any_of(channel + i, channel + i + shortBlocks / 2, [](float x) { return x != 0.f; }))
+            return true;
+        return false;
+      };
+      if (dominant_attack()) {
+        st->intensity = 0;
+        dual_stereo = 0;
+      }
+    }
     codedBands = clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), alloc_trim, &st->intensity, &dual_stereo, nbCompressedBytes, isTransient, &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, enc, st->lastCodedBands, signal_bandwidth, plan_tail ? distortion.data() : nullptr, error);
 
     if (energy_round == 0 && uniform_tf_retry != 3 && !late_proj_commit && !upper_exchange_atom_applied && signal_bw_main && !hybrid && !silence &&
