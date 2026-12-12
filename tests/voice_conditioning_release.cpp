@@ -82,6 +82,32 @@ double run_clean_frames(voice_conditioning_channel& state, int frames, std::vect
 
 int main() {
   {
+    voice_background background{};
+    std::array<float, 40> means{};
+    const auto block = [&](int harmonic, float gain) {
+      std::copy_n(means.begin() + 20, 20, means.begin());
+      for (int i = 0; i < 20; ++i)
+        means[i + 20] = gain * std::sin(test_pi * .1f * harmonic * i);
+      update_voice_background(background, means);
+    };
+    block(3, .3f);
+    for (int i = 0; i < 30; ++i)
+      block(3, .08f);
+    CHECK(background.correlation > .99f, "preserve coherent quiet tones");
+    block(3, .3f);
+    for (int i = 0; i < 24; ++i)
+      block(3 + i % 4, .08f);
+    CHECK(background.blocks < 25, "preserve short foreground dips");
+    block(3, .08f);
+    CHECK(background.blocks == 25 && background.correlation < .01f, "recognize a sustained diffuse background");
+    block(3, .3f);
+    CHECK(!background.blocks, "reset on foreground return");
+    block(4, .08f);
+    block(5, 0.f);
+    CHECK(!background.blocks, "reset on silence");
+  }
+
+  {
     std::array<float, test_frame> signal{};
     unsigned seed = 1;
     for (float correlation : {0.f, .75f}) {
