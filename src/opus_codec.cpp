@@ -7585,6 +7585,30 @@ static double haar_l1_metric(celt_norm* output, const celt_norm* input, int N0, 
   return l1_metric(output + summed, N0 * stride - summed, LM, bias, side_input != nullptr ? side_output + summed : nullptr, L1, side_L1);
 }
 
+static bool celt_opposed_peak(const celt_norm* spectrum, const celt_ener* energy, const celt_glog* previous,
+                               int band, int end, int LM, int N) noexcept {
+  constexpr int stride = celt_default_nb_ebands;
+  if (band < 1 || band + 1 >= end)
+    return false;
+  const float left = energy[band], right = energy[band + stride];
+  if (2.f * std::min(left, right) <= std::max(left, right))
+    return false;
+  for (int i : {band, band + stride}) {
+    if (energy[i] <= std::max(energy[i - 1], energy[i + 1]) ||
+        previous[i] + eMeans[band] <= std::max(previous[i - 1] + eMeans[band - 1], previous[i + 1] + eMeans[band + 1]))
+      return false;
+  }
+  if (std::fabs(previous[band] - previous[band + stride]) >= 1.f)
+    return false;
+  const auto correlation = [&](int b) {
+    const int first = eband5ms[b] << LM;
+    const int width = (eband5ms[b + 1] - eband5ms[b]) << LM;
+    return celt_inner_prod_c(spectrum + first, spectrum + N + first, width);
+  };
+  const float peak = correlation(band);
+  return peak < -.5f && peak < correlation(band - 1) && peak < correlation(band + 1);
+}
+
 static bool celt_pair_late_attack(const CeltEncoderInternal& encoder, const celt_norm* spectrum, int end, int blocks) {
   if (!encoder.peak_hold || blocks < 4 || end < 1 || encoder.lastCodedBands < end - 1)
     return false;
@@ -9229,7 +9253,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const int analyzed_dual_stereo = C == 2 && LM != 0 ? stereo_analysis_tf(X, LM, N, analyzed_intensity, 0, no_tf_change.data()) : 0;
   const bool shared_stereo = C == 2 && empty_channel[0] == empty_channel[1] && !common_source;
   int tf_select = 0;
-  if (enable_tf_analysis && celt_pair_late_attack(*st, X, end, shortBlocks)) {
+  const bool opposed_peak = shared_stereo && enable_tf_analysis && analyzed_dual_stereo && tf_estimate < .5f &&
+                            analyzed_intensity < end && offsets[analyzed_intensity] &&
+                            celt_opposed_peak(X, bandE, oldBandE, analyzed_intensity, end, LM, N);
+  const bool pair_peak = opposed_peak && shortBlocks == 8;
+  if (pair_peak || (enable_tf_analysis && celt_pair_late_attack(*st, X, end, shortBlocks))) {
     tf_select = 1;
     std::fill_n(tf_res.data(), end, 0);
   } else if (enable_tf_analysis) {
@@ -9802,7 +9830,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           dual_stereo = stereo_analysis_tf(X, LM, N, analyzed_intensity, isTransient, tf_res.data(), tf_basis_choice);
         if (dual_stereo != tf_basis_dual_stereo && shared_stereo) {
           tf_basis_dual_stereo = dual_stereo;
-          tf_select = tf_analysis(end, isTransient, energy_stage_tf.data(), X, N, LM, tf_estimate, tf_chan, tf_basis_dual_stereo == 0 ? analyzed_intensity : 0, bandE, analyzed_intensity);
+          if (!pair_peak)
+            tf_select = tf_analysis(end, isTransient, energy_stage_tf.data(), X, N, LM, tf_estimate, tf_chan, tf_basis_dual_stereo == 0 ? analyzed_intensity : 0, bandE, analyzed_intensity);
           round0_coded = 0;
           restore_energy_stage();
           energy_round = -1;
@@ -9826,7 +9855,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           analyzed_stereo_saving = st->stereo_saving;
         }
         st->stereo_saving = analyzed_stereo_saving;
-        alloc_trim = analyzed_alloc_trim;
+        alloc_trim = opposed_peak && dual_stereo && !isTransient && offsets[analyzed_intensity]
+                         ? std::max(4, analyzed_alloc_trim) : analyzed_alloc_trim;
       }
       ec_enc_icdf(enc, alloc_trim, trim_icdf.data(), 7);
       tell = ec_tell_frac(enc);
