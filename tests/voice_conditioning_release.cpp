@@ -103,7 +103,9 @@ int main() {
         if (!encoder)
           return 1;
         std::array<unsigned char, 1500> packet;
-        const auto encode = [&] { return opus_encode_float(encoder, signal.data(), test_frame, packet.data(), packet.size()); };
+        const auto encode = [&] {
+          return opus_encode_float(encoder, signal.data(), test_frame, packet.data(), packet.size());
+        };
         CHECK(encode() > 0 && encoder->white_hold <= 0, "one white burst does not activate smoothing");
         CHECK(encode() > 0 && encoder->white_hold > 0, "persistent noise enables tracking");
         CHECK(opus_encoder_ctl(encoder, OPUS_RESET_STATE) == OPUS_OK && encoder->white_hold == 0, "reset clears noise tracking");
