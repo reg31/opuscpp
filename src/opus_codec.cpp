@@ -2764,14 +2764,6 @@ constexpr int preprocess_filter_general_audio = -2;
 constexpr int preprocess_filter_stable_tonal = -1;
 constexpr int silk_preserve_stereo_bias = 1;
 constexpr int silk_preserve_stereo_force = 2;
-static inline void set_ref_encoder_defaults(OpusEncoder* st) {
-  st->hybrid_stereo_width_Q14 = 1 << 14;
-  st->prev_HB_gain = 1.0f;
-  st->variable_HP_smth2_Q15 = silk_log_60_q15;
-  st->mode = opus_mode_hybrid;
-  st->bandwidth = 1105;
-  st->audio_preprocess_hold = audio_preprocess_warmup_frames;
-}
 
 static unsigned char gen_toc(int mode, int framerate, int bandwidth, int channels) {
   const int period = std::bit_width(static_cast<unsigned>((399 + framerate) / framerate - 1));
@@ -5118,7 +5110,12 @@ static void reset_ref_encoder_state(OpusEncoder* st, CeltEncoderInternal* celt_e
   }
   st->silk_mode.LBRR_coded = 0;
   st->stream_channels = st->channels;
-  set_ref_encoder_defaults(st);
+  st->hybrid_stereo_width_Q14 = 1 << 14;
+  st->prev_HB_gain = 1.0f;
+  st->variable_HP_smth2_Q15 = silk_log_60_q15;
+  st->mode = opus_mode_hybrid;
+  st->bandwidth = 1105;
+  st->audio_preprocess_hold = audio_preprocess_warmup_frames;
 }
 
 namespace {
@@ -10849,20 +10846,6 @@ static void celt_decoder_reset_state(CeltDecoderInternal* st) {
   const auto decoder = make_celt_decoder_views(st, 0);
   std::fill(decoder.oldLogE, decoder.backgroundLogE, -(28.f));
   st->skip_plc = 1;
-}
-
-template <class State>
-static void celt_init(State* st, opus_int32 sampling_rate, int channels, std::size_t samples) {
-  *st = {};
-  std::uninitialized_default_construct_n(celt_storage(st), samples);
-  st->channels = channels;
-  if constexpr (std::same_as<State, CeltEncoderInternal>) {
-    st->upsample = 48000 / sampling_rate;
-    celt_encoder_reset_state(st);
-  } else {
-    st->downsample = 48000 / sampling_rate;
-    celt_decoder_reset_state(st);
-  }
 }
 
 template <bool Accumulate, typename Sample> static inline void deemphasis_output(Sample& out, celt_sig sample) noexcept {
@@ -20086,19 +20069,19 @@ template <bool Encoder>
     return nullptr;
   }
   auto* state = std::construct_at(static_cast<state_type*>(allocation));
-  auto* celt = offset_ptr<celt_type>(state, celt_offset);
-  state->stream_channels = state->channels = channels;
+  auto* celt = std::construct_at(offset_ptr<celt_type>(state, celt_offset));
+  std::uninitialized_default_construct_n(celt_storage(celt), celt_samples);
+  state->stream_channels = state->channels = celt->channels = channels;
   state->Fs = Fs;
-  celt_init(celt, Fs, channels, celt_samples);
   if constexpr (Encoder) {
-    std::uninitialized_value_construct_n(encoder_delay_buffer(state), encoder_delay_buffer_count(channels, application));
+    celt->upsample = 48000 / Fs;
+    std::uninitialized_default_construct_n(encoder_delay_buffer(state), encoder_delay_buffer_count(channels, application));
     state->silk_enc_offset = encoder_silk_offset(channels, application);
     state->celt_enc_offset = celt_offset;
     const bool use_silk = encoder_uses_silk(application);
     if (use_silk) {
       auto* silk = std::construct_at(encoder_silk_state(state));
       std::uninitialized_default_construct_n(silk_encoder_channel_states(silk), static_cast<std::size_t>(channels));
-      reset_encoder_silk_state(state);
     }
     state->silk_mode.API_sampleRate = Fs;
     state->silk_mode.complexity = 9;
@@ -20108,9 +20091,11 @@ template <bool Encoder>
     state->application = application;
     state->encoder_buffer = use_silk ? Fs / 100 : 0;
     state->delay_compensation = Fs / 250;
-    set_ref_encoder_defaults(state);
+    reset_ref_encoder_state(state, celt);
     celt->complexity = state->silk_mode.complexity;
   } else {
+    celt->downsample = 48000 / Fs;
+    celt_decoder_reset_state(celt);
     std::memset(decoder_silk_state(state), 0, static_cast<std::size_t>(silk_decoder_get_size()));
   }
   assign_error(error, OPUS_OK);
