@@ -2867,7 +2867,7 @@ struct frame_activity_metrics {
   int is_silence;
   opus_val32 energy;
   opus_val32 mono_diff_ratio, mono_zero_cross_rate, stereo_coherence;
-  bool stereo_shape_match, silent_input;
+  bool stereo_shape_match, silent_input, side_dominant;
 };
 
 template <bool MeasureWidth = false>
@@ -2946,7 +2946,7 @@ static frame_activity_metrics measure_frame_activity(const opus_res* pcm, int fr
   const auto sample_count = frame_size * channels;
   return {sample_max <= static_cast<opus_val16>(1) / (1 << lsb_depth), energy / sample_count,
           static_cast<opus_val32>(mono_diff_energy / (mono_energy + 1e-12f)),
-          static_cast<opus_val32>(zero_crossings) / std::max(1, frame_size - 1), predictability, shape_match, sample_max == 0};
+          static_cast<opus_val32>(zero_crossings) / std::max(1, frame_size - 1), predictability, shape_match, sample_max == 0, MeasureWidth && xy < 0};
 }
 
 static int compute_silk_rate_for_hybrid(int rate, int bandwidth, int vbr, int channels, bool fec) {
@@ -3113,6 +3113,11 @@ static void update_voip_noise_confidence(OpusEncoder* st, const frame_activity_m
   } else {
     confidence = std::max(0, confidence - 4);
   }
+}
+
+[[nodiscard]] static constexpr bool narrowing_side_dominates(const stereo_enc_state& stereo) noexcept {
+  const auto& [low_mid, low_residual, high_mid, high_residual] = stereo.mid_side_amp_Q0;
+  return stereo.smth_width_Q14 < (1 << 14) && low_residual > 2 * low_mid && high_residual < high_mid;
 }
 
 [[nodiscard]] static bool stereo_downmix_leaks_audible_energy(const opus_res* pcm, int frame_size) noexcept {
@@ -3824,8 +3829,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
         st->application == OPUS_APPLICATION_AUDIO && st->stream_channels == 2 && !st->silk_mode.toMono && st->use_vbr &&
         st->vbr_constraint && !st->silk_mode.useInBandFEC && !st->use_dtx && st->channels == 2 && st->Fs == 48000 &&
         frame_size == 960 && st->classical_leak.out_info.valid &&
-        st->silk_mode.preserveStereo != silk_preserve_stereo_force &&
-        encoder_silk_state(st)->sStereo.width_prev_Q14 > 0) {
+        st->silk_mode.preserveStereo != silk_preserve_stereo_force && !encoder_silk_state(st)->prev_decode_only_middle) {
       const auto* silk = encoder_silk_state(st);
       const auto total = bits_to_bitrate_for_frame_rate(
           std::min(8 * std::min(max_data_bytes, 1276), bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate)) - 8, frame_rate);
@@ -3841,11 +3845,13 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
       const int prior_celt_voice =
           std::min(static_cast<int>(std::floor(.5f + 100.f * (1.f - st->classical_leak.out_info.music_prob_max))) * 327 >> 8, 115);
       const auto celt_rate = stream_equiv_rate(opus_mode_celt_only);
+      const bool side_collapsed = silk->sStereo.width_prev_Q14 == 0;
       if (reserve != 0 && 8 * (max_data_bytes - reserve) - 8 >= bitrate_to_bits_for_frame_rate(st->bitrate_bps, frame_rate) &&
           m > 0 && s - d * d / m > .10 * (m + s) &&
           stream_equiv_rate(0) >= quality_mode_threshold(prior_celt_voice * prior_celt_voice, stereo_width, voip_style, opus_mode_celt_only) &&
           celt_bandwidth(select_auto_bandwidth(celt_rate), celt_rate) == st->bandwidth &&
-          8 * forecast < 12 * (2000 + 16 * 600) && stereo_downmix_leaks_audible_energy(pcm, frame_size)) {
+          (side_collapsed ? frame_metrics.side_dominant && narrowing_side_dominates(silk->sStereo)
+                          : 8 * forecast < 12 * (2000 + 16 * 600) && stereo_downmix_leaks_audible_energy(pcm, frame_size))) {
         st->mode = opus_mode_celt_only;
         st->auto_bandwidth = select_auto_bandwidth(celt_rate);
         st->silk_mode.LBRR_coded = 0;
