@@ -5671,17 +5671,20 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
     opus_uint32 p, q;
     const int k0 = k;
     int sign;
+#if defined(OPUSCPP_HAS_SIMD)
+    if (n <= 8 || k >= n) {
+      const auto* row = celt_pvq_row(static_cast<unsigned>(n));
+      const auto threshold = row[k + 1];
+      sign = -(index >= threshold);
+      index = index < threshold ? index : index - threshold;
+      k = opuscpp_simd::monotone_floor8(row, k, index);
+      p = row[k];
+#else
     if (k >= n) {
       const auto* row = celt_pvq_row(static_cast<unsigned>(n));
       p = row[k + 1];
       sign = -(index >= p);
       index -= p & sign;
-#if defined(OPUSCPP_HAS_SIMD)
-      // Row n stores U(n, j) for every j up to its limit (j < n mirrors U(j, n)), strictly increasing in j,
-      // with row[0] = 0 <= index < row[k + 1]; its floor entry is exactly where both scalar walks stop.
-      k = opuscpp_simd::monotone_floor8(row, k, index);
-      p = row[k];
-#else
       if (row[n] > index) {
         for (k = n; (p = celt_pvq_row(static_cast<unsigned>(--k))[n]) > index;) {}
       } else {
@@ -6019,7 +6022,14 @@ static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
 
 static unsigned alg_unquant(band_ctx* ctx, celt_norm* X, int N, int K, int B, opus_val32 gain) {
   auto* iy = ctx->decode_pulse_scratch;
-  const opus_val32 g = (1.f / std::sqrt(celt_pvq_unrank(N, K, ec_dec_uint(ctx->ec, celt_pvq_v_entry(N, K)), iy))) * gain;
+  const auto count = [&]() {
+    if (N < static_cast<int>(celt_pvq_table_row_count)) {
+      const auto* row = celt_pvq_row(static_cast<unsigned>(N));
+      return row[K] + row[K + 1];
+    }
+    return celt_pvq_v_entry(N, K);
+  }();
+  const opus_val32 g = (1.f / std::sqrt(celt_pvq_unrank(N, K, ec_dec_uint(ctx->ec, count), iy))) * gain;
   for (int j = 0; j < N; ++j) {
     X[j] = static_cast<opus_val32>(iy[j]) * g;
   }
