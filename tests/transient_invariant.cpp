@@ -133,7 +133,46 @@ void run_case(const char* name, bool policy, bool saturated, float prime_level, 
 
 }
 
+static bool check_peak_allocation() {
+  CeltEncoderInternal encoder{};
+  encoder.channels = encoder.stream_channels = 1;
+  encoder.end = kBands;
+  encoder.vbr = true;
+  encoder.lsb_depth = 16;
+  std::array<float, kBands> levels{}, previous{}, energy{};
+  std::array<int, kBands> offsets{};
+  energy.fill(1.f);
+  energy[0] = 100.f;
+  energy[3] = energy[6] = 32.f;
+  levels[3] = 5.f;
+  const auto step = [&] {
+    auto current = levels;
+    int budget = 0;
+    dynalloc_analysis(&encoder, levels.data(), current.data(), previous.data(), offsets.data(), 0, 3, 160, &budget, energy.data());
+    int spent = 0;
+    for (int i = 0; i < kBands; ++i) {
+      const int width = (eband5ms[i + 1] - eband5ms[i]) * 8;
+      spent += offsets[i] * std::max(48, width);
+    }
+    return spent == budget;
+  };
+  if (!step() || encoder.peak_hold || offsets[0])
+    return false;
+  levels[6] = 5.f;
+  if (!step() || !encoder.peak_hold || offsets[0] != 5 || !offsets[3] || !offsets[6])
+    return false;
+  levels[6] = 0.f;
+  for (int i = 0; i < 7; ++i)
+    if (!step() || !encoder.peak_hold)
+      return false;
+  return step() && !encoder.peak_hold && !offsets[0];
+}
+
 int main() {
+  if (!check_peak_allocation()) {
+    std::fprintf(stderr, "peak allocation invariant failed\n");
+    return 1;
+  }
   int failures = 0;
   run_case("focused", false, true, 0.0001f, 0.0001f, 1.0f, &failures);
   run_case("normal_attack", false, false, 0.0001f, 0.0001f, 1.0f, &failures);
