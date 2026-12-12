@@ -285,8 +285,12 @@ inline bool finite_samples(const float* input, int count) noexcept {
 
 #if defined(OPUSCPP_SIMD_AVX2)
 using pvq_key_t = __m256i;
-inline auto pvq_key(std::uint32_t i) noexcept { return _mm256_set1_epi32(static_cast<std::int32_t>(i)); }
-inline auto pvq_index(__m256i k) noexcept { return static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm256_castsi256_si128(k))); }
+inline auto pvq_key(std::uint32_t i) noexcept {
+  return _mm256_set1_epi32(static_cast<std::int32_t>(i));
+}
+inline auto pvq_index(__m256i k) noexcept {
+  return static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm256_castsi256_si128(k)));
+}
 [[nodiscard]] inline int pvq_floor8(const std::uint32_t* table, int top, pvq_key_t& key, int& sign) noexcept {
   const auto t = pvq_key(table[top + 1]);
   const auto next = _mm256_min_epu32(key, _mm256_sub_epi32(key, t));
