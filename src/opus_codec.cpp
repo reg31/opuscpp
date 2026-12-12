@@ -2636,7 +2636,11 @@ struct voice_conditioning_channel {
   opus_val32 cond_mid_hp, cond_mid_hp2, cond_mid_lp;
   opus_val32 cue_lf_ref;
   int cue_provisional;
-  enum class bias : opus_int16 { unknown, estimated, fixed } dc_state;
+  enum class bias : opus_int16 {
+    unknown,
+    estimated,
+    fixed
+  } dc_state;
   opus_int16 bias_mismatch;
   opus_val32 cue_dc_idle, cue_dc_lp;
   opus_int64 cue_provisional_run, cue_adapt_count, cue_consec;
@@ -3981,7 +3985,9 @@ static void update_voice_conditioning(voice_conditioning_channel& state, const o
   const opus_val32 ac_rms = std::sqrt(ac_power);
   const bool low_ac = ac_rms < .01f;
   if (stride == 1 && ac_power_d == 0 && std::fabs(frame_mean) > .02f && std::fabs(frame_mean) < .95f &&
-      std::all_of(pcm + 1, pcm + frame_size, [first = pcm[0]](float v) { return v == first; })) {
+      std::all_of(pcm + 1, pcm + frame_size, [first = pcm[0]](float v) {
+        return v == first;
+      })) {
     state.dc_state = voice_conditioning_channel::bias::fixed;
     state.bias_mismatch = 0;
     state.cue_dc_idle = frame_mean;
