@@ -81,6 +81,23 @@ double run_clean_frames(voice_conditioning_channel& state, int frames, std::vect
 }
 
 int main() {
+  {
+    std::array<float, test_frame> signal{};
+    unsigned seed = 1;
+    for (float correlation : {0.f, .75f}) {
+      float previous = 0.f;
+      for (auto& sample : signal) {
+        seed = seed * 1664525u + 1013904223u;
+        previous = correlation * previous + (static_cast<int>(seed >> 16) - 32768) * 1e-6f;
+        sample = previous;
+      }
+      const auto detected = [&] { return steady_colored_noise(signal.data(), test_frame, measure_frame_activity(signal.data(), test_frame, 1, 16)); };
+      CHECK(detected() == (correlation > 0), "separate steady colored noise from white noise");
+      std::fill_n(signal.begin(), test_frame / 4, 0.f);
+      CHECK(!detected(), "a noise onset is not stationary");
+    }
+  }
+
   for (int rate : {8000, 12000, 16000, 24000, 48000}) {
     for (int quarters : {1, 2, 4, 8, 16, 24}) {
       const int n = rate * quarters / 400;
