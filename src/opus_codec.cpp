@@ -5158,7 +5158,7 @@ static void negate_n(celt_norm* data, int count) {
   }
 }
 
-static opus_int16 bitexact_cos(opus_int16 x) {
+static constexpr opus_int16 bitexact_cos(opus_int16 x) {
   const auto x32 = static_cast<opus_int32>(x);
   auto x2 = static_cast<opus_int16>((4096 + x32 * x32) >> 13);
   const auto inner = static_cast<opus_int16>(8277 + ((16384 + static_cast<opus_int32>(static_cast<opus_int16>(-626)) * x2) >> 15));
@@ -5173,7 +5173,7 @@ static opus_int16 bitexact_cos(opus_int16 x) {
   return (16384 + static_cast<opus_int32>(x) * inner) >> 15;
 }
 
-static int bitexact_log2tan(int isin, int icos) {
+static constexpr int bitexact_log2tan(int isin, int icos) {
   const int lc = std::bit_width(static_cast<opus_uint32>(icos));
   const int ls = std::bit_width(static_cast<opus_uint32>(isin));
   icos <<= 15 - lc;
@@ -5444,7 +5444,7 @@ static void haar1(celt_norm* X, int N0, int stride) {
 
 static constexpr auto celt_qn_table = numeric_blob_array<opus_uint8>(
     R"blob(01010101020202020202020202040404040404060606060808080A0A0C0C0E0E1012141416181A1E2022262A2E32363A40464C525A626C76808C98A6B6C6D8EA00)blob");
-[[nodiscard]] static inline auto celt_quantized_theta_runtime(const int theta, const int qn) noexcept -> int {
+[[nodiscard]] static constexpr auto celt_quantized_theta_runtime(const int theta, const int qn) noexcept -> int {
   return celt_udiv(static_cast<opus_uint32>(theta) * 16384U, static_cast<opus_uint32>(qn));
 }
 
@@ -5462,17 +5462,32 @@ static int compute_qn(int N, int b, int offset, int pulse_cap, int stereo) {
   return encoded_qn == 0 ? celt_max_theta_intervals : encoded_qn;
 }
 
-[[nodiscard]] static auto celt_isqrt32_runtime(opus_uint32 value) noexcept -> unsigned {
-  unsigned root = 0;
-  int shift = (std::bit_width(value) - 1) >> 1;
-  for (auto bit = 1U << shift; shift >= 0; --shift, bit >>= 1) {
-    const auto trial = ((static_cast<opus_uint32>(root) << 1) + bit) << shift;
-    if (trial <= value) {
-      root += bit;
-      value -= trial;
-    }
+static constexpr int celt_triangle_stride = 16;
+static constexpr int celt_triangle_exact = celt_triangle_stride * celt_triangle_stride / 2;
+static constexpr int celt_triangle_bucket(int x) noexcept {
+  return x < celt_triangle_exact ? x : celt_triangle_exact + (x - celt_triangle_exact) / celt_triangle_stride;
+}
+
+static constexpr auto celt_triangle = [] consteval {
+  constexpr int half = celt_max_theta_intervals / 2;
+  constexpr int last = (half + 1) * (half + 2) / 2 - 1;
+  std::array<opus_uint8, celt_triangle_bucket(last) + 1> map{};
+  int j = 0;
+  for (int i = 0; i <= celt_triangle_bucket(last); ++i) {
+    const int x = i < celt_triangle_exact ? i : celt_triangle_exact + (i - celt_triangle_exact) * celt_triangle_stride;
+    while ((j + 1) * (j + 2) / 2 <= x)
+      ++j;
+    map[i] = static_cast<opus_uint8>(j);
   }
-  return root;
+  return map;
+}();
+
+static constexpr int celt_triangle_index(int fm, int half) noexcept {
+  const bool upper = fm >= half * (half + 1) / 2;
+  const int x = upper ? (half + 1) * (half + 1) - 1 - fm : fm;
+  const int j = celt_triangle[celt_triangle_bucket(x)];
+  const int i = j + ((j + 1) * (j + 2) / 2 <= x);
+  return upper ? 2 * half - i : i;
 }
 
 struct mono_fold_plan {
@@ -5509,7 +5524,7 @@ static opus_val32 celt_gram_angle(opus_val32 left, opus_val32 right, opus_val32 
   return std::atan2(std::sqrt(std::max(0.f, total - 2.f * cross)), std::sqrt(std::max(0.f, total + 2.f * cross)));
 }
 
-[[nodiscard]] static auto celt_theta_gains(int angle) -> std::array<int, 2> {
+[[nodiscard]] static constexpr auto celt_theta_gains(int angle) -> std::array<int, 2> {
   if (angle == 0)
     return {32767, 0};
   if (angle == 16384)
@@ -5517,8 +5532,47 @@ static opus_val32 celt_gram_angle(opus_val32 left, opus_val32 right, opus_val32 
   return {bitexact_cos(static_cast<opus_int16>(angle)), bitexact_cos(static_cast<opus_int16>(16384 - angle))};
 }
 
+struct celt_split_angle {
+  opus_int16 angle, mid, side, balance;
+};
+
+static constexpr auto celt_split_value(int i, int qn) noexcept -> celt_split_angle {
+  const auto angle = celt_quantized_theta_runtime(i, qn);
+  const auto gains = celt_theta_gains(angle);
+  const int balance = i == 0 || i == qn ? 0 : bitexact_log2tan(gains[1], gains[0]);
+  return {static_cast<opus_int16>(angle), static_cast<opus_int16>(gains[0]), static_cast<opus_int16>(gains[1]), static_cast<opus_int16>(balance)};
+}
+
+static constexpr int celt_split_limit = 32;
+static constexpr int celt_split_offset(int qn) noexcept {
+  return (qn / 2) * (qn / 2);
+}
+static constexpr int celt_split_small = celt_split_offset(celt_split_limit + 2);
+static constexpr auto celt_split_angles = [] consteval {
+  std::array<celt_split_angle, celt_split_small + celt_max_theta_intervals + 1> values{};
+  values[0] = celt_split_value(0, 1);
+  for (int qn = 2; qn <= celt_split_limit; qn += 2)
+    for (int i = 0; i <= qn; ++i)
+      values[celt_split_offset(qn) + i] = celt_split_value(i, qn);
+  for (int i = 0; i <= celt_max_theta_intervals; ++i)
+    values[celt_split_small + i] = celt_split_value(i, celt_max_theta_intervals);
+  return values;
+}();
+
+static auto celt_split_lookup(int i, int qn) noexcept -> celt_split_angle {
+  if (qn == celt_max_theta_intervals)
+    return celt_split_angles[celt_split_small + i];
+  if (qn <= celt_split_limit && qn % 2 == 0)
+    return celt_split_angles[celt_split_offset(qn) + i];
+  return celt_split_value(i, qn);
+}
+
+[[nodiscard]] static int celt_theta_delta(int N, opus_int16 balance) {
+  return (16384 + static_cast<opus_int16>((N - 1) << 7) * balance) >> 15;
+}
+
 [[nodiscard]] static int celt_theta_delta(int N, const std::array<int, 2>& gains) {
-  return (16384 + static_cast<opus_int32>(static_cast<opus_int16>((N - 1) << 7)) * static_cast<opus_int16>(bitexact_log2tan(gains[1], gains[0]))) >> 15;
+  return celt_theta_delta(N, static_cast<opus_int16>(bitexact_log2tan(gains[1], gains[0])));
 }
 
 constexpr std::array<unsigned char, 24> LOG2_FRAC_TABLE =
@@ -5570,6 +5624,7 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
   int itheta = encode ? stereo_itheta(X, Y, stereo, N) >> 16 : 0;
   int inv = 0;
   const opus_int32 tell = ec_tell_frac(ec);
+  auto entry = celt_split_angles[0];
   if (qn != 1) {
     if (encode) {
       if (!stereo || !ctx->rdo) {
@@ -5626,14 +5681,14 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
       const int half = qn >> 1, ft = (half + 1) * (half + 1);
       if (!encode) {
         const int fm = ec_decode(ec, ft);
-        itheta = fm < (half * (half + 1) >> 1) ? static_cast<int>((celt_isqrt32_runtime(8 * static_cast<opus_uint32>(fm) + 1) - 1) >> 1)
-                                               : qn + 1 - static_cast<int>((celt_isqrt32_runtime(8 * static_cast<opus_uint32>(ft - fm - 1) + 1) + 1) >> 1);
+        itheta = celt_triangle_index(fm, half);
       }
       const int fs = itheta <= half ? itheta + 1 : qn + 1 - itheta;
       const int fl = itheta <= half ? itheta * fs >> 1 : ft - (fs * (fs + 1) >> 1);
       code_range(fl, fl + fs, ft);
     }
-    itheta = celt_quantized_theta_runtime(itheta, qn);
+    entry = celt_split_lookup(itheta, qn);
+    itheta = entry.angle;
     if (encode && stereo) {
       if (itheta == 0) {
         intensity_stereo(X, Y, ctx->bandE, i, N);
@@ -5657,19 +5712,18 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
   const int qalloc = ec_tell_frac(ec) - tell;
   *b -= qalloc;
   ctx->remaining_bits -= qalloc;
-  const auto gains = celt_theta_gains(itheta);
   int delta = itheta == 0 ? -16384 : 16384;
   if (itheta == 0) {
     *fill &= (1 << B) - 1;
   } else if (itheta == 16384) {
     *fill &= ((1 << B) - 1) << B;
   } else {
-    delta = celt_theta_delta(N, gains);
+    delta = celt_theta_delta(N, entry.balance);
     if (!stereo && B0 > 1) {
       delta = itheta > 8192 ? delta - (delta >> (4 - LM)) : std::min(0, delta + ((N << 3) >> (5 - LM)));
     }
   }
-  return {inv, delta, itheta, (1.f / 32768) * gains[0], (1.f / 32768) * gains[1]};
+  return {inv, delta, itheta, (1.f / 32768) * entry.mid, (1.f / 32768) * entry.side};
 }
 
 struct quant_split_budget {
