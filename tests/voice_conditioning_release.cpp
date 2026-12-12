@@ -81,6 +81,48 @@ double run_clean_frames(voice_conditioning_channel& state, int frames, std::vect
 }
 
 int main() {
+  {
+    classical_leak_state history{};
+    history.count = 8;
+    history.prev_tonality = .5f;
+    history.out_info.valid = 1;
+    CHECK(!sustained_low_tones(history, false), "no tonal evidence at silence");
+    history.meanE[0] = 1.f;
+    history.count = 7;
+    CHECK(!sustained_low_tones(history, false), "wait for sustained tones");
+    history.count = 8;
+    CHECK(sustained_low_tones(history, false), "low tones enter music mode");
+    history.meanE[4] = .1f;
+    CHECK(!sustained_low_tones(history, false) && sustained_low_tones(history, true), "wider tonal range requires prior low tones");
+    history.meanE[7] = 1e-4f;
+    CHECK(sustained_low_tones(history, true) && !sustained_low_tones(history, false), "weak transient can only hold a prior decision");
+    history.meanE[18] = .01f;
+    CHECK(!sustained_low_tones(history, true), "returning high frequencies release the hold");
+
+    int error = OPUS_OK;
+    auto* encoder = opus_encoder_create(test_fs, 1, OPUS_APPLICATION_VOIP, &error);
+    CHECK(encoder && error == OPUS_OK, "create tone encoder");
+    if (encoder) {
+      CHECK(opus_encoder_ctl(encoder, OPUS_SET_BITRATE(20000)) == OPUS_OK, "set tone bitrate");
+      std::array<unsigned char, 1275> packet{};
+      std::vector<float> signal;
+      float phase = 0.f;
+      auto encode = [&](float hz) {
+        make_tone(signal, hz, .25f, phase);
+        return opus_encode_float(encoder, signal.data(), test_frame, packet.data(), packet.size());
+      };
+      for (int i = 0; i < 30; ++i)
+        CHECK(encode(440.f) > 0, "encode sustained tone");
+      CHECK(encoder->low_tone_music && (packet[0] >> 3) == 19, "encode low tones with narrowband CELT");
+      CHECK(encode(7000.f) > 0 && !encoder->low_tone_music, "release on a high-frequency onset");
+      encoder->low_tone_music = true;
+      CHECK(opus_encoder_ctl(encoder, OPUS_RESET_STATE) == OPUS_OK && !encoder->low_tone_music, "reset tone classifier");
+      CHECK(opus_encoder_ctl(encoder, OPUS_SET_INBAND_FEC(1)) == OPUS_OK, "enable FEC");
+      for (int i = 0; i < 30; ++i)
+        CHECK(encode(440.f) > 0 && !encoder->low_tone_music, "preserve FEC decision");
+      opus_encoder_destroy(encoder);
+    }
+  }
   for (const int rate : {16000, 24000, 48000}) {
     const int n = rate / 50;
     const int lag = rate / 8000;
