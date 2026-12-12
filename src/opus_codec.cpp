@@ -10190,7 +10190,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         const double a = 0.5 * (1.0 + w);
         const double b_coef = 0.5 * (1.0 - w);
         const int k0 = std::max<int>(4, std::max<int>(st->intensity, analyzed_intensity));
-        const int B = std::min<int>(shortBlocks, 8);
+        constexpr int B = 8;
         const double unif_lead2 = 2.0 / static_cast<double>(B);
 
         const auto has_pulse = [&](int band, int q3) -> bool {
