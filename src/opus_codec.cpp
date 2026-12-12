@@ -2611,7 +2611,11 @@ static void reset_voice_denoise_state(VoiceDenoiseState& state) noexcept {
 struct voice_background {
   float peak, low, high, correlation, mix;
   int blocks;
-  enum class whistle_evidence : unsigned char { none, diffuse, sustained } whistle;
+  enum class whistle_evidence : unsigned char {
+    none,
+    diffuse,
+    sustained
+  } whistle;
   struct {
     int active;
     float power_sum, previous_mean, coherence_sum, bed;
