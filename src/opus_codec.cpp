@@ -5140,6 +5140,7 @@ struct celt_band_distortion {
 struct celt_intensity_split {
   const celt_norm* X;
   int coded;
+  const int* tf_res;
 };
 template <bool Encode>
 static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, int bytes, int is_transient, int* anti_collapse_rsv, opus_int32* balance, int* pulses, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, const celt_band_distortion* distortion = nullptr, const celt_glog* coarse_error = nullptr, celt_intensity_split* split = nullptr);
@@ -9496,7 +9497,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     std::copy_n(energy_stage_tf.data(), end, tf_res.data());
     std::copy_n(energy_stage_offsets.data(), end, offsets.data());
   };
-  celt_intensity_split intensity_split{X, 0};
+  celt_intensity_split intensity_split{X, 0, tf_res.data()};
   int spread_decision, dual_stereo, anti_collapse_rsv, codedBands;
   opus_int32 balance;
   stereo_tf_basis_choice tf_basis_choice;
@@ -14135,6 +14136,39 @@ OPUSCPP_COLD_NOINLINE static int celt_fold_intensity(const celt_norm* X, int sta
   return intensity;
 }
 
+OPUSCPP_COLD_NOINLINE static int celt_dual_fold_intensity(const celt_norm* X, const int* tf_res, int start, int LM, int depth, const int* shape, int intensity) {
+  const int B = 1 << LM;
+  const int stride = celt_short_mdct_size << LM;
+  int fold = 0;
+  bool update = true;
+  for (int j = start; j <= depth; ++j) {
+    const int n = (eband5ms[j + 1] - eband5ms[j]) << LM;
+    if (((eband5ms[j] << LM) - n >= (eband5ms[start] << LM) || j == start + 1) && (update || fold == 0))
+      fold = j;
+    update = j < depth && shape[j] > (n << 3);
+  }
+  if (fold == 0)
+    return intensity;
+  const auto peak = [&](int band, int c) {
+    const celt_norm* x = X + c * stride;
+    int best = eband5ms[band] << LM;
+    for (int j = best + 1; j < eband5ms[band + 1] << LM; ++j)
+      if (std::abs(x[j]) > std::abs(x[best]))
+        best = j;
+    return best;
+  };
+  const auto range = celt_lookup_fold_range(start, depth, fold);
+  for (int k = std::max(range.first_band, start + 1); k + 1 < std::min(range.end_band, intensity); ++k) {
+    const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + k];
+    if (tf_res[k] != 0 || tf_res[k + 1] != 0 || celt_pulse_index_for_bits(cache, shape[k] / 2 - 1) != 1)
+      continue;
+    const int l = peak(k, 0), r = peak(k, 1);
+    if (l == r && X[l] * X[stride + r] < 0.f && peak(k + 1, 0) % B != peak(k + 1, 1) % B)
+      return k + 1;
+  }
+  return intensity;
+}
+
 template <bool Encode>
 static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, int bytes, int is_transient, int* anti_collapse_rsv, opus_int32* balance, int* bits, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, const celt_band_distortion* distortion, const celt_glog* coarse_error, celt_intensity_split* split) {
   opus_int32 total = ((static_cast<opus_int32>(bytes) * 8) << 3) - static_cast<opus_int32>(ec_tell_frac(ec)) - 1;
@@ -14337,10 +14371,20 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     psum += intensity_rsv + bits[band];
   }
   const int kept = Encode && intensity_rsv > 0 ? std::min(*intensity, codedBands) : 0;
+  const auto store = [&](int band, int shape, int fine, int priority) {
+    bits[band] = shape;
+    ebits[band] = fine;
+    fine_priority[band] = priority;
+  };
+  const bool dual_fold = Encode && is_transient && dual_stereo_rsv != 0 && *dual_stereo && codedBands < end && split && kept > start + 1;
+  if (dual_fold) [[unlikely]]
+    *balance = distribute(codedBands, total - psum, kept, 1, store);
   if (intensity_rsv > 0) {
     int signalled = kept;
     if (Encode && codedBands < end && split && kept > start + 1 && !*dual_stereo) [[unlikely]]
       signalled = celt_fold_intensity(split->X, start, end, LM, codedBands, bits, kept);
+    else if (dual_fold) [[unlikely]]
+      signalled = celt_dual_fold_intensity(split->X, split->tf_res, start, LM, codedBands, bits, kept);
     *intensity = start + ec_code<ec_enc_uint, ec_dec_uint>(ec, Encode, Encode ? signalled - start : 0, codedBands + 1 - start);
   } else
     *intensity = 0;
@@ -14349,11 +14393,8 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     *dual_stereo = 0;
   } else
     *dual_stereo = ec_code<ec_enc_bit_logp, ec_dec_bit_logp>(ec, Encode, *dual_stereo, 1U);
-  *balance = distribute(codedBands, total - psum, *intensity, *dual_stereo, [&](int band, int shape, int fine, int priority) {
-    bits[band] = shape;
-    ebits[band] = fine;
-    fine_priority[band] = priority;
-  });
+  if (!dual_fold)
+    *balance = distribute(codedBands, total - psum, *intensity, *dual_stereo, store);
   for (int band = codedBands; band < end; ++band) {
     ebits[band] = bits[band] >> stereo >> 3;
     bits[band] = 0;
