@@ -2610,6 +2610,7 @@ static void reset_voice_denoise_state(VoiceDenoiseState& state) noexcept {
 struct voice_background {
   float peak, low, high, correlation, mix;
   int blocks;
+  bool whistle;
   struct {
     int active;
     float power_sum, previous_mean, coherence_sum, bed;
@@ -4223,6 +4224,41 @@ static void suppress_voice_hum(voice_hum_filter& filter, const float* pcm, float
   }
 }
 
+static bool attenuate_voice_whistle(const float* pcm, std::span<float> frame, int rate) {
+  const int n = static_cast<int>(frame.size());
+  float power = 0.f, curvature = 0.f, prev = 0.f;
+  for (int i = 1; i < n; ++i) {
+    const float d = pcm[i] - pcm[i - 1];
+    power += d * d;
+    curvature += (d - prev) * (d - prev);
+    prev = d;
+  }
+  if (!(power > 0.f && curvature > .01f * power))
+    return false;
+  const int lag = static_cast<int>(.5f + std::numbers::pi_v<float> * std::sqrt(power / curvature));
+  std::array<float, 12> history;
+  if (lag < 2 || lag > static_cast<int>(history.size()) || lag * 4000 > rate || lag * 12000 < rate || n <= 2 * lag)
+    return false;
+  float cross = 0.f;
+  for (int i = lag + 1; i < n; ++i)
+    cross += (pcm[i] - pcm[i - 1]) * (pcm[i - lag] - pcm[i - lag - 1]);
+  if (!(cross < -.9f * power))
+    return false;
+  const int ramp = rate / 250;
+  const float slope = .25f / ramp;
+  std::copy_n(frame.data(), lag, history.data());
+  int index = 0;
+  for (int i = lag; i < n - lag; ++i) {
+    const float x = frame[i];
+    const float weight = slope * std::min({i - lag + 1, n - lag - i, ramp});
+    frame[i] = x + weight * (history[index] + frame[i + lag] - 2.f * x);
+    history[index] = x;
+    if (++index == lag)
+      index = 0;
+  }
+  return true;
+}
+
 static float voice_smoothing_weight(int bitrate, int sample_rate) {
   const float bits_per_sample = static_cast<float>(bitrate) / sample_rate;
   if (bits_per_sample <= .5f)
@@ -4515,6 +4551,12 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   }
   auto& background = st->hum.background;
   const bool other_filter = st->hum.held || st->noise_hold || st->white_hold > 0 || denoise_handled;
+  const bool background_noise = background.blocks >= 5 && background.correlation < 1.f / 6.f;
+  const bool check_whistle = background_noise || background.whistle;
+  background.whistle = false;
+  if (check_whistle && !other_filter && st->channels == 1 && st->application == OPUS_APPLICATION_VOIP &&
+      metrics.mono_diff_ratio > .05f && frame_size >= st->Fs / 100)
+    background.whistle = attenuate_voice_whistle(pcm, frame_pcm.first(frame_size), st->Fs) && background_noise;
   if (other_filter)
     background.diffuse = {};
   if (background.blocks >= 25 || background.diffuse.bed > .25f * background.peak || background.mix > 0.f) {
