@@ -9057,6 +9057,17 @@ static void celt_shape_fold_sources(celt_norm* X, int N, const celt_ener* bandE,
       std::copy_n(X + weak * N + blocks * b, blocks, plan.original.begin() + blocks * (b - 5));
     }
   }
+  if (codedBands < narrow_end && plan.quiet == 1u) {
+    for (int b = 0; b < std::min(5, codedBands); ++b) {
+      const float left = bandE[b], right = bandE[b + celt_default_nb_ebands];
+      if (left == right)
+        continue;
+      auto* x = X + (right > left ? N : 0) + blocks * b;
+      x[0] *= .5f;
+      x[1] *= .5f;
+      renormalise_vector(x, blocks, 1.f);
+    }
+  }
   for (auto& e : envelope)
     e = decay ? (e < .01f * peak ? .625f : 1.f) : .25f + .75f * std::sqrt(e / peak);
   for (int c = 0; c < 2; ++c) {
