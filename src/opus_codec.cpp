@@ -10110,7 +10110,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           return false;
         const auto* channel = X + (lead ? N : 0);
         for (int i = shortBlocks / 2; i < (eband5ms[end] << LM); i += shortBlocks)
-          if (std::any_of(channel + i, channel + i + shortBlocks / 2, [](float x) { return x != 0.f; }))
+          if (std::any_of(channel + i, channel + i + shortBlocks / 2, [](float x) {
+                return x != 0.f;
+              }))
             return true;
         return false;
       };
