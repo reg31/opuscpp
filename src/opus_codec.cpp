@@ -6353,7 +6353,9 @@ static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_nor
           pair = t;
         }
       }
-      const auto projection = [&](int j) { return left[j] + left[j + 1]; };
+      const auto projection = [&](int j) {
+        return left[j] + left[j + 1];
+      };
       const int j = std::abs(projection(pair)) >= std::abs(projection(pair + blocks)) ? pair : pair + blocks;
       const float sum = projection(j);
       if (std::abs(sum) > 1e-6f) {
