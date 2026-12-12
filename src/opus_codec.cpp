@@ -19512,6 +19512,19 @@ static void silk_process_gains_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_c
   psEncCtrl->Lambda = silk_lambda_FLP(*psEnc, *psEncCtrl, psEnc->sCmn.indices.quantOffsetType);
 }
 
+static void silk_limit_onset_shaping(const silk_encoder_state& state, silk_encoder_control_FLP& control, const float* samples) {
+  const int n = state.subfr_length;
+  const double energy = silk_energy_FLP(samples, n);
+  const double residual = control.ResNrg[0];
+  if (energy <= n || residual <= 0.25 * energy || silk_energy_FLP(samples + n, n) <= 16 * energy)
+    return;
+
+  const double half_step = 0.5 * control.Gains[0];
+  const double weight = std::min(1.0, half_step * half_step * n / energy);
+  const float chirp = static_cast<float>(std::sqrt(1.0 - weight * std::min(1.0, residual / energy)));
+  silk_bwexpander_FLP(std::span<float>{control.AR, static_cast<std::size_t>(state.shapingLPCOrder)}, chirp);
+}
+
 static void silk_NSQ_prepare_FLP(silk_nsq_preparation& prepared, const silk_encoder_state_FLP* psEnc, const silk_encoder_control_FLP* psEncCtrl, bool receiver_expands_prediction) {
   const auto& indices = psEnc->sCmn.indices;
   for (int subframe = 0; subframe < psEnc->sCmn.nb_subfr; ++subframe) {
@@ -19590,7 +19603,10 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
     silk_noise_shape_analysis_FLP(psEnc, &sEncCtrl, res_pitch_frame, x_frame, lbrr_deferred_generate);
     silk_find_pred_coefs_FLP(psEnc, &sEncCtrl, pitch_residual, x_frame, condCoding, prepared.ltp.data());
     const auto shaped_quant_offset_type = psEnc->sCmn.indices.quantOffsetType;
+    const bool falling_gain = psEnc->sCmn.indices.signalType == 1 && sEncCtrl.Gains[0] > 1.5f * sEncCtrl.Gains[1];
     silk_process_gains_FLP(psEnc, &sEncCtrl, condCoding, pGains_Q16, empty_subframes);
+    if (falling_gain)
+      silk_limit_onset_shaping(psEnc->sCmn, sEncCtrl, x_frame);
     if (lbrr_deferred_generate) {
       lbrr_original_indices = psEnc->sCmn.indices;
       if (lbrr_original_indices.signalType != 2)
