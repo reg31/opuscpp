@@ -41,7 +41,9 @@ static bool onset_shaping_matches(float next, float residual, float gain, float 
       return false;
     expected *= chirp;
   }
-  return std::all_of(control.AR + state.shapingLPCOrder, std::end(control.AR), [](float a) { return a == 1.f; });
+  return std::all_of(control.AR + state.shapingLPCOrder, std::end(control.AR), [](float a) {
+    return a == 1.f;
+  });
 }
 
 int main() {
