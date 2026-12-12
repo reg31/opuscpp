@@ -6389,6 +6389,51 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
   const int count = q < 8 ? q : (8 + (q & 7)) << ((q >> 3) - 1);
   const int blocks = ctx.tf_change == 1 ? 4 : 8;
   const int weak = l > r;
+  const auto write_indices = [&](opus_uint32 x, opus_uint32 y) {
+    ctx.remaining_bits -= 2 * (cache[q] + 1);
+    const auto size = celt_pvq_v_entry(8, count);
+    ec_enc_uint(ctx.ec, x, size);
+    ec_enc_uint(ctx.ec, y, size);
+    return true;
+  };
+  if (attack.paired_band == band && count == 2 && ctx.tf_change == 0) {
+    const auto* major = weak ? left : right;
+    const auto* minor = weak ? right : left;
+    const auto active = [&](int j) {
+      return !(attack.quiet & (1u << (j / 2)));
+    };
+    int low = -1, high = -1;
+    for (int j = 0; j < 8; ++j) {
+      if (!active(j))
+        continue;
+      if (major[j] < (low < 0 ? 0.f : major[low]))
+        low = j;
+      if (major[j] > (high < 0 ? 0.f : major[high]))
+        high = j;
+    }
+    int first = -1, second = -1;
+    float peak = 0.f, runner = 0.f;
+    for (int j = 0; j < 8; ++j) {
+      if (!active(j) || j == low || j == high || minor[j] == 0.f)
+        continue;
+      const float energy = major[j] * major[j] + minor[j] * minor[j];
+      if (energy > peak) {
+        runner = std::exchange(peak, energy);
+        second = std::exchange(first, j);
+      } else if (energy > runner) {
+        runner = energy;
+        second = j;
+      }
+    }
+    if (low >= 0 && high >= 0 && second >= 0) {
+      std::array<int, 8> pair[2]{};
+      pair[1 - weak][low] = -1;
+      pair[1 - weak][high] = 1;
+      for (int j : {first, second})
+        pair[weak][j] = minor[j] < 0.f ? -1 : 1;
+      return write_indices(celt_rank_donor(pair[0].data()), celt_rank_donor(pair[1].data()));
+    }
+  }
   const auto transform = [&](const float* src) {
     std::array<float, 8> v;
     std::copy_n(src, 8, v.begin());
@@ -6521,11 +6566,7 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
     if (previous >= 0)
       index[weak] = celt_rank_donor(y.data());
   }
-  ctx.remaining_bits -= 2 * (cache[q] + 1);
-  const auto size = celt_pvq_v_entry(8, count);
-  ec_enc_uint(ctx.ec, index[0], size);
-  ec_enc_uint(ctx.ec, index[1], size);
-  return true;
+  return write_indices(index[0], index[1]);
 }
 
 static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_norm* Y_, unsigned char* collapse_masks, const celt_ener* bandE, int* pulses, int shortBlocks, int spread, int dual_stereo, int intensity, int* tf_res, opus_int32 total_bits, opus_int32 balance, ec_ctx* ec, int LM, int codedBands, opus_uint32* seed, int disable_inv, const celt_glog* coded_log_energy = nullptr, mono_fold_plan* mono_plan = nullptr, const celt_fold_attack* attack = nullptr) {
@@ -9116,12 +9157,12 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         std::fill(tf_res.begin() + first, tf_res.begin() + next, 0);
     }
     if (energy_round == 1 && !late_proj_commit && C == 2 && shortBlocks == 8 && start == 0 && end == nbEBands &&
-        tf_select && tf_basis_dual_stereo &&
+        tf_basis_dual_stereo &&
         round0_coded > st->intensity && round0_coded < end) {
       int first = 1;
       while (first < st->intensity && tf_res[first] == tf_res[0])
         ++first;
-      if (tf_res[0] && first == st->intensity && !tf_res[first] && first > fold_anchor) {
+      if (tf_select && tf_res[0] && first == st->intensity && !tf_res[first] && first > fold_anchor) {
         bool sparse = true;
         for (int b = fold_anchor; b < first; ++b) {
           const auto* cache = cache_bits50.data() + cache_index50[4 * nbEBands + b];
@@ -9137,10 +9178,19 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         };
         const float top = power(end - 1);
         const auto* cache = cache_bits50.data() + cache_index50[4 * nbEBands];
-        const auto sparse = [&](int b) {
-          return top > 1024.f * power(b) && celt_decode_pulse_index(cache, pulses[b] / 2) == 1;
+        const auto count = [&](int b) {
+          return celt_decode_pulse_index(cache, pulses[b] / 2);
         };
-        for (int b = 1; b + 1 < first; ++b) {
+        const int tail = first - 1;
+        if (!tf_select && tail > 0 && first < fold_anchor && count(tail) == 2 && count(first) >= 4 &&
+            power(tail) < std::min(power(tail - 1), power(first)) && top > 1024.f * power(tail)) {
+          tf_res[tail] = 1;
+          attack.paired_band = tail;
+        }
+        const auto sparse = [&](int b) {
+          return top > 1024.f * power(b) && count(b) == 1;
+        };
+        for (int b = 1; tf_select && b + 1 < first; ++b) {
           if (pulses[b - 1] > pulses[b] && pulses[b] < pulses[b + 1] && sparse(b) && sparse(b + 1)) {
             std::fill(tf_res.begin() + b, tf_res.begin() + first, 1);
             break;
