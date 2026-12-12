@@ -8,6 +8,28 @@
 int main() try {
   if (std::fesetround(FE_TONEAREST) != 0)
     throw std::runtime_error("round");
+  int symbols = 0, splits = 0;
+  for (int q = 2; q <= celt_max_theta_intervals; q += 2) {
+    int symbol = 0;
+    const int half = q / 2;
+    const int total = (half + 1) * (half + 1);
+    for (int i = 0; i <= q; ++i) {
+      ++splits;
+      const auto split = celt_split_lookup(i, q);
+      const int angle = i * 16384 / q;
+      const auto gains = celt_theta_gains(angle);
+      const int balance = i == 0 || i == q ? 0 : bitexact_log2tan(gains[1], gains[0]);
+      if (split.angle != angle || split.mid != gains[0] || split.side != gains[1] || split.balance != balance)
+        throw std::runtime_error("split gain mismatch");
+      for (int k = 0; k <= std::min(i, q - i); ++k, ++symbol) {
+        if (celt_triangle_index(symbol, half) != i)
+          throw std::runtime_error("triangular symbol mismatch");
+      }
+    }
+    symbols += symbol;
+    if (symbol != total)
+      throw std::runtime_error("triangular domain mismatch");
+  }
   constexpr int N = 12, LM = 1, band = 15, initial_budget = 167;
   const int cap = logN400[band] + LM * 8;
   const int qn = compute_qn(N, initial_budget, (cap >> 1) - 4, cap, 1);
@@ -65,6 +87,7 @@ int main() try {
   if (!angles.contains(0) || !angles.contains(16384) || angles.size() < 5 || old_endpoint_mismatches.size() != 2)
     throw std::runtime_error("required endpoint/interior coverage missing");
   std::cout << "{\"status\":\"PASS_ACTUAL_CONSUMER_GAIN_DOMAIN\",\"checks\":" << checks
+            << ",\"splits\":" << splits << ",\"symbols\":" << symbols
             << ",\"N\":12,\"LM\":1,\"band\":15,\"budgetQ3\":167,\"qn\":4,"
                "\"old_raw_endpoint_mismatches\":2,\"new_Q15_and_actual_Q15_scaled_units_equal\":true,\"angles\":[";
   bool comma = false;
