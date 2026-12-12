@@ -81,6 +81,26 @@ double run_clean_frames(voice_conditioning_channel& state, int frames, std::vect
 }
 
 int main() {
+  for (const int rate : {16000, 24000, 48000}) {
+    const int n = rate / 50;
+    const int lag = rate / 8000;
+    std::vector<float> signal(n);
+    for (int i = 0; i < n; ++i)
+      signal[i] = .1f * std::sin(2.f * test_pi * 4000.f * i / rate);
+    auto out = signal;
+    CHECK(attenuate_voice_whistle(signal.data(), out, rate), "recognize a narrow upper-band whistle");
+    CHECK(out[0] == signal[0] && out[n - 1] == signal[n - 1], "preserve the frame edges");
+    CHECK(std::abs(out[n / 2 + 1]) < 1e-4f, "attenuate the coherent component");
+    auto short_frame = std::span(out).first(2 * lag);
+    CHECK(!attenuate_voice_whistle(signal.data(), short_frame, rate), "require samples on both sides");
+    for (int i = 0; i < n; ++i)
+      signal[i] = .1f * std::sin(2.f * test_pi * 250.f * i / rate);
+    out = signal;
+    CHECK(!attenuate_voice_whistle(signal.data(), out, rate) && out == signal, "leave a voice fundamental alone");
+    std::fill(signal.begin(), signal.end(), 0.f);
+    CHECK(!attenuate_voice_whistle(signal.data(), out, rate), "ignore silence");
+  }
+
   {
     voice_background background{};
     std::array<float, 40> means{};
