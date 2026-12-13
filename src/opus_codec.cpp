@@ -8342,8 +8342,13 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
       }
     }
     if (give >= 0) {
-      --offsets[take];
-      ++offsets[give];
+      const int limit = 2 * offsets[take] / 3;
+      for (int step = 0; step < limit; ++step) {
+        --offsets[take];
+        ++offsets[give];
+        if (demand(give) <= 2.f * demand(take))
+          break;
+      }
     }
   }
   if (start != 0 || st->channels != 1 || !source_energy)
