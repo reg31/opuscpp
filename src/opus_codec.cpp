@@ -10881,6 +10881,28 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       }
     }
   }
+  if (hybrid && C == 1 && shortBlocks > 1 && codedBands == start + 1 && codedBands < end && tf_res[start] == 0 &&
+      bandE[end - 1] > 2.f * bandE[start]) {
+    const int blocks = shortBlocks;
+    const auto block_power = [&](int band) {
+      std::array<float, 1 << celt_max_lm> power{};
+      for (int j = blocks * eband5ms[band]; j < blocks * eband5ms[band + 1]; j += blocks)
+        for (int k = 0; k < blocks; ++k)
+          power[k] += X[j + k] * X[j + k];
+      return power;
+    };
+    const auto target = block_power(end - 1);
+    if (std::accumulate(target.begin(), target.begin() + blocks / 2, 0.f) > 2.f / 3.f) {
+      auto scale = block_power(start);
+      for (int k = 0; k < blocks; ++k)
+        scale[k] = std::sqrt(.5f + .5f * std::min(4.f, target[k] / (scale[k] + 1e-15f)));
+      const int begin = blocks * eband5ms[start], stop = blocks * eband5ms[start + 1];
+      for (int j = begin; j < stop; j += blocks)
+        for (int k = 0; k < blocks; ++k)
+          X[j + k] *= scale[k];
+      renormalise_vector(X + begin, stop - begin, 1.f);
+    }
+  }
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
     quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
                     intensity_split.coded, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, enc, LM, codedBands, nullptr,
