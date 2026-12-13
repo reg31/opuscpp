@@ -477,8 +477,19 @@ static opus_uint32 ec_dec_uint(ec_dec* _this, opus_uint32 _ft) {
   _ft--;
   const int ftb = std::max(static_cast<int>(std::bit_width(_ft)) - 8, 0);
   const unsigned ft = static_cast<unsigned>(_ft >> ftb) + 1;
-  const unsigned s = ec_decode(_this, ft);
-  ec_dec_update(_this, s, s + 1, ft);
+  const unsigned width = _this->rng / ft;
+  const unsigned last = width * (ft - 1);
+  _this->ext = width;
+  unsigned s = 0;
+  if (_this->val < last) {
+    s = ft - 1 - _this->val / width;
+    _this->val %= width;
+    _this->rng = width;
+  } else {
+    _this->val -= last;
+    _this->rng -= last;
+  }
+  ec_dec_normalize_if_needed(_this);
   if (ftb == 0) {
     return s;
   }
