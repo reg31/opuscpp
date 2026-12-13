@@ -1144,7 +1144,6 @@ struct silk_DecControlStruct {
 struct silk_encoder;
 struct silk_decoder;
 [[nodiscard]] constexpr auto silk_encoder_get_size(int channels) noexcept -> int;
-[[nodiscard]] constexpr auto silk_decoder_get_size() noexcept -> int;
 static void silk_ResetDecoder(silk_decoder* decoder);
 static int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lostFlag, int newPacketFlag, ec_dec* psRangeDec, opus_res* samplesOut, opus_int32* nSamplesOut);
 static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, const opus_res* samplesIn, int nSamplesIn, ec_enc* psRangeEnc, opus_int32* nBytesOut, const int prefillFlag, funded_lbrr_packet* funding = nullptr);
@@ -1461,7 +1460,7 @@ static_assert(sizeof(OpusDecoder) <= 80);
 }
 
 [[nodiscard]] static inline auto decoder_celt_state(OpusDecoder* st) noexcept -> CeltDecoderInternal* {
-  return offset_ptr<CeltDecoderInternal>(st, align(sizeof(OpusDecoder)) + align(silk_decoder_get_size()));
+  return offset_ptr<CeltDecoderInternal>(st, align(sizeof(OpusDecoder)) + align(sizeof(silk_decoder)));
 }
 
 static void smooth_fade(const opus_res* in1, const opus_res* in2, opus_res* out, int overlap, int channels, opus_int32 Fs) {
@@ -15167,10 +15166,6 @@ static void silk_release_decoder_channel(silk_decoder_state*& channel) noexcept 
   }
 }
 
-[[nodiscard]] constexpr auto silk_decoder_get_size() noexcept -> int {
-  return static_cast<int>(sizeof(silk_decoder));
-}
-
 static void silk_ResetDecoder(silk_decoder* decoder) {
   if (decoder->channel_state != nullptr) {
     silk_reset_decoder(decoder->channel_state);
@@ -20134,7 +20129,7 @@ template <bool Encoder>
   }
   using state_type = std::conditional_t<Encoder, OpusEncoder, OpusDecoder>;
   using celt_type = std::conditional_t<Encoder, CeltEncoderInternal, CeltDecoderInternal>;
-  const int celt_offset = Encoder ? encoder_celt_offset(channels, application) : align(sizeof(OpusDecoder)) + align(silk_decoder_get_size());
+  const int celt_offset = Encoder ? encoder_celt_offset(channels, application) : align(sizeof(OpusDecoder)) + align(sizeof(silk_decoder));
   const auto celt_samples = Encoder ? celt_encoder_storage_count(channels) : celt_decoder_storage_count(channels);
   auto* allocation = std::malloc(static_cast<std::size_t>(celt_offset + static_cast<int>(sizeof(celt_type) + celt_samples * sizeof(celt_sig))));
   if (allocation == nullptr) {
@@ -20169,7 +20164,7 @@ template <bool Encoder>
   } else {
     celt->downsample = 48000 / Fs;
     celt_decoder_reset_state(celt);
-    std::memset(decoder_silk_state(state), 0, static_cast<std::size_t>(silk_decoder_get_size()));
+    std::memset(decoder_silk_state(state), 0, sizeof(silk_decoder));
   }
   assign_error(error, OPUS_OK);
   return state;
