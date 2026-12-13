@@ -9328,6 +9328,18 @@ static void celt_shape_fold_sources(celt_norm* X, int N, const celt_ener* bandE,
   }
 }
 
+static bool celt_overlap_impulse(const celt_sig* in, int n) noexcept {
+  const auto energy = [in](int first, int last) {
+    float sum = 0.f;
+    for (int i = first; i < last; ++i) {
+      const float high = (in[i] - in[i - 3]) - 3.f * (in[i - 1] - in[i - 2]);
+      sum += high * high;
+    }
+    return sum;
+  };
+  return energy(n, n + celt_default_overlap) > 2.f * energy(celt_default_overlap + 3, n);
+}
+
 constexpr std::array<celt_glog, 9> celt_coarse_fine_power_rounding{0.3390359525563188f, 0.45751874963942196f, 0.48922334841819398f, 0.497295774761502f, 0.49932331008195074f, 0.49983078784567636f, 0.49995769448057997f, 0.49998942346507441f, 0.49999735585657634f};
 
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited, bool quiet_speech) {
@@ -9645,6 +9657,20 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                          celt_fund_fold_edge(X, bandE, offsets.data(), end, LM);
   const int input_spread = fund_edge ? 0 : !hybrid && !silence ? celt_input_spreading_decision(X, start, end, spectral_channels, N, LM, input_spread_counts)
                                                                : 2;
+  bool upper_attack = false, defer_upper_energy = false;
+  if (hybrid && CC == 1 && C == 1 && end == nbEBands && signal_bw_main && !shortBlocks && !silence && LM > 0) {
+    constexpr int upper_start = nbEBands - 2;
+    if (coarse_rd_geom_match) {
+      for (int i = upper_start; i < end; ++i) {
+        const float delta = oldBandE[i] + energyError[i] - bandLogE[i];
+        if (delta <= 0.f)
+          bandLogE[i] += .5f * std::log2(1.f + 3.f * std::exp2(2.f * delta));
+      }
+    } else {
+      upper_attack = bandLogE[upper_start] - oldBandE[upper_start] >= 2.f && bandLogE[end - 1] - oldBandE[end - 1] >= 2.f &&
+                     celt_overlap_impulse(in, N);
+    }
+  }
   auto* error = bandLogE2;
   for_each_celt_band(st, [&](int index) {
     if (std::fabs(bandLogE[index] - oldBandE[index]) < 2.f) {
@@ -9736,7 +9762,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
   }
   const bool allow_successor_coarse_rd =
-      coarse_rd_geom_match && signal_bw_main && !hybrid && !silence && vbr_rate > 0 && st->constrained_vbr && start == 0;
+      coarse_rd_geom_match && C == 2 && signal_bw_main && !hybrid && !silence && vbr_rate > 0 && st->constrained_vbr && start == 0;
   bool upper_exchange_applied = false;
   bool upper_exchange_atom_applied = false;
   int upper_exchange_stock_coded = 0;
@@ -10778,8 +10804,18 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         }
       }
     }
-    if (energy_round != 0)
-      break;
+    if (energy_round != 0) {
+      if (!upper_attack || fine_quant[end - 2] != 0 || error[end - 2] >= -celt_coarse_fine_power_rounding[0])
+        break;
+      upper_attack = false;
+      bandLogE[end - 2] -= 1.f;
+      bandLogE[end - 1] -= 1.f;
+      defer_upper_energy = true;
+      restore_energy_stage();
+      energy_round = -1;
+      continue;
+    }
+    upper_attack = upper_attack && fine_quant[end - 2] > 0 && codedBands <= end - 2;
     bool energy_needs_refinement = false;
     for (int channel = 0; channel < C; ++channel) {
       for (int band = start; band < end; ++band) {
@@ -10967,7 +11003,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   ec_enc_done(enc);
   if (enc->error)
     return -3;
-  if (upper_exchange_applied && signal_bw_main && !hybrid && !silence && vbr_rate > 0 && st->constrained_vbr && start == 0) {
+  if (defer_upper_energy || (upper_exchange_applied && signal_bw_main && !hybrid && !silence && vbr_rate > 0 && st->constrained_vbr && start == 0)) {
     st->coarse_rd_succ_lm = static_cast<opus_uint8>(LM + 1);
     st->coarse_rd_succ_end = static_cast<opus_uint8>(end);
     st->coarse_rd_succ_c = static_cast<opus_uint8>(C);
