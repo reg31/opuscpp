@@ -13404,15 +13404,11 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
 
 static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* pcm, int len, int offset,
                                    int channels, int lsb_depth, int Fs) {
-  int i;
   const int N = 480, N2 = 240;
-  int remaining;
-  classical_leak_record* info;
-  float hp_ener;
   auto* mem = tonal->inmem;
 
-  hp_ener = tonal->hp_ener_accum;
-  info = &tonal->info[tonal->write_pos++];
+  const float hp_ener = tonal->hp_ener_accum;
+  auto* const info = &tonal->info[tonal->write_pos++];
   if (tonal->write_pos >= 100)
     tonal->write_pos -= 100;
 
@@ -13423,7 +13419,7 @@ static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* 
     classifier_phase_output phase;
   } analysis;
   auto* in = (::new (static_cast<void*>(&analysis.input)) std::array<float, 964>)->data();
-  for (i = 0; i < N2; ++i) {
+  for (int i = 0; i < N2; ++i) {
     const float w = classical_analysis_window[i] * (1.f / 480);
     in[(i)] = w * mem[i];
     in[N + (i)] = w * mem[N2 + i];
@@ -13431,7 +13427,7 @@ static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* 
     in[N + (N - i - 1)] = w * mem[N + N2 - i - 1];
   }
   std::copy_n(mem + 480, 240, mem);
-  remaining = len - (720 - tonal->mem_fill);
+  const int remaining = len - (720 - tonal->mem_fill);
   tonal->hp_ener_accum = classical_leak_downmix_resample(tonal, pcm, mem + 240, remaining,
                                                          offset + 720 - tonal->mem_fill, channels, Fs);
   tonal->mem_fill = 240 + remaining;
@@ -13459,7 +13455,7 @@ static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* 
   } else {
     classifier_phase_pass<false>(out, *tonal, phase);
   }
-  for (i = 2; i < N2 - 1; ++i) {
+  for (int i = 2; i < N2 - 1; ++i) {
     const float tt = std::min(phase.tonality2[i], std::max(phase.tonality2[i - 1], phase.tonality2[i + 1]));
     phase.tonality[i] = .9f * std::max(phase.tonality[i], tt - .1f);
   }
@@ -13479,23 +13475,22 @@ static void classical_leak_get_info(classical_leak_state* tonal, classical_leak_
   if (pos == tonal->write_pos) {
     pos = (pos + 99) % 100;
   }
-  const int pos0 = pos;
   const auto& record = tonal->info[pos];
   *info_out = {.music_prob = record.music_prob, .music_prob_min = 0, .music_prob_max = 0, .activity_probability = record.activity_probability, .valid = record.valid, .bandwidth = record.bandwidth};
   if (!info_out->valid) {
     return;
   }
-  const int distance = (tonal->write_pos - pos0 + 100) % 100;
+  const int distance = (tonal->write_pos - pos + 100) % 100;
   const int future = std::min(3, distance - 1);
   const int past = std::min(6 - future, 99 - distance);
   opus_uint8 max_bandwidth = info_out->bandwidth;
   for (int offset = -past; offset <= future; ++offset) {
-    max_bandwidth = std::max(max_bandwidth, static_cast<opus_uint8>(tonal->info[(pos0 + offset + 100) % 100].bandwidth));
+    max_bandwidth = std::max(max_bandwidth, static_cast<opus_uint8>(tonal->info[(pos + offset + 100) % 100].bandwidth));
   }
   info_out->bandwidth = max_bandwidth;
 
-  int mpos = (pos0 + (curr_lookahead > 15 ? 5 : 0)) % 100;
-  int vpos = (pos0 + (curr_lookahead > 15 ? 1 : 0)) % 100;
+  int mpos = (pos + (curr_lookahead > 15 ? 5 : 0)) % 100;
+  int vpos = (pos + (curr_lookahead > 15 ? 1 : 0)) % 100;
   float prob_min = 1.f;
   float prob_max = 0.f;
   const float vad_prob = tonal->info[vpos].activity_probability;
@@ -16594,12 +16589,9 @@ static void silk_quant_LTP_gains(opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4
       max_gain_Q7 = silk_log2lin(fixed_q<7>(250.0f / 6.0f) - sum_log_gain_tmp_Q7 + (7 << 7)) - gain_safety;
       silk_VQ_WMat_EC_c(&temp_idx[j], &res_nrg_Q15_subfr, &rate_dist_Q7_subfr, &gain_Q7, XX_Q17_ptr, xX_Q17_ptr, cbk_ptr_Q7,
                         cbk_gain_ptr_Q7, cl_ptr_Q5, subfr_len, max_gain_Q7, cbk_size);
-      res_nrg_Q15 = (((static_cast<opus_uint32>(res_nrg_Q15) + static_cast<opus_uint32>(res_nrg_Q15_subfr)) & 0x80000000)
-                         ? 0x7FFFFFFF
-                         : ((res_nrg_Q15) + (res_nrg_Q15_subfr)));
-      rate_dist_Q7 = (((static_cast<opus_uint32>(rate_dist_Q7) + static_cast<opus_uint32>(rate_dist_Q7_subfr)) & 0x80000000)
-                          ? 0x7FFFFFFF
-                          : ((rate_dist_Q7) + (rate_dist_Q7_subfr)));
+      const auto add_sat = [](opus_int32 a, opus_int32 b) { return (static_cast<opus_uint32>(a) + static_cast<opus_uint32>(b)) & 0x80000000U ? 0x7FFFFFFF : a + b; };
+      res_nrg_Q15 = add_sat(res_nrg_Q15, res_nrg_Q15_subfr);
+      rate_dist_Q7 = add_sat(rate_dist_Q7, rate_dist_Q7_subfr);
       const opus_int32 log_gain_delta_Q7 = silk_lin2log(gain_safety + gain_Q7) - (7 << 7);
       sum_log_gain_tmp_Q7 = std::max(0, sum_log_gain_tmp_Q7 + log_gain_delta_Q7);
       XX_Q17_ptr += silk_ltp_matrix_values;
@@ -18431,12 +18423,6 @@ static void silk_control_encoder(silk_encoder_state_FLP* psEnc, silk_EncControlS
   silk_setup_complexity(&psEnc->sCmn, encControl->complexity);
 }
 
-constexpr bool silk_binary32_gains = FLT_EVAL_METHOD == 0;
-
-static void silk_NSQ_wrapper_FLP(silk_encoder_state_FLP* psEnc, const silk_encoder_control_FLP* psEncCtrl, SideInfoIndices* psIndices, silk_nsq_state* psNSQ, opus_int8 pulses[], const opus_int16 samples[], const silk_nsq_preparation& prepared, const opus_int32 gains[4], silk_nsq_role role = silk_nsq_role::ordinary) {
-  silk_NSQ(&psEnc->sCmn, psNSQ, psIndices, samples, pulses, prepared, gains, psEncCtrl->pitchL, float2int(psEncCtrl->Lambda * 1024.0f), role);
-}
-
 struct silk_lpc_model_context {
   SideInfoIndices& indices;
   decltype(silk_encoder_state::prev_NLSFq_Q15) prev_NLSFq_Q15;
@@ -18558,8 +18544,8 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
                                 psEnc->sCmn.nStatesDelayedDecision == 4 && psEnc->sCmn.frame_length > 0 &&
                                 psEnc->sCmn.frame_length <= silk_max_frame_length && psEnc->sCmn.nb_subfr > 0 &&
                                 psEnc->sCmn.nb_subfr <= 4 && psEnc->sCmn.frame_length == psEnc->sCmn.subfr_length * psEnc->sCmn.nb_subfr;
-  silk_NSQ_wrapper_FLP(psEnc, control, &indices, &lbrr_nsq, lbrr->pulses[frame].data(), samples, *lbrr_prepared, gains_Q16.data(),
-                       omit_terminal_ar ? silk_nsq_role::terminal_redundancy : silk_nsq_role::ordinary);
+  silk_NSQ(&psEnc->sCmn, &lbrr_nsq, &indices, samples, lbrr->pulses[frame].data(), *lbrr_prepared, gains_Q16.data(), control->pitchL,
+           float2int(control->Lambda * 1024.0f), omit_terminal_ar ? silk_nsq_role::terminal_redundancy : silk_nsq_role::ordinary);
   silk_nsq_transfer(lbrr->nsq, lbrr_nsq, !omit_terminal_ar);
 }
 
@@ -19705,7 +19691,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   const int bits_margin = useCBR ? 5 : maxBits / 4;
   const auto replay = [&](SideInfoIndices& indices, opus_int8* pulses, const opus_int32* gains, silk_nsq_role nsq_role) {
     silk_nsq_transfer(nsq_working, psEnc->sCmn.sNSQ);
-    silk_NSQ_wrapper_FLP(psEnc, &sEncCtrl, &indices, &nsq_working, pulses, nsq_samples.data(), prepared, gains, nsq_role);
+    silk_NSQ(&psEnc->sCmn, &nsq_working, &indices, nsq_samples.data(), pulses, prepared, gains, sEncCtrl.pitchL, float2int(sEncCtrl.Lambda * 1024.0f), nsq_role);
   };
   for (int iter = 0;; ++iter) {
     opus_int32 nBits;
@@ -19745,17 +19731,9 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
         if (!lbrr_deferred_generate || (lbrr->enabled & 8)) {
           replay(common.indices, frame_pulses.data(), zero_gains.data(), silk_nsq_role::fixed);
         } else {
-          std::array<float, silk_binary32_gains ? 0 : 4> probe_gains;
-          if constexpr (!silk_binary32_gains)
-            for (int subframe = 0; subframe < common.nb_subfr; ++subframe)
-              probe_gains[subframe] = zero_gains[subframe] / 65536.f;
           auto innovation_indices = common.indices;
           std::array<opus_int8, silk_max_frame_length> proposed{};
-          auto innovation_gains = zero_gains;
-          if constexpr (!silk_binary32_gains)
-            for (int subframe = 0; subframe < common.nb_subfr; ++subframe)
-              innovation_gains[subframe] = float2int(probe_gains[subframe] * 65536.f);
-          replay(innovation_indices, proposed.data(), innovation_gains.data(), silk_nsq_role::ordinary);
+          replay(innovation_indices, proposed.data(), zero_gains.data(), silk_nsq_role::ordinary);
           replay(common.indices, frame_pulses.data(), zero_gains.data(), silk_nsq_role::fixed);
           opus_int64 best_error = silk_squared_error(nsq_samples.data(), nsq_working.xq + common.ltp_mem_length - samples, samples);
           silk_decoder_replay decoder{common, sEncCtrl, common.sNSQ, innovation_indices, prepared, zero_gains.data()};
