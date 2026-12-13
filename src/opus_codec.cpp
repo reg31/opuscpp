@@ -13929,7 +13929,7 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
           qi = adj_target_qi[c];
           adj_has_pending[c] = false;
         } else if (allow_coarse_rd && intra == 0 && available >= 15 && fine_quant != nullptr &&
-            fine_quant[i] == 0 && qi == qi_raw && std::abs(qi) >= 2) {
+                   fine_quant[i] == 0 && qi == qi_raw && std::abs(qi) >= 2) {
           const opus_val32 biased = rd_bias + residual;
           const opus_val32 margin = qi > 0 ? (biased - static_cast<opus_val32>(qi)) : (static_cast<opus_val32>(qi + 1) - biased);
           if (margin >= 0.f && margin <= .03f) {
@@ -13985,8 +13985,8 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
               qi = qi_alt;
           }
         } else if (intra == 1 && adj_pair != nullptr && fine_quant != nullptr &&
-            i + 1 >= adj_pair->r_start && i + 1 < end && fine_quant[i] == 0 && fine_quant[i + 1] == 0 &&
-            (full_budget || (available >= 60 && (available - 3 * C * (end - i)) >= 60)) && qi == qi_raw) {
+                   i + 1 >= adj_pair->r_start && i + 1 < end && fine_quant[i] == 0 && fine_quant[i + 1] == 0 &&
+                   (full_budget || (available >= 60 && (available - 3 * C * (end - i)) >= 60)) && qi == qi_raw) {
           const float e_don = adj_pair->bandE[c * celt_default_nb_ebands + i];
           const float e_rec = adj_pair->bandE[c * celt_default_nb_ebands + i + 1];
           const float don_f = std::isfinite(e_don) ? e_don * e_don : 0.f;
@@ -14116,13 +14116,13 @@ static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, 
   if (trial_intra) {
     std::copy_n(oldEBands, C * celt_default_nb_ebands, old_intra.data());
     badness1 = process_coarse_energy<true>(start, end, eBands, old_intra.data(), budget, tell, err_intra.data(), enc, C, LM, 1,
-                                               max_decay, empty_channel, fine_quant, full_budget, false, adj_pair);
+                                           max_decay, empty_channel, fine_quant, full_budget, false, adj_pair);
     std::memcpy(intra_bytes.data(), enc->buf + enc_start.offs, enc->offs - enc_start.offs);
   }
   const ec_enc enc_intra = *enc;
   *enc = enc_start;
   const int badness2 = process_coarse_energy<true>(start, end, eBands, oldEBands, budget, tell, error, enc, C, LM, intra,
-                                                       max_decay, empty_channel, fine_quant, full_budget, allow_coarse_rd, adj_pair);
+                                                   max_decay, empty_channel, fine_quant, full_budget, allow_coarse_rd, adj_pair);
   if (trial_intra && (badness1 < badness2 || (badness1 == badness2 && static_cast<int>(ec_tell_frac(enc)) + intra_bias > static_cast<int>(ec_tell_frac(&enc_intra))))) {
     *enc = enc_intra;
     std::memcpy(enc->buf + enc_start.offs, intra_bytes.data(), enc_intra.offs - enc_start.offs);
