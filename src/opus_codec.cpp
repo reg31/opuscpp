@@ -10922,6 +10922,31 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       renormalise_vector(X + begin, stop - begin, 1.f);
     }
   }
+  if (C == 1 && start == 0 && !silence && !shortBlocks && codedBands + 2 < end && spread_decision != 3) {
+    for (int i = std::max(codedBands, 1); i + 2 < end; ++i) {
+      if (bandE[i] <= 8.f * std::max(bandE[i - 1], bandE[i + 1]) || bandE[i + 2] < .5f * bandE[i])
+        continue;
+      int anchor = 1;
+      for (int b = 0; b < codedBands; ++b)
+        if (pulses[b] > ((eband5ms[b + 1] - eband5ms[b]) << (LM + 3)))
+          anchor = b + 1;
+      const int length = (eband5ms[i + 1] - eband5ms[i]) << LM;
+      const int begin = std::max(0, (eband5ms[anchor] << LM) - length);
+      for (int b = celt_band_for_bin[begin >> LM]; b < codedBands && (eband5ms[b] << LM) < begin + length; ++b) {
+        const float scale = std::max(1.f / 3.f, 2.f * bandE[b] / bandE[i]);
+        if (scale >= 1.f)
+          continue;
+        const int first = eband5ms[b] << LM, last = eband5ms[b + 1] << LM;
+        for (int j = first; j < last; ++j) {
+          const int distance = std::min(j - begin, begin + length - 1 - j);
+          if (distance >= 0 && distance < length / 4)
+            X[j] *= scale;
+        }
+        renormalise_vector(X + first, last - first, 1.f);
+      }
+      break;
+    }
+  }
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
     quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
                     intensity_split.coded, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, enc, LM, codedBands, nullptr,
