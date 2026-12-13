@@ -8202,6 +8202,38 @@ struct IntraAdjPairInput {
 
 static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes, bool allow_coarse_rd, const IntraAdjPairInput* adj_pair = nullptr);
 
+OPUSCPP_COLD_NOINLINE static bool celt_fund_fold_edge(const celt_norm* x, const celt_ener* energy, int* offsets, int end, int LM) noexcept {
+  const int stride = celt_short_mdct_size << LM;
+  const auto quantum = [LM](int b) {
+    return celt_boost_quantum(2 * (eband5ms[b + 1] - eband5ms[b]) << LM);
+  };
+  for (int b = 0; b + 4 < end; ++b) {
+    if (offsets[b] < 2 || !offsets[b + 1] || quantum(b) != quantum(b + 1))
+      continue;
+    const int ch = energy[b] < energy[b + celt_default_nb_ebands];
+    const int edge = eband5ms[b + 1] << LM;
+    const auto* peak = x + ch * stride + edge;
+    const auto* other = x + (1 - ch) * stride + edge;
+    if (std::abs(peak[-1]) < .5f || std::abs(peak[0]) < .5f || std::abs(other[-1]) >= .5f || std::abs(other[0]) >= .5f)
+      continue;
+    const auto* e = energy + ch * celt_default_nb_ebands;
+    for (int j = b + 3; j + 1 < end; ++j) {
+      if (offsets[j] || e[j] <= 64.f * e[j + 1] || std::min(e[j - 1], e[j]) <= *std::max_element(e + b, e + j - 1))
+        continue;
+      const int surplus = std::max(0, offsets[b] - 4) + std::max(0, offsets[b + 1] - 4);
+      const int steps = surplus * quantum(b) / quantum(j);
+      if (!steps)
+        break;
+      offsets[b] = std::min(offsets[b], 4);
+      offsets[b + 1] = std::min(offsets[b + 1], 4);
+      std::fill(offsets + b + 2, offsets + j, 0);
+      offsets[j] = steps;
+      return true;
+    }
+  }
+  return false;
+}
+
 static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr, celt_upper_stereo upper = celt_upper_stereo::ordinary) {
   constexpr int nbEBands = celt_default_nb_ebands;
   const int start = st->start;
@@ -9591,7 +9623,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   } else {
     std::fill_n(tf_res.data(), static_cast<std::size_t>(end), (st->lowrate_refinement || ((st->stereo_policy_celt || protect_transients) && isTransient)) ? 1 : 0);
   }
-  const int input_spread = !hybrid && !silence ? celt_input_spreading_decision(X, start, end, spectral_channels, N, LM, input_spread_counts) : 2;
+  const bool fund_edge = !hybrid && !silence && !isTransient && shared_stereo &&
+                         effectiveBytes * 8 < (eband5ms[end] << LM) && tot_boost > 32 * nbCompressedBytes &&
+                         celt_fund_fold_edge(X, bandE, offsets.data(), end, LM);
+  const int input_spread = fund_edge ? 0 :
+                           !hybrid && !silence ? celt_input_spreading_decision(X, start, end, spectral_channels, N, LM, input_spread_counts) : 2;
   auto* error = bandLogE2;
   for_each_celt_band(st, [&](int index) {
     if (std::fabs(bandLogE[index] - oldBandE[index]) < 2.f) {
