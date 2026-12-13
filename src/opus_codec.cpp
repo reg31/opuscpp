@@ -5203,7 +5203,7 @@ struct celt_input_spreading_counts {
   bool valid{};
 };
 
-template <class Sample> [[nodiscard]] static inline int celt_spreading_band_score(int size, Sample sample) noexcept {
+template <class Sample> [[nodiscard]] static inline int celt_spreading_band_score(int size, const Sample& sample) noexcept {
   std::array<int, 3> below{};
   for (int j = 0; j < size; ++j) {
     const opus_val32 value = sample(j);
