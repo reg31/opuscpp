@@ -9626,8 +9626,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const bool fund_edge = !hybrid && !silence && !isTransient && shared_stereo &&
                          effectiveBytes * 8 < (eband5ms[end] << LM) && tot_boost > 32 * nbCompressedBytes &&
                          celt_fund_fold_edge(X, bandE, offsets.data(), end, LM);
-  const int input_spread = fund_edge ? 0 :
-                           !hybrid && !silence ? celt_input_spreading_decision(X, start, end, spectral_channels, N, LM, input_spread_counts) : 2;
+  const int input_spread = fund_edge ? 0 : !hybrid && !silence ? celt_input_spreading_decision(X, start, end, spectral_channels, N, LM, input_spread_counts)
+                                                               : 2;
   auto* error = bandLogE2;
   for_each_celt_band(st, [&](int index) {
     if (std::fabs(bandLogE[index] - oldBandE[index]) < 2.f) {
