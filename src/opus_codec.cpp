@@ -6946,6 +6946,8 @@ struct celt_fold_attack {
   std::array<float, 24> original;
   unsigned quiet = 0;
   int paired_band = -1;
+
+  void align(celt_norm* X, int N, const celt_ener* bandE, int coded, int intensity, const int* tf, const int* pulses);
 };
 
 static void celt_align_fold_pulse(const band_ctx& ctx, celt_norm* left, celt_norm* right, int n, int quota, unsigned quiet, bool last_source) {
@@ -9105,6 +9107,67 @@ static void celt_update_signal_bw_retained(CeltEncoderInternal* st, const celt_g
   }
 }
 
+namespace {
+template <typename T> struct max_abs_result {
+  T value;
+  int index;
+};
+
+template <typename T> [[nodiscard]] constexpr auto max_abs_index(std::span<const T> coefs) noexcept -> max_abs_result<T> {
+  auto max_abs = T{-1};
+  auto max_index = 0;
+  for (auto index = 0; index < static_cast<int>(coefs.size()); ++index) {
+    const auto magnitude = std::abs(coefs[index]);
+    if (magnitude > max_abs) {
+      max_abs = magnitude;
+      max_index = index;
+    }
+  }
+  return {max_abs, max_index};
+}
+}
+
+inline void celt_fold_attack::align(celt_norm* X, int N, const celt_ener* bandE, int coded, int intensity, const int* tf, const int* pulses) {
+  constexpr int bands = celt_default_nb_ebands, blocks = 8, upper = bands - 1;
+  static_assert(eband5ms[blocks] == blocks);
+  const int strong = bandE[upper] < bandE[bands + upper];
+  const auto* major = bandE + strong * bands;
+  const auto* minor = bandE + (1 - strong) * bands;
+  if (!(major[upper] > 4.f * minor[upper]))
+    return;
+  float total = 0.f;
+  for (int i = 0; i < 2 * bands; ++i)
+    total += bandE[i] * bandE[i];
+  if (4.f * major[upper] * major[upper] < total)
+    return;
+  for (int b = coded - 1; b >= blocks; --b) {
+    const int width = blocks * (eband5ms[b + 1] - eband5ms[b]);
+    if (pulses[b] > (width << 3)) {
+      if (celt_lookup_fold_range(0, upper, b + 1).begin != 0)
+        return;
+      break;
+    }
+  }
+  const auto* src = X + strong * N;
+  auto* dst = X + (1 - strong) * N;
+  std::array<float, blocks> envelope{};
+  for (int j = blocks * eband5ms[upper]; j < blocks * eband5ms[bands]; ++j)
+    envelope[j % blocks] += src[j] * src[j];
+  const auto [peak, onset] = max_abs_index<float>(envelope);
+  if (peak <= .5f)
+    return;
+  for (int b = 0; b < std::min({blocks, coded, intensity}); ++b) {
+    if (tf[b] > 0 || major[b] <= 2.f * minor[b])
+      continue;
+    const int pos = b * blocks;
+    if (max_abs_index<float>({src + pos, blocks}).index == onset && max_abs_index<float>({dst + pos, blocks}).index != onset) {
+      std::copy_n(src + pos, blocks, dst + pos);
+      if (quiet && b >= 5)
+        std::copy_n(src + pos, blocks, original.data() + blocks * (b - 5));
+    }
+  }
+}
+
 static void celt_shape_fold_sources(celt_norm* X, int N, const celt_ener* bandE, int codedBands, const int* pulses, celt_fold_attack& plan) {
   constexpr int upper = celt_default_nb_ebands - 1;
   constexpr int blocks = 8;
@@ -10747,8 +10810,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 
   constexpr int upper_width = 8 * (eband5ms[nbEBands] - eband5ms[nbEBands - 1]);
   if (C == 2 && LM == 3 && shortBlocks == 8 && start == 0 && end == nbEBands && !hybrid && !silence &&
-      (codedBands < end || pulses[end - 1] < 2 * upper_width))
+      (codedBands < end || pulses[end - 1] < 2 * upper_width)) {
     celt_shape_fold_sources(X, N, bandE, codedBands, pulses.data(), attack);
+    if (dual_stereo && codedBands < end && intensity_split.coded < end)
+      attack.align(X, N, bandE, codedBands, intensity_split.coded, tf_res.data(), pulses.data());
+  }
 
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
     quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
@@ -17578,26 +17644,6 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
   };
   silk_stereo_predict_side<-1>(state->pred_prev_Q13, pred_Q13, mid_side[0], mid_side[1], fs_kHz, frame_length, side_Q8, [](int) {});
   state->width_prev_Q14 = static_cast<opus_int16>(width_Q14);
-}
-
-namespace {
-template <typename T> struct max_abs_result {
-  T value;
-  int index;
-};
-
-template <typename T> [[nodiscard]] constexpr auto max_abs_index(std::span<const T> coefs) noexcept -> max_abs_result<T> {
-  auto max_abs = T{-1};
-  auto max_index = 0;
-  for (auto index = 0; index < static_cast<int>(coefs.size()); ++index) {
-    const auto magnitude = std::abs(coefs[index]);
-    if (magnitude > max_abs) {
-      max_abs = magnitude;
-      max_index = index;
-    }
-  }
-  return {max_abs, max_index};
-}
 }
 
 void silk_LPC_fit(opus_int32* a_QIN, const int d) {
