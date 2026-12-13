@@ -475,11 +475,7 @@ static int ec_dec_icdf(ec_dec* _this, const unsigned char* _icdf, unsigned _ftb)
   return ret;
 }
 
-static opus_uint32 ec_dec_uint(ec_dec* _this, opus_uint32 _ft) {
-  _ft--;
-  const int ftb = std::max(static_cast<int>(std::bit_width(_ft)) - 8, 0);
-  const unsigned ft = static_cast<unsigned>(_ft >> ftb) + 1;
-  const unsigned width = _this->rng / ft;
+static opus_uint32 ec_decode_uniform(ec_dec* _this, unsigned _ft, int ftb, unsigned ft, unsigned width) {
   const unsigned last = width * (ft - 1);
   _this->ext = width;
   unsigned s = 0;
@@ -501,6 +497,14 @@ static opus_uint32 ec_dec_uint(ec_dec* _this, opus_uint32 _ft) {
   }
   _this->error = 1;
   return _ft;
+}
+
+static opus_uint32 ec_dec_uint(ec_dec* _this, opus_uint32 _ft) {
+  _ft--;
+  const int ftb = std::max(static_cast<int>(std::bit_width(_ft)) - 8, 0);
+  const unsigned ft = static_cast<unsigned>(_ft >> ftb) + 1;
+  const unsigned width = _this->rng / ft;
+  return ec_decode_uniform(_this, _ft, ftb, ft, width);
 }
 
 template <bool AtEnd> static int ec_write_byte(ec_enc* _this, unsigned _value) {
@@ -5852,18 +5856,18 @@ static constexpr auto celt_pvq_u_fast_rows_storage = [] {
   return rows;
 }();
 
-[[nodiscard]] static auto celt_pvq_row(unsigned row) noexcept -> const opus_uint32* {
+[[nodiscard]] static constexpr auto celt_pvq_row(unsigned row) noexcept -> const opus_uint32* {
   return celt_pvq_u_fast_rows_storage.data() + celt_pvq_fast_row_offsets_storage[row];
 }
 
-[[nodiscard]] static auto celt_pvq_u_entry(int row, int column) noexcept -> opus_uint32 {
+[[nodiscard]] static constexpr auto celt_pvq_u_entry(int row, int column) noexcept -> opus_uint32 {
   if (row > column) {
     std::swap(row, column);
   }
   return celt_pvq_row(static_cast<unsigned>(row))[column];
 }
 
-[[nodiscard]] static inline auto celt_pvq_v_entry(int dimensions, int pulses) noexcept -> opus_uint32 {
+[[nodiscard]] static constexpr auto celt_pvq_v_entry(int dimensions, int pulses) noexcept -> opus_uint32 {
   return celt_pvq_u_entry(dimensions, pulses) + celt_pvq_u_entry(dimensions, pulses + 1);
 }
 
@@ -6355,16 +6359,42 @@ static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
   ec_enc_uint(ctx->ec, index, celt_pvq_v_entry(N, K));
 }
 
-static unsigned alg_unquant(band_ctx* ctx, celt_norm* X, int N, int K, int B, opus_val32 gain) {
-  auto* iy = ctx->decode_pulse_scratch;
-  const auto count = [&]() {
-    if (N < static_cast<int>(celt_pvq_table_row_count)) {
-      const auto* row = celt_pvq_row(static_cast<unsigned>(N));
-      return row[K] + row[K + 1];
+static constexpr auto celt_pulse_totals = [] consteval {
+  struct Code {
+    opus_uint32 max_index, multiplier;
+    opus_uint8 bits, high, shift, pulses;
+  };
+  std::array<Code, cache_bits50.size()> table{};
+  for (int k = 0; k < static_cast<int>(cache_index50.size()); ++k) {
+    const int offset = cache_index50[k];
+    if (offset < 0)
+      continue;
+    const int band = k % celt_default_nb_ebands;
+    const int n = ((eband5ms[band + 1] - eband5ms[band]) << (k / celt_default_nb_ebands)) >> 1;
+    for (int q = 1; q <= cache_bits50[offset]; ++q) {
+      const int pulses = celt_pulses_for_index(q);
+      const auto limit = celt_pvq_v_entry(n, pulses) - 1;
+      const auto bits = std::max(0, static_cast<int>(std::bit_width(limit)) - 8);
+      const auto total = (limit >> bits) + 1;
+      const auto shift = 31 + std::bit_width(total - 1);
+      const auto reciprocal = ((std::uint64_t{1} << shift) + total - 1) / total;
+      auto& code = table[offset + q];
+      if ((code.pulses && code.max_index != limit) || reciprocal > std::numeric_limits<opus_uint32>::max())
+        std::abort();
+      code = {limit, static_cast<opus_uint32>(reciprocal), static_cast<opus_uint8>(bits), static_cast<opus_uint8>(total - 1),
+              static_cast<opus_uint8>(shift), static_cast<opus_uint8>(pulses)};
     }
-    return celt_pvq_v_entry(N, K);
-  }();
-  const opus_val32 g = (1.f / std::sqrt(celt_pvq_unrank(N, K, ec_dec_uint(ctx->ec, count), iy))) * gain;
+  }
+  return table;
+}();
+
+static unsigned alg_unquant(band_ctx* ctx, celt_norm* X, int N, const unsigned char* cache, int q, int B, opus_val32 gain) {
+  auto* iy = ctx->decode_pulse_scratch;
+  const auto& code = celt_pulse_totals[cache - cache_bits50.data() + q];
+  const int K = code.pulses;
+  const auto width = static_cast<unsigned>((static_cast<std::uint64_t>(ctx->ec->rng) * code.multiplier) >> code.shift);
+  const auto rank = ec_decode_uniform(ctx->ec, code.max_index, code.bits, code.high + 1, width);
+  const opus_val32 g = (1.f / std::sqrt(celt_pvq_unrank(N, K, rank, iy))) * gain;
   for (int j = 0; j < N; ++j) {
     X[j] = static_cast<opus_val32>(iy[j]) * g;
   }
@@ -6460,12 +6490,11 @@ static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B
   if (ctx->mono_plan != nullptr && q == 0 && gain != 0)
     ctx->mono_plan->needed_mask |= ctx->mono_plan->fold_mask;
   if (q != 0) {
-    const int K = celt_pulses_for_index(q);
     if (ctx->encode) {
-      alg_quant(ctx, X, N, K, B);
+      alg_quant(ctx, X, N, celt_pulses_for_index(q), B);
       return 0;
     }
-    return alg_unquant(ctx, X, N, K, B, gain);
+    return alg_unquant(ctx, X, N, cache, q, B, gain);
   }
   if (ctx->resynth) {
     const auto cm_mask = static_cast<unsigned>(1UL << B) - 1;
