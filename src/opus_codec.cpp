@@ -10852,6 +10852,39 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       attack.align(X, N, bandE, codedBands, intensity_split.coded, tf_res.data(), pulses.data());
   }
 
+  if (C == 2 && start == 0 && !shortBlocks && spread_decision != 3 && codedBands + 1 < end) {
+    int anchor = 0;
+    for (int b = 0; b < codedBands; ++b)
+      if (pulses[b] > ((eband5ms[b + 1] - eband5ms[b]) << (LM + 3)))
+        anchor = b + 1;
+    for (int i = std::max(codedBands, 1); i + 1 < end; ++i) {
+      const int stop = std::max<int>(eband5ms[anchor], eband5ms[i + 1] - eband5ms[i]);
+      const int donor = celt_band_for_bin[stop - 1];
+      if (donor >= codedBands)
+        continue;
+      const int group = 1 << std::max(0, -tf_res[donor]);
+      if (((stop - eband5ms[donor]) << LM) < 4 * group)
+        continue;
+      const auto concentrated = [&](int c) {
+        if (empty_channel[c])
+          return false;
+        const auto* e = bandE + c * nbEBands;
+        if (!(e[i] > 16.f * e[i + 1] && e[i] >= 2.f * e[donor]))
+          return false;
+        if (e[i - 1] > 2.f * e[i] || (!empty_channel[1 - c] && e[i - 1] * 2.f < e[i]))
+          return false;
+        const auto* edge = X + c * N + (stop << LM);
+        return std::inner_product(edge - group, edge, edge - group, 0.f) > .5f;
+      };
+      if (concentrated(0) || concentrated(1)) {
+        for (int c = 0; c < C; ++c) {
+          auto* edge = X + c * N + (stop << LM);
+          std::swap_ranges(edge - group, edge, edge - 4 * group);
+        }
+        break;
+      }
+    }
+  }
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
     quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
                     intensity_split.coded, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, enc, LM, codedBands, nullptr,
