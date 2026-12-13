@@ -5528,6 +5528,12 @@ struct mono_fold_plan {
   unsigned fold_mask = 0;
 };
 
+struct celt_lowband_plan {
+  celt_norm *source, *target;
+  int N, B, recombine, time_divide;
+  bool pending;
+};
+
 struct band_ctx {
   int encode, resynth, i, intensity, spread, tf_change, disable_inv, avoid_split_noise;
   bool avoid_pre_echo_split;
@@ -5541,6 +5547,7 @@ struct band_ctx {
   bool refine_mono;
   mono_fold_plan* mono_plan;
   celt_rotation_cache* rotation_cache;
+  celt_lowband_plan lowband_plan;
 };
 
 struct split_ctx {
@@ -6403,6 +6410,26 @@ static unsigned quant_band_n1(band_ctx* ctx, celt_norm* X, celt_norm* Y, celt_no
   return 1;
 }
 
+static void celt_band_forward(celt_norm* X, int N, int B, int recombine, int time_divide) {
+  const int hadamard = B == 1;
+  int N_B = celt_udiv(N, B) << recombine;
+  B >>= recombine;
+  for (int k = 0; k < recombine; k++)
+    haar1(X, N >> k, 1 << k);
+  for (int k = 0; k < time_divide; ++k, B <<= 1, N_B >>= 1)
+    haar1(X, N_B, B);
+  if (B > 1)
+    remap_hadamard(X, N_B >> recombine, B << recombine, hadamard, false);
+}
+
+static celt_norm* celt_fold_lowband(celt_lowband_plan& plan, celt_norm* lowband) {
+  if (std::exchange(plan.pending, false)) {
+    copy_n_items(plan.source, static_cast<std::size_t>(plan.N), plan.target);
+    celt_band_forward(plan.target, plan.N, plan.B, plan.recombine, plan.time_divide);
+  }
+  return plan.target + (lowband - plan.source);
+}
+
 static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B, celt_norm* lowband, int LM, opus_val32 gain, int fill, const unsigned char* cache) {
   const int B0 = B;
   unsigned cm = 0;
@@ -6448,6 +6475,8 @@ static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B
     if (!fill) {
       zero_n_items(X, static_cast<std::size_t>(N));
     } else {
+      if (lowband != nullptr)
+        lowband = celt_fold_lowband(ctx->lowband_plan, lowband);
       for (int j = 0; j < N; j++) {
         ctx->seed = celt_lcg_rand(ctx->seed);
         if (lowband == nullptr) {
@@ -6465,48 +6494,28 @@ static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B
 }
 
 static unsigned quant_band(band_ctx* ctx, celt_norm* X, int N, int b, int B, celt_norm* lowband, int LM, celt_norm* lowband_out, opus_val32 gain, celt_norm* lowband_scratch, int fill) {
-  const int N0 = N, B0 = B, encode = ctx->encode;
+  const int N0 = N, B0 = B;
   int N_B = celt_udiv(N, B), time_divide = 0, tf_change = ctx->tf_change;
   if (N == 1) {
     return quant_band_n1(ctx, X, nullptr, lowband_out);
   }
   const int recombine = std::max(0, tf_change);
-  if (lowband_scratch && lowband && (recombine || ((N_B & 1) == 0 && tf_change < 0) || B0 > 1)) {
-    copy_n_items(lowband, static_cast<std::size_t>(N), lowband_scratch);
-    lowband = lowband_scratch;
-  }
   for (int k = 0; k < recombine; k++) {
-    if (encode) {
-      haar1(X, N >> k, 1 << k);
-    }
-    if (lowband) {
-      haar1(lowband, N >> k, 1 << k);
-    }
     fill = bit_interleave_table[fill & 0xF] | bit_interleave_table[fill >> 4] << 2;
   }
   B >>= recombine;
   N_B <<= recombine;
   for (; (N_B & 1) == 0 && tf_change < 0; ++tf_change) {
-    if (encode) {
-      haar1(X, N_B, B);
-    }
-    if (lowband) {
-      haar1(lowband, N_B, B);
-    }
     fill |= fill << B;
     B <<= 1;
     N_B >>= 1;
     time_divide++;
   }
   const int B1 = B, N_B1 = N_B;
-  if (B1 > 1) {
-    if (encode) {
-      remap_hadamard(X, N_B >> recombine, B1 << recombine, B0 == 1, false);
-    }
-    if (lowband) {
-      remap_hadamard(lowband, N_B >> recombine, B1 << recombine, B0 == 1, false);
-    }
-  }
+  const bool transform = recombine || time_divide || B1 > 1;
+  if (ctx->encode)
+    celt_band_forward(X, N0, B0, recombine, time_divide);
+  ctx->lowband_plan = {lowband, transform && lowband_scratch ? lowband_scratch : lowband, N0, B0, recombine, time_divide, transform && lowband != nullptr};
   const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + ctx->i];
   unsigned cm = quant_partition(ctx, X, N, b, B, lowband, LM, gain, fill, cache);
   if (ctx->resynth) {
@@ -6555,22 +6564,13 @@ static unsigned quant_band_stereo(band_ctx* ctx, celt_norm* X, celt_norm* Y, int
   const auto split = compute_theta(ctx, X, Y, N, &b, B, B, LM, 1, &fill);
   const auto mid = split.mid, side = split.side;
   if (N == 2) {
-    int sign = 0;
-    int mbits = b;
-    int sbits = 0;
-    if (split.itheta != 0 && split.itheta != 16384) {
-      sbits = 1 << 3;
-    }
-    mbits -= sbits;
+    const int sbits = split.itheta != 0 && split.itheta != 16384 ? 1 << 3 : 0;
     const int c = split.itheta > 8192;
     ctx->remaining_bits -= sbits;
     celt_norm* x2 = c ? Y : X;
     celt_norm* y2 = c ? X : Y;
-    if (sbits) {
-      sign = ec_code<ec_enc_bits, ec_dec_bits>(ec, encode, int{encode && ((x2[0]) * (y2[1])) - ((x2[1]) * (y2[0])) < 0}, 1U);
-    }
-    sign = 1 - 2 * sign;
-    cm = quant_band(ctx, x2, N, mbits, B, lowband, LM, lowband_out, 1.0f, lowband_scratch, orig_fill);
+    const int sign = sbits ? 1 - 2 * ec_code<ec_enc_bits, ec_dec_bits>(ec, encode, int{encode && ((x2[0]) * (y2[1])) - ((x2[1]) * (y2[0])) < 0}, 1U) : 1;
+    cm = quant_band(ctx, x2, N, b - sbits, B, lowband, LM, lowband_out, 1.0f, lowband_scratch, orig_fill);
     if (ctx->resynth) {
       y2[0] = -sign * x2[1];
       y2[1] = sign * x2[0];
