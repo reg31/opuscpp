@@ -6918,9 +6918,8 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
     pred_upd = 0;
     if (pred_fold == 0)
       continue;
-    const auto [r_begin, r_first, r_end] = celt_lookup_fold_range(start, r, pred_fold);
-    (void)r_begin;
-    if (i < r_first || i >= r_end)
+    const auto range = celt_lookup_fold_range(start, r, pred_fold);
+    if (i < range.first_band || i >= range.end_band)
       continue;
     const bool r_L_dom = bandE[r] >= bandE[nbEBands + r];
     if (coded_log_energy != nullptr &&
@@ -11062,9 +11061,8 @@ constexpr int celt_plc_max_period = 1024;
 static_assert(celt_plc_max_period >= celt_decode_buffer_size / 2 &&
               celt_plc_max_period <= celt_max_channels * celt_max_frame_samples);
 constexpr int celt_plc_max_pitch_period = 720;
-static void _celt_lpc(opus_val16* _lpc, const opus_val32* ac, int p) {
+static void _celt_lpc(opus_val16* lpc, const opus_val32* ac, int p) {
   opus_val32 error = ac[0];
-  float* lpc = _lpc;
   zero_n_items(lpc, static_cast<std::size_t>(p));
   if (ac[0] > 1e-10f) {
     for (int i = 0; i < p; i++) {
@@ -11126,11 +11124,7 @@ static opus_val32 celt_iir(Excitation&& excitation, const opus_val16* den, opus_
   for (int i = 0; i < N - 3; i += 4) {
     auto* history = y.data() + pos;
     zero_n_items(history + celt_lpc_order, 4);
-    std::array<opus_val32, 4> sum;
-    sum[0] = excitation(i);
-    sum[1] = excitation(i + 1);
-    sum[2] = excitation(i + 2);
-    sum[3] = excitation(i + 3);
+    std::array<opus_val32, 4> sum{excitation(i), excitation(i + 1), excitation(i + 2), excitation(i + 3)};
     xcorr_kernel_c(rden.data(), history, sum, celt_lpc_order);
     history[celt_lpc_order] = -(sum[0]);
     _y[i] = sum[0];
