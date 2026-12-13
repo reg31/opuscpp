@@ -8301,8 +8301,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
   }
   if (C == 2 && start == 0 && source_energy != nullptr && effectiveBytes * 8 < (eband5ms[end] << LM) && st->prefilter_gain > .6f && (!st->vbr || st->vbr_count >= 20) && !isTransient && shapes != nullptr && tot_boost > 0) {
     const auto quantum = [&](int band) {
-      const int width = C * (eband5ms[band + 1] - eband5ms[band]) << LM;
-      return std::min(width << 3, std::max(6 << 3, width));
+      return celt_boost_quantum(C * (eband5ms[band + 1] - eband5ms[band]) << LM);
     };
     const auto power = [&](int band) {
       const auto left = source_energy[band], right = source_energy[nbEBands + band];
@@ -8358,8 +8357,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
   if (st->peak_hold) {
     constexpr int max_steps = 5;
     const auto quantum = [LM](int band) {
-      const int width = (eband5ms[band + 1] - eband5ms[band]) << LM;
-      return std::min(width << 3, std::max(6 << 3, width));
+      return celt_boost_quantum((eband5ms[band + 1] - eband5ms[band]) << LM);
     };
     for (int band = end - 1; band > 0 && offsets[0] < max_steps; --band) {
       if (offsets[band] <= 1 || quantum(band) != quantum(0) || source_energy[band] >= source_energy[0])
@@ -11548,8 +11546,7 @@ static int hybrid_celt_funding_reserve(int LM, int channels, int end, int nomina
   int boost_frac = 0;
   int flag_bits = 0;
   for (int band = 17; band < end; ++band) {
-    const int width = channels * (eband5ms[band + 1] - eband5ms[band]) << LM;
-    const int quantum = std::min(width << 3, std::max(6 << 3, width));
+    const int quantum = celt_boost_quantum(channels * (eband5ms[band + 1] - eband5ms[band]) << LM);
     const int iterations = (cap[band] + quantum - 1) / quantum;
     boost_frac += iterations * quantum;
     flag_bits += iterations + 7;
