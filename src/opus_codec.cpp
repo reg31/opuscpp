@@ -10388,27 +10388,17 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           proj_rho[k] = rho;
           proj_mask |= 1u << k;
 
-          if (logDom > 0.0) {
-            double tot = 0.0;
-            for (int s = 0; s < B; ++s)
-              tot += slice_e[s];
-            if (tot > 1e-12) {
-              const double inv_tot = 1.0 / tot;
-              const double lead2 = (slice_e[0] + slice_e[1]) * inv_tot;
-              double max_sl = 0.0;
-              for (int s = 0; s < B; ++s)
-                max_sl = std::max(max_sl, slice_e[s] * inv_tot);
-              if (lead2 <= 0.08 && max_sl >= 0.25) {
-                const int at = static_cast<int>(std::max_element(slice_e, slice_e + B) - slice_e);
-                if (at >= B - 2 && slice_e[B - 2] + slice_e[B - 1] > 0.5 * tot)
-                  late_peaks[k] = at + 1;
-                haz_err[k] = (eDom * eDom) * (unif_lead2 - lead2) * max_sl;
-                if (has_pulse(k, pulses[k])) {
-                  funded_haz_mask |= (1u << k);
-                } else {
-                  starved_mask |= (1u << k);
-                }
-              }
+          const double tot = logDom > 0.0 ? std::accumulate(slice_e, slice_e + B, 0.0) : 0.0;
+          if (tot > 1e-12) {
+            const double inv_tot = 1.0 / tot;
+            const double lead2 = (slice_e[0] + slice_e[1]) * inv_tot;
+            const int at = static_cast<int>(std::max_element(slice_e, slice_e + B) - slice_e);
+            const double max_sl = slice_e[at] * inv_tot;
+            if (lead2 <= 0.08 && max_sl >= 0.25) {
+              if (at >= B - 2 && slice_e[B - 2] + slice_e[B - 1] > 0.5 * tot)
+                late_peaks[k] = at + 1;
+              haz_err[k] = (eDom * eDom) * (unif_lead2 - lead2) * max_sl;
+              (has_pulse(k, pulses[k]) ? funded_haz_mask : starved_mask) |= 1u << k;
             }
           }
 
@@ -10422,8 +10412,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 
         if (starved_mask != 0u && n_cliff >= 3 && total_lift >= 12.0) {
           const int unproj_nb = nbCompressedBytes;
-          const int unproj_b03 = pulses[0] + pulses[1] + pulses[2] + pulses[3];
-          const int min_b03 = (unproj_b03 * 90) / 100;
+          const auto low_budget = [](const int* p) { return p[0] + p[1] + p[2] + p[3]; };
+          const int min_b03 = low_budget(pulses.data()) * 90 / 100;
 
           alignas(32) unsigned char dry_coarse_buf[1280];
           ec_enc dry_coarse_enc = energy_stage_coder;
@@ -10514,11 +10504,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               return true;
             };
 
-            auto no_new_leakage = [&](const int* cand_pul) -> bool {
-              for (int j = k0; j < end && j < nbEBands; ++j) {
-                if ((funded_haz_mask & (1u << j)) != 0u && !has_pulse(j, cand_pul[j])) {
+            const auto source_power = [&](int b) {
+              return static_cast<double>(bandE[b]) * bandE[b] + static_cast<double>(bandE[nbEBands + b]) * bandE[nbEBands + b];
+            };
+            const auto keeps_pulses = [&](const int* ref, const int* candidate, unsigned donors, unsigned required) {
+              for (int b = start; b < end; ++b) {
+                const unsigned bit = 1u << b;
+                if (!(donors & bit) && ((required & bit) || (ref && has_pulse(b, ref[b]))) && !has_pulse(b, candidate[b]))
                   return false;
-                }
               }
               return true;
             };
@@ -10579,13 +10572,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   alignas(32) int dry_sig[nbEBands] = {};
                   alignas(32) int dry_pul[nbEBands] = {};
                   bool ok = eval_dry_alloc(cand_offs, dry_sig, dry_pul) && has_pulse(r0, dry_pul[r0]) && has_pulse(r1, dry_pul[r1]) &&
-                            dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3] >= min_b03;
-                  for (int b = start; ok && b < end; ++b) {
-                    if ((has_pulse(b, pulses[b]) || (funded_haz_mask & (1u << b)) != 0u) && !has_pulse(b, dry_pul[b]))
-                      ok = false;
-                    if (b >= lo && b != r0 && b != r1 && dry_sig[b] < offsets[b])
-                      ok = false;
-                  }
+                            low_budget(dry_pul) >= min_b03 && keeps_pulses(pulses.data(), dry_pul, 0, funded_haz_mask);
+                  for (int b = lo; ok && b < end; ++b)
+                    ok = b == r0 || b == r1 || dry_sig[b] >= offsets[b];
                   if (ok && dry_pul[end - 1] >= pulses[end - 1]) {
                     std::copy_n(cand_offs, end, late_proj_offsets.data());
                     late_proj_commit = true;
@@ -10595,7 +10584,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             }
             const int base_intensity = dry_intensity, base_dual = dry_dual;
             if (have_base) {
-              const int base_b03 = base_pul[0] + base_pul[1] + base_pul[2] + base_pul[3];
               bool direct_rescued = false;
               for (int k = k0; k < end && k < nbEBands; ++k) {
                 if ((starved_mask & (1u << k)) != 0u && has_pulse(k, base_pul[k])) {
@@ -10603,7 +10591,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   break;
                 }
               }
-              if (direct_rescued && base_b03 >= min_b03 && no_new_leakage(base_pul)) {
+              if (direct_rescued && low_budget(base_pul) >= min_b03 && keeps_pulses(nullptr, base_pul, 0, funded_haz_mask)) {
                 std::copy_n(emitted_requests.data(), end, late_proj_offsets.data());
                 late_proj_commit = true;
               } else {
@@ -10638,10 +10626,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                       memo_ok[t] = eval_dry_alloc(cand_offs, dry_sig, dry_pul);
                     if (!memo_ok[t])
                       continue;
-                    const int b03 = dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3];
-                    if (b03 < min_b03)
+                    if (low_budget(dry_pul) < min_b03)
                       break;
-                    if (has_pulse(k, dry_pul[k]) && no_new_leakage(dry_pul)) {
+                    if (has_pulse(k, dry_pul[k]) && keeps_pulses(nullptr, dry_pul, 0, funded_haz_mask)) {
                       std::copy_n(cand_offs, end, late_proj_offsets.data());
                       late_proj_commit = true;
                       break;
@@ -10660,9 +10647,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               alignas(32) int prior_pul[nbEBands] = {};
               if (eval_dry_alloc(cand.data(), prior_sig, prior_pul) && !has_pulse(receiver, prior_pul[receiver])) {
                 const int prior_intensity = dry_intensity, prior_dual = dry_dual;
-                const auto source_power = [&](int b) {
-                  return static_cast<double>(bandE[b]) * bandE[b] + static_cast<double>(bandE[nbEBands + b]) * bandE[nbEBands + b];
-                };
                 const double value = source_power(receiver) / step_q3(receiver);
                 int need = step_q3(receiver);
                 unsigned donors = 0u;
@@ -10687,26 +10671,19 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   ++cand[receiver];
                   alignas(32) int dry_sig[nbEBands] = {};
                   alignas(32) int dry_pul[nbEBands] = {};
-                  bool ok = eval_dry_alloc(cand.data(), dry_sig, dry_pul) && dry_dual == prior_dual &&
-                            dry_intensity == prior_intensity && has_pulse(receiver, dry_pul[receiver]);
-                  for (int b = start; ok && b < end; ++b)
-                    if ((donors & (1u << b)) == 0u && has_pulse(b, prior_pul[b]) && !has_pulse(b, dry_pul[b]))
-                      ok = false;
-                  if (ok && dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3] >=
-                                prior_pul[0] + prior_pul[1] + prior_pul[2] + prior_pul[3]) {
+                  const bool ok = eval_dry_alloc(cand.data(), dry_sig, dry_pul) && dry_dual == prior_dual &&
+                                  dry_intensity == prior_intensity && has_pulse(receiver, dry_pul[receiver]);
+                  if (ok && low_budget(dry_pul) >= low_budget(prior_pul) && keeps_pulses(prior_pul, dry_pul, donors, 0)) {
                     std::copy_n(cand.data(), end, late_proj_offsets.data());
                   }
                 }
               }
             }
             if (!late_proj_commit && have_base && uniform_tf_retry == 0 && vbr_rate > 0 && caller_limited) {
-              std::array<double, nbEBands> src_p{};
-              for (int b = start; b < end; ++b)
-                src_p[b] = static_cast<double>(bandE[b]) * bandE[b] + static_cast<double>(bandE[nbEBands + b]) * bandE[nbEBands + b];
               const auto [r0, r1] = top_two(base_pul, nullptr);
               if (r0 >= 0 && r1 >= 0 && late_peaks[r0] != 0 && late_peaks[r0] == late_peaks[r1] &&
                   (r0 == end - 1 || r1 == end - 1)) {
-                const double worth = std::min(src_p[r0] / step_q3(r0), src_p[r1] / step_q3(r1));
+                const double worth = std::min(source_power(r0) / step_q3(r0), source_power(r1) / step_q3(r1));
                 int need = step_q3(r0) + step_q3(r1);
                 auto cand = emitted_requests;
                 unsigned donors = 0u;
@@ -10714,9 +10691,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   int d = -1;
                   for (int b = 4; b < std::min(r0, r1); ++b)
                     if (cand[b] > 0 && base_sig[b] > 0 && (funded_haz_mask & (1u << b)) == 0u &&
-                        (d < 0 || src_p[b] / base_sig[b] < src_p[d] / base_sig[d]))
+                        (d < 0 || source_power(b) / base_sig[b] < source_power(d) / base_sig[d]))
                       d = b;
-                  if (d < 0 || src_p[d] / base_sig[d] >= worth)
+                  if (d < 0 || source_power(d) / base_sig[d] >= worth)
                     break;
                   need -= base_sig[d];
                   cand[d] = 0;
@@ -10728,17 +10705,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   alignas(32) int dry_sig[nbEBands] = {};
                   alignas(32) int dry_pul[nbEBands] = {};
                   const bool saved_price_rejected = price_rejected;
-                  bool ok = eval_dry_alloc(cand.data(), dry_sig, dry_pul) && dry_dual == base_dual &&
-                            dry_intensity >= base_intensity && has_pulse(r0, dry_pul[r0]) &&
-                            has_pulse(r1, dry_pul[r1]) &&
-                            dry_pul[0] + dry_pul[1] + dry_pul[2] + dry_pul[3] >= min_b03;
+                  const bool ok = eval_dry_alloc(cand.data(), dry_sig, dry_pul) && dry_dual == base_dual &&
+                                  dry_intensity >= base_intensity && has_pulse(r0, dry_pul[r0]) &&
+                                  has_pulse(r1, dry_pul[r1]) && low_budget(dry_pul) >= min_b03;
                   price_rejected = saved_price_rejected;
-                  for (int b = start; ok && b < end; ++b)
-                    if ((donors & (1u << b)) == 0u &&
-                        (has_pulse(b, base_pul[b]) || (funded_haz_mask & (1u << b)) != 0u) &&
-                        !has_pulse(b, dry_pul[b]))
-                      ok = false;
-                  if (ok) {
+                  if (ok && keeps_pulses(base_pul, dry_pul, donors, funded_haz_mask)) {
                     std::copy_n(cand.data(), end, late_proj_offsets.data());
                     late_proj_commit = true;
                     late_pair_intensity = st->intensity;
@@ -10753,8 +10724,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               const int first_folded = codedBands;
               const int width = eband5ms[first_folded + 1] - eband5ms[first_folded];
               const auto density = [&](int band) {
-                const double left = bandE[band], right = bandE[nbEBands + band];
-                return (left * left + right * right) / (eband5ms[band + 1] - eband5ms[band]);
+                return source_power(band) / (eband5ms[band + 1] - eband5ms[band]);
               };
               int source = first_folded;
               bool stronger = true;
@@ -10792,7 +10762,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 if (eval_dry_alloc(requests.data(), sig, pul) && dry_intensity == st->intensity &&
                     dry_dual == dual_stereo && dry_coded > first_folded && sig[first_folded] >= step &&
                     pul[first_folded] >= (width << (LM + 3)) && has_pulse(first_folded, pul[first_folded]) &&
-                    pul[0] + pul[1] + pul[2] + pul[3] >= min_b03) {
+                    low_budget(pul) >= min_b03) {
                   std::copy_n(requests.data(), end, late_proj_offsets.data());
                   late_proj_commit = true;
                 } else {
