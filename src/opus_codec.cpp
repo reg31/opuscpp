@@ -358,6 +358,8 @@ using celt_ener = float;
 using celt_glog = float;
 using opus_res = float;
 using celt_coef = float;
+static_assert(sizeof(float) == sizeof(opus_uint32) && std::numeric_limits<float>::is_iec559 && std::numeric_limits<float>::digits == 24);
+static_assert(std::numeric_limits<float>::radix == 2 && std::numeric_limits<float>::min_exponent == -125 && std::numeric_limits<float>::max_exponent == 128);
 using ec_window = opus_uint32;
 struct ec_ctx {
   unsigned char* buf;
@@ -1152,11 +1154,8 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
 }
 
 [[nodiscard]] static inline auto pcm_float2int(float x) noexcept -> opus_int32 {
-  if constexpr (std::numeric_limits<float>::is_iec559 && sizeof(float) == sizeof(opus_int32)) {
-    const float y = x + 12582912.0f;
-    return std::bit_cast<opus_int32>(y) - 0x4B400000;
-  }
-  return float2int(x);
+  const float y = x + 12582912.0f;
+  return std::bit_cast<opus_int32>(y) - 0x4B400000;
 }
 
 [[nodiscard]] static inline auto zero_tiny_float_mem(float value) noexcept -> float {
@@ -1755,8 +1754,7 @@ static int decode_to_output(OpusDecoder* st, const unsigned char* data, opus_int
                                    ? opus_packet_get_nb_samples(data, len, st->Fs)
                                    : 0;
     const int output_bound = packet_samples > 0 ? std::min(frame_size, packet_samples) : frame_size;
-    const bool steady_silk = std::numeric_limits<float>::is_iec559 && sizeof(float) == sizeof(opus_int32) &&
-                             !decode_fec && len > 2 && data != nullptr && data[0] < 96 && (data[0] & 3) == 0 &&
+    const bool steady_silk = !decode_fec && len > 2 && data != nullptr && data[0] < 96 && (data[0] & 3) == 0 &&
                              st->prev_mode == opus_mode_silk_only && !st->prev_redundancy;
     const int pcm16_capacity_scale = st->channels == 1 ? celt_max_channels : 1;
     if (output_bound <= OPUS_FRAME_SIZE_5MS * pcm16_capacity_scale) {
@@ -5228,7 +5226,7 @@ template <class Sample> [[nodiscard]] static inline int celt_spreading_band_scor
 
 static void compute_band_energies_and_normalise(celt_sig* X, celt_ener* bandE, celt_glog* bandLogE, int start, int end, int C, int LM, const float* energy_prefix, celt_input_spreading_counts* spreading_counts, bool Normalise, bool CommonSource) {
   if (spreading_counts != nullptr) {
-    *spreading_counts = {0, 0, Normalise && std::numeric_limits<float>::is_iec559 && std::numeric_limits<float>::radix == 2 && std::numeric_limits<float>::digits == 24 && FLT_EVAL_METHOD == 0};
+    *spreading_counts = {0, 0, Normalise && FLT_EVAL_METHOD == 0};
   }
   const int nbEBands = celt_default_nb_ebands;
   const int M = 1 << LM;
@@ -8639,8 +8637,7 @@ static int pitch_search(const opus_val16* y, int current_offset, int len, int ma
   if (fine != nullptr) {
     fine->intervals = fine_intervals;
     const int count = fine_intervals[0].second - fine_intervals[0].first + fine_intervals[1].second - fine_intervals[1].first;
-    fine->active = FLT_EVAL_METHOD == 0 && std::numeric_limits<float>::is_iec559 && std::numeric_limits<float>::digits == 24 &&
-                   len > 0 && len <= celt_max_frame_samples && current_offset == celt_max_pitch_period / 2 &&
+    fine->active = FLT_EVAL_METHOD == 0 && len > 0 && len <= celt_max_frame_samples && current_offset == celt_max_pitch_period / 2 &&
                    count >= 0 && count <= static_cast<int>(fine->raw.size());
   }
   int raw_offset = 0;
@@ -8659,8 +8656,7 @@ static int pitch_search(const opus_val16* y, int current_offset, int len, int ma
   }
   if (power != nullptr)
     power->active = false;
-  if (power != nullptr && FLT_EVAL_METHOD == 0 && std::numeric_limits<float>::is_iec559 && std::numeric_limits<float>::digits == 24 &&
-      len > 0 && len <= celt_max_frame_samples && (max_pitch >> 1) <= celt_max_pitch_period / 2 &&
+  if (power != nullptr && FLT_EVAL_METHOD == 0 && len > 0 && len <= celt_max_frame_samples && (max_pitch >> 1) <= celt_max_pitch_period / 2 &&
       current_offset == celt_max_pitch_period / 2 && std::fegetround() == FE_TONEAREST) {
     prepare_pitch_window_power(x_lp, len >> 1, celt_inner_prod_c(x_lp, x_lp, len >> 1), *power);
     power->active = true;
@@ -12257,7 +12253,7 @@ static void clt_mdct_backward_transform(const float* in, float* out, int shift, 
     }
   };
   int live_tail = 0;
-  if (live_bins >= 0 && shift == 0 && stride == 1 && std::numeric_limits<float>::is_iec559) {
+  if (live_bins >= 0 && shift == 0 && stride == 1) {
     const int zero_begin = (live_bins + 1) / 2;
     const int zero_end = (N2 + 1 - live_bins) / 2;
     if (zero_begin < zero_end) {
@@ -12667,8 +12663,6 @@ template <int Count>
 
 static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<const opus_val16, 484> y,
                                 std::span<opus_val32, celt_max_pitch_period / 2> correlation) {
-  static_assert(sizeof(opus_val16) == sizeof(opus_uint32));
-  static_assert(std::numeric_limits<opus_val16>::is_iec559 && std::numeric_limits<opus_val16>::digits == 24);
   const auto [peak_x, lowest_x] = pitch_fft_magnitudes<240>(x.data());
   const auto [peak_y, lowest_y] = pitch_fft_magnitudes<480>(y.data());
   const auto [peak_tail, lowest_tail] = pitch_fft_magnitudes<4>(y.data() + 480);
@@ -13393,10 +13387,7 @@ static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* 
   }
 
   auto& phase = *::new (static_cast<void*>(&analysis.phase)) classifier_phase_output;
-  constexpr bool fast_phase_format = std::numeric_limits<float>::is_iec559 && std::numeric_limits<float>::radix == 2 &&
-                                     std::numeric_limits<float>::digits == 24 && std::numeric_limits<float>::max_exponent == 128 &&
-                                     FLT_EVAL_METHOD == 0;
-  const bool nearest = fast_phase_format && std::fegetround() == FE_TONEAREST && std::fetestexcept(FE_INEXACT) != 0;
+  const bool nearest = FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST && std::fetestexcept(FE_INEXACT) != 0;
   if (nearest) {
     classifier_phase_pass<true>(out, *tonal, phase);
   } else {
@@ -13583,8 +13574,7 @@ static void celt_pitch_interpolation3(const opus_val16* x, int period, int lengt
 
 static opus_val16 refine_pitch(const opus_val16* x, int N, int* T0_, int prev_period, opus_val16 prev_gain,
                                pitch_window_power& power, const pitch_fine_correlations& fine) {
-  const bool strict = FLT_EVAL_METHOD != 0 || !std::numeric_limits<float>::is_iec559 || std::numeric_limits<float>::digits != 24 ||
-                      N < 0 || N > celt_max_frame_samples || *T0_ < celt_min_pitch_period;
+  const bool strict = FLT_EVAL_METHOD != 0 || N < 0 || N > celt_max_frame_samples || *T0_ < celt_min_pitch_period;
   const bool shared_power = !strict && power.active;
   const auto* reusable_fine = shared_power ? &fine : nullptr;
 
@@ -13738,9 +13728,6 @@ template <bool Fine = false>
     }
     return quantized;
   };
-  if constexpr (!std::numeric_limits<opus_val32>::is_iec559 || std::numeric_limits<opus_val32>::digits != 24 || std::numeric_limits<opus_val32>::max_exponent != 128) {
-    return reference_floor(value);
-  }
   const auto bits = std::bit_cast<opus_uint32>(value);
   const auto exponent = (bits >> 23) & 255u;
   const bool negative = (bits >> 31) != 0;
@@ -18378,9 +18365,7 @@ static void silk_control_encoder(silk_encoder_state_FLP* psEnc, silk_EncControlS
   silk_setup_complexity(&psEnc->sCmn, encControl->complexity);
 }
 
-constexpr bool silk_binary32_gains = FLT_EVAL_METHOD == 0 && std::numeric_limits<float>::is_iec559 &&
-                                     std::numeric_limits<float>::radix == 2 && std::numeric_limits<float>::digits == 24 &&
-                                     std::numeric_limits<float>::min_exponent == -125 && std::numeric_limits<float>::max_exponent == 128;
+constexpr bool silk_binary32_gains = FLT_EVAL_METHOD == 0;
 
 static void silk_NSQ_wrapper_FLP(silk_encoder_state_FLP* psEnc, const silk_encoder_control_FLP* psEncCtrl, SideInfoIndices* psIndices, silk_nsq_state* psNSQ, opus_int8 pulses[], const opus_int16 samples[], const silk_nsq_preparation& prepared, const opus_int32 gains[4], silk_nsq_role role = silk_nsq_role::ordinary) {
   silk_NSQ(&psEnc->sCmn, psNSQ, psIndices, samples, pulses, prepared, gains, psEncCtrl->pitchL, float2int(psEncCtrl->Lambda * 1024.0f), role);
@@ -18498,13 +18483,6 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
     for (int row = 0; row < 2; ++row) {
       auto* const prediction_Q12 = fitted_prepared.prediction.data() + row * 16;
       std::copy_n(fitted_prediction[row], order, prediction_Q12);
-      if constexpr (!std::numeric_limits<float>::is_iec559 || std::numeric_limits<float>::radix != 2 ||
-                    std::numeric_limits<float>::digits < 16 || std::numeric_limits<float>::min_exponent > -11 ||
-                    std::numeric_limits<float>::max_exponent < 16) {
-        float rounded[16];
-        silk_Q_to_FLP<12>(rounded, prediction_Q12, order);
-        silk_FLP_to_Q<12>(prediction_Q12, rounded, order);
-      }
     }
     lbrr_prepared = &fitted_prepared;
   }
