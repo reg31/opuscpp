@@ -5145,6 +5145,7 @@ struct celt_band_distortion {
 };
 struct celt_intensity_split {
   const celt_norm* X;
+  const celt_ener* energy;
   int coded;
   const int* tf_res;
 };
@@ -9663,7 +9664,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     std::copy_n(energy_stage_tf.data(), end, tf_res.data());
     std::copy_n(energy_stage_offsets.data(), end, offsets.data());
   };
-  celt_intensity_split intensity_split{X, 0, tf_res.data()};
+  celt_intensity_split intensity_split{X, bandE, 0, tf_res.data()};
   int spread_decision, dual_stereo, anti_collapse_rsv, codedBands;
   opus_int32 balance;
   stereo_tf_basis_choice tf_basis_choice;
@@ -14413,7 +14414,29 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     bits[band] = band_bits >= alloc_floor ? alloc_floor : 0;
     psum += intensity_rsv + bits[band];
   }
-  const int kept = Encode && intensity_rsv > 0 ? std::min(*intensity, codedBands) : 0;
+  const int requested = Encode && intensity_rsv > 0 ? std::min(*intensity, codedBands) : 0;
+  int kept = requested;
+  if (Encode && split && C == 2 && kept > start && kept < codedBands) {
+    const auto power = [&](int b) {
+      const float l = split->energy[b], r = split->energy[celt_default_nb_ebands + b];
+      return l * l + r * r;
+    };
+    for (int i = std::max(kept, codedBands - 2); i < codedBands && i + 1 < end; ++i) {
+      const int width = (eband5ms[i + 1] - eband5ms[i]) << LM;
+      const int extra = (eband5ms[i] - eband5ms[requested]) << LM;
+      if (bits[i] < 20 * width || total - bits[i] < 16 * extra || prev <= i)
+        continue;
+      const float l = split->energy[i], r = split->energy[celt_default_nb_ebands + i];
+      const float weaker = std::min(l, r);
+      if (4.f * weaker <= std::max(l, r) || weaker * weaker <= 64.f * std::max(power(i - 1), power(i + 1)))
+        continue;
+      const auto* x = split->X + (eband5ms[i] << LM);
+      const auto* y = x + (celt_short_mdct_size << LM);
+      const float correlation = std::inner_product(x, x + width, y, 0.f);
+      if (std::abs(correlation) < .125f)
+        kept = i + 1;
+    }
+  }
   const auto store = [&](int band, int shape, int fine, int priority) {
     bits[band] = shape;
     ebits[band] = fine;
@@ -14445,7 +14468,7 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
   }
   if (Encode && split) {
     split->coded = *intensity;
-    *intensity = kept;
+    *intensity = requested;
   }
   return codedBands;
 }
