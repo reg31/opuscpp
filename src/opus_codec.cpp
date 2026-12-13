@@ -11488,10 +11488,7 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
         const int index = base + i;
         if (oldBandE[index] < std::max(oldLogE[index], oldLogE2[index])) {
           opus_val32 E0 = oldBandE[index];
-          const opus_val32 E1 = oldLogE[index];
-          const opus_val32 E2 = oldLogE2[index];
-          opus_val32 slope = std::max(E1 - E0, .5f * (E2 - E0));
-          slope = std::min(slope, (2.f));
+          const opus_val32 slope = std::min(std::max(oldLogE[index] - E0, .5f * (oldLogE2[index] - E0)), 2.f);
           E0 -= std::max(static_cast<opus_val32>(0), (1 + missing) * slope);
           oldBandE[index] = std::max(-(20.f), E0);
         } else {
