@@ -10413,7 +10413,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 
         if (starved_mask != 0u && n_cliff >= 3 && total_lift >= 12.0) {
           const int unproj_nb = nbCompressedBytes;
-          const auto low_budget = [](const int* p) { return p[0] + p[1] + p[2] + p[3]; };
+          const auto low_budget = [](const int* p) {
+            return p[0] + p[1] + p[2] + p[3];
+          };
           const int min_b03 = low_budget(pulses.data()) * 90 / 100;
 
           alignas(32) unsigned char dry_coarse_buf[1280];
