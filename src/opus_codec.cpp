@@ -5695,6 +5695,20 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
             itheta = qn;
           } else if (delta < -*b && ctx->avoid_split_noise) {
             itheta = 0;
+          } else if (B0 == 2 && ctx->tf_change == 1 && delta > 0 && itheta + 1 == qn && scaled - (itheta << 14) > 6144) {
+            const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + i];
+            const int angle_bits = LOG2_FRAC_TABLE[std::min(qn, static_cast<int>(LOG2_FRAC_TABLE.size()) - 1)] - 1;
+            const int early_bits = (*b - angle_bits - delta + (delta >> (4 - LM))) / 2;
+            if (celt_pulse_index(cache, early_bits) == 0) {
+              float first = 0, second = 0;
+              for (int j = 0; j < N / 2; ++j) {
+                const float earlier = X[j] + X[j + N / 2], later = X[j] - X[j + N / 2];
+                first += earlier * earlier;
+                second += later * later;
+              }
+              if (16 * first < second)
+                itheta = qn;
+            }
           }
         }
       } else {
