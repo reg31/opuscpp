@@ -5157,7 +5157,6 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
 struct celt_rotation_cache {
   std::uint64_t key{};
   opus_val16 c{}, s{};
-  int stride2{};
 };
 
 static void renormalise_vector(celt_norm* X, int N, opus_val32 gain);
@@ -5338,14 +5337,13 @@ static void anti_collapse(celt_norm* X_, unsigned char* collapse_masks, int LM, 
       celt_norm* X = X_ + c * size + (band_start << LM);
       auto missing = block_mask & ~static_cast<opus_uint32>(collapse_masks[i * C + c]);
       if (missing != 0) {
-        do {
+        for (; missing != 0; missing &= missing - 1) {
           const int k = std::countr_zero(missing);
           for (int j = 0; j < N0; j++) {
             seed = celt_lcg_rand(seed);
             X[(j << LM) + k] = (seed & 0x8000 ? r : -r);
           }
-          missing &= missing - 1;
-        } while (missing != 0);
+        }
         renormalise_vector(X, N0 << LM, 1.0f);
       }
     }
@@ -6088,12 +6086,21 @@ static constexpr auto celt_rotation_coefficients = [] consteval {
   return table;
 }();
 
+static constexpr auto celt_rotation_stride = [] consteval {
+  std::array<opus_uint8, celt_max_band_samples + 1> stride{};
+  for (int length = 8, step = 2; length <= celt_max_band_samples; ++length) {
+    if (step * (step + 1) < length)
+      ++step;
+    stride[length] = step;
+  }
+  return stride;
+}();
+
 static void exp_rotation(celt_norm* X, int len, int dir, int stride, int K, int spread, celt_rotation_cache* cache = nullptr) {
   if (2 * K >= len || spread == 0) {
     return;
   }
-  const std::uint64_t key = (static_cast<std::uint64_t>(len) << 32) | (static_cast<std::uint64_t>(K) << 8) |
-                            (static_cast<std::uint64_t>(stride) << 2) | static_cast<std::uint64_t>(spread);
+  const auto key = (static_cast<std::uint64_t>(len) << 32) | (static_cast<std::uint64_t>(K) << 8) | static_cast<std::uint64_t>(spread);
   celt_rotation_cache entry;
   if (cache != nullptr && cache->key == key) {
     entry = *cache;
@@ -6101,32 +6108,28 @@ static void exp_rotation(celt_norm* X, int len, int dir, int stride, int K, int 
     if (len <= 32 && len % 4 == 0 && K > 0) {
       const int row = len / 4 - 1;
       const auto& pair = celt_rotation_coefficients[spread - 1][row * row + K - 1];
-      entry = {key, pair[0], pair[1], 0};
+      entry = {key, pair[0], pair[1]};
     } else {
       const double angle = celt_rotation_angle(len, K, spread);
-      entry = {key, static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle)), 0};
-    }
-    if (len >= 8 * stride) {
-      entry.stride2 = 1;
-      for (; (entry.stride2 * entry.stride2 + entry.stride2) * stride + (stride >> 2) < len; ++entry.stride2) {}
+      entry = {key, static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle))};
     }
     if (cache != nullptr)
       *cache = entry;
   }
   const opus_val16 c = entry.c, s = entry.s;
-  if (stride != 1)
-    len = celt_udiv(len, stride);
+  len >>= std::countr_zero(static_cast<unsigned>(stride));
+  const int stride2 = celt_rotation_stride[len];
   for (int i = 0; i < stride; ++i) {
     auto* x = X + i * len;
     if (dir < 0) {
-      if (entry.stride2) {
-        exp_rotation1(x, len, entry.stride2, s, c);
+      if (stride2) {
+        exp_rotation1(x, len, stride2, s, c);
       }
       exp_rotation1(x, len, 1, c, s);
     } else {
       exp_rotation1(x, len, 1, c, -s);
-      if (entry.stride2) {
-        exp_rotation1(x, len, entry.stride2, s, -c);
+      if (stride2) {
+        exp_rotation1(x, len, stride2, s, -c);
       }
     }
   }
@@ -6601,16 +6604,11 @@ static unsigned quant_band_stereo(band_ctx* ctx, celt_norm* X, celt_norm* Y, int
     if (ctx->resynth) {
       y2[0] = -sign * x2[1];
       y2[1] = sign * x2[0];
-      X[0] = ((mid) * (X[0]));
-      X[1] = ((mid) * (X[1]));
-      Y[0] = ((side) * (Y[0]));
-      Y[1] = ((side) * (Y[1]));
-      auto tmp = X[0];
-      X[0] = ((tmp) - (Y[0]));
-      Y[0] = ((tmp) + (Y[0]));
-      tmp = X[1];
-      X[1] = ((tmp) - (Y[1]));
-      Y[1] = ((tmp) + (Y[1]));
+      for (int j = 0; j < 2; ++j) {
+        const celt_norm l = mid * X[j], r = side * Y[j];
+        X[j] = l - r;
+        Y[j] = l + r;
+      }
     }
   } else {
     const auto [mbits, sbits] = quant_partition_budget(split, b);
@@ -11558,13 +11556,11 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
   const int shortBlocks = isTransient ? M : 0;
   const int intra_ener = tell + 3 <= total_bits ? ec_dec_bit_logp(dec, 3) : 0;
   if (!intra_ener && st->loss_duration != 0) {
+    const celt_glog safety = LM == 0 ? 1.5f : LM == 1 ? .5f
+                                                      : 0;
+    const int missing = std::min(10, st->loss_duration >> LM);
     for (int c = 0; c < energy_channels; ++c) {
-      const celt_glog safety = LM == 0 ? 1.5f : LM == 1 ? .5f
-                                                        : 0;
-      const int missing = std::min(10, st->loss_duration >> LM);
-      const int base = c * nbEBands;
-      for (int i = start; i < end; ++i) {
-        const int index = base + i;
+      for (int index = c * nbEBands + start; index < c * nbEBands + end; ++index) {
         if (oldBandE[index] < std::max(oldLogE[index], oldLogE2[index])) {
           opus_val32 E0 = oldBandE[index];
           const opus_val32 slope = std::min(std::max(oldLogE[index] - E0, .5f * (oldLogE2[index] - E0)), 2.f);
