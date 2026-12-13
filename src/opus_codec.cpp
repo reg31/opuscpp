@@ -7655,6 +7655,14 @@ static constexpr int celt_boost_quantum(int width) noexcept {
   return std::min(width << 3, std::max(6 << 3, width));
 }
 
+static constexpr int celt_band_quantum(int LM, int C, int band) noexcept {
+  return celt_boost_quantum(C * (eband5ms[band + 1] - eband5ms[band]) << LM);
+}
+
+static bool celt_band_has_pulse(int LM, int band, int q3) noexcept {
+  return q3 > 0 && celt_pulse_index(cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + band], q3) > 0;
+}
+
 static bool celt_flat_residual(const celt_ener* energy, const celt_glog* log_energy, const celt_glog* previous) noexcept {
   constexpr int end = celt_default_nb_ebands;
   constexpr int first = end / 2 + 2;
@@ -8062,7 +8070,7 @@ static celt_upper_stereo celt_upper_profile(const celt_glog* energy, const celt_
   return contrast > 0.f ? celt_upper_stereo::peaked : celt_upper_stereo::steady;
 }
 
-static inline opus_val16 alloc_trim_analysis_value(const celt_norm* X, const celt_glog* bandLogE, int end, int LM, int C, int N0, opus_val16* stereo_saving, int intensity, opus_int32 equiv_rate, opus_val16 tf_estimate, bool steady_upper) {
+static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog* bandLogE, int end, int LM, int C, int N0, opus_val16* stereo_saving, int intensity, opus_int32 equiv_rate, opus_val16 tf_estimate, bool steady_upper) {
   opus_val32 diff = 0;
   opus_val16 trim = (5.f);
   if (equiv_rate < 64000) {
@@ -8107,7 +8115,7 @@ static inline opus_val16 alloc_trim_analysis_value(const celt_norm* X, const cel
   if (equiv_rate >= 64000 && !steady_upper) {
     trim += (1.f);
   }
-  return trim;
+  return std::clamp(static_cast<int>(std::floor(.5f + trim)), 0, 10);
 }
 
 static int stereo_analysis_tf(const celt_norm* X, int LM, int N0, int intensity, int transient, const int* tf_res) {
@@ -8232,11 +8240,8 @@ static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, 
 
 OPUSCPP_COLD_NOINLINE static bool celt_fund_fold_edge(const celt_norm* x, const celt_ener* energy, int* offsets, int end, int LM) noexcept {
   const int stride = celt_short_mdct_size << LM;
-  const auto quantum = [LM](int b) {
-    return celt_boost_quantum(2 * (eband5ms[b + 1] - eband5ms[b]) << LM);
-  };
   for (int b = 0; b + 4 < end; ++b) {
-    if (offsets[b] < 2 || !offsets[b + 1] || quantum(b) != quantum(b + 1))
+    if (offsets[b] < 2 || !offsets[b + 1] || celt_band_quantum(LM, 2, b) != celt_band_quantum(LM, 2, b + 1))
       continue;
     const int ch = energy[b] < energy[b + celt_default_nb_ebands];
     const int edge = eband5ms[b + 1] << LM;
@@ -8249,7 +8254,7 @@ OPUSCPP_COLD_NOINLINE static bool celt_fund_fold_edge(const celt_norm* x, const 
       if (offsets[j] || e[j] <= 64.f * e[j + 1] || std::min(e[j - 1], e[j]) <= *std::max_element(e + b, e + j - 1))
         continue;
       const int surplus = std::max(0, offsets[b] - 4) + std::max(0, offsets[b + 1] - 4);
-      const int steps = surplus * quantum(b) / quantum(j);
+      const int steps = surplus * celt_band_quantum(LM, 2, b) / celt_band_quantum(LM, 2, j);
       if (!steps)
         break;
       offsets[b] = std::min(offsets[b], 4);
@@ -8384,9 +8389,6 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
     }
   }
   if (C == 2 && start == 0 && source_energy != nullptr && effectiveBytes * 8 < (eband5ms[end] << LM) && st->prefilter_gain > .6f && (!st->vbr || st->vbr_count >= 20) && !isTransient && shapes != nullptr && tot_boost > 0) {
-    const auto quantum = [&](int band) {
-      return celt_boost_quantum(C * (eband5ms[band + 1] - eband5ms[band]) << LM);
-    };
     const auto power = [&](int band) {
       const auto left = source_energy[band], right = source_energy[nbEBands + band];
       return std::min(left * left, right * right);
@@ -8417,7 +8419,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
     int take = -1, give = -1;
     float improvement = 0.f;
     for (int b = start + 1; b < end; ++b) {
-      if (offsets[b] <= 0 || offsets[b - 1] <= 1 || quantum(b) != quantum(b - 1))
+      if (offsets[b] <= 0 || offsets[b - 1] <= 1 || celt_band_quantum(LM, C, b) != celt_band_quantum(LM, C, b - 1))
         continue;
       const auto receive = demand(b), donate = demand(b - 1);
       const auto change = receive - 2.f * donate;
@@ -8445,11 +8447,8 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
     st->peak_hold = std::max(0, st->peak_hold - (1 << LM));
   if (st->peak_hold) {
     constexpr int max_steps = 5;
-    const auto quantum = [LM](int band) {
-      return celt_boost_quantum((eband5ms[band + 1] - eband5ms[band]) << LM);
-    };
     for (int band = end - 1; band > 0 && offsets[0] < max_steps; --band) {
-      if (offsets[band] <= 1 || quantum(band) != quantum(0) || source_energy[band] >= source_energy[0])
+      if (offsets[band] <= 1 || celt_band_quantum(LM, 1, band) != celt_band_quantum(LM, 1, 0) || source_energy[band] >= source_energy[0])
         continue;
       const int steps = std::min(max_steps - offsets[0], offsets[band] - 1);
       offsets[band] -= steps;
@@ -9754,6 +9753,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   opus_int32 upper_exchange_tell_delta = 0;
   const bool lm3_stereo_transient = signal_bw_main && !hybrid && !silence && isTransient != 0 && C == 2 && start == 0 && LM == 3;
   const bool starved_lm3 = lm3_stereo_transient && effectiveBytes >= 45 && effectiveBytes * 8 < (eband5ms[end] << LM);
+  const auto stereo_power = [&](int b) {
+    return bandE[b] * bandE[b] + bandE[nbEBands + b] * bandE[nbEBands + b];
+  };
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
     attack.paired_band = -1;
     upper_exchange_applied = false;
@@ -9857,14 +9859,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               const int sim_dual_init = shared_stereo ? tf_basis_dual_stereo : 0;
               const int sim_spread = shortBlocks != 0 ? std::min(2, input_spread) : input_spread;
               opus_val16 local_ss = st->stereo_saving;
-              int real_trim = 5;
-              if (analyzed_alloc_trim >= 0) {
-                real_trim = analyzed_alloc_trim;
+              int real_trim = analyzed_alloc_trim;
+              if (real_trim >= 0)
                 local_ss = analyzed_stereo_saving;
-              } else {
-                const auto val = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &local_ss, sim_int_init, equiv_rate, tf_estimate, false);
-                real_trim = std::clamp(static_cast<int>(std::floor(.5f + val)), 0, 10);
-              }
+              else
+                real_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &local_ss, sim_int_init, equiv_rate, tf_estimate, false);
               std::array<unsigned char, 1275> sc_buf;
               struct SimResult {
                 std::array<int, nbEBands> tf{}, emit{}, pulses{}, fine{};
@@ -9940,13 +9939,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 return r;
               };
               const auto st_a = run_sim(tf_res, offsets, 0);
-              const auto quantum = [&](int band) {
-                return celt_boost_quantum(C * ((eband5ms[band + 1] - eband5ms[band]) << LM));
-              };
               const auto supported = [&](const SimResult& allocation, int band) {
-                const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + band];
-                return band < allocation.coded && allocation.pulses[band] > 0 &&
-                       celt_pulse_index(cache, allocation.pulses[band]) > 0;
+                return band < allocation.coded && celt_band_has_pulse(LM, band, allocation.pulses[band]);
               };
               if (offsets[biu] > 0) {
                 if (supported(st_a, b_hi) || st_a.emit[biu] == 0)
@@ -9964,7 +9958,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   double lead = 0.0;
                   for (int bin = lo_bin; bin < hi_bin; bin += 8)
                     lead += static_cast<double>(x[bin]) * x[bin] + static_cast<double>(x[bin + 1]) * x[bin + 1];
-                  const double rank = mag * mag * (0.25 - lead) / quantum(b);
+                  const double rank = mag * mag * (0.25 - lead) / celt_band_quantum(LM, C, b);
                   if (rank > best) {
                     best = rank;
                     receiver = b;
@@ -9974,8 +9968,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   return;
                 std::array<int, nbEBands> request{};
                 for (int b = start; b < end; ++b)
-                  request[b] = st_a.emit[b] / quantum(b);
-                int needed = quantum(receiver) + quantum(b_hi);
+                  request[b] = st_a.emit[b] / celt_band_quantum(LM, C, b);
+                int needed = celt_band_quantum(LM, C, receiver) + celt_band_quantum(LM, C, b_hi);
                 while (needed > 0) {
                   int donor = -1;
                   double cheapest = std::numeric_limits<double>::infinity();
@@ -9990,9 +9984,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   }
                   if (donor < 0)
                     return;
-                  const int steps = std::min(request[donor], (needed + quantum(donor) - 1) / quantum(donor));
+                  const int steps = std::min(request[donor], (needed + celt_band_quantum(LM, C, donor) - 1) / celt_band_quantum(LM, C, donor));
                   request[donor] -= steps;
-                  needed -= steps * quantum(donor);
+                  needed -= steps * celt_band_quantum(LM, C, donor);
                 }
                 ++request[receiver];
                 ++request[b_hi];
@@ -10045,17 +10039,17 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   return;
                 int donor = edge;
                 for (int b = start; b < edge - 1; ++b)
-                  if (st_a.emit[b] > st_a.emit[donor] && bp[b] <= cap27 && quantum(b) == quantum(edge))
+                  if (st_a.emit[b] > st_a.emit[donor] && bp[b] <= cap27 && celt_band_quantum(LM, C, b) == celt_band_quantum(LM, C, edge))
                     donor = b;
                 if (donor == edge)
                   return;
                 auto request = offsets;
                 std::swap(request[donor], request[edge]);
                 const int shared = st_a.sim_int;
-                if (request[shared] == 0 && quantum(shared) == quantum(edge) && late_attack(shared)) {
+                if (request[shared] == 0 && celt_band_quantum(LM, C, shared) == celt_band_quantum(LM, C, edge) && late_attack(shared)) {
                   int source = edge;
                   for (int b = start; b < edge - 1; ++b)
-                    if (quantum(b) == quantum(edge) && bp[b] < bp[edge] && request[b] > request[source])
+                    if (celt_band_quantum(LM, C, b) == celt_band_quantum(LM, C, edge) && bp[b] < bp[edge] && request[b] > request[source])
                       source = b;
                   const int spare = std::min(request[source] - request[edge], request[edge] / 2);
                   request[source] -= spare;
@@ -10135,22 +10129,19 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           attack.paired_band = first - 1;
         }
       } else if (!tf_res[0] && first <= fold_anchor && first < st->intensity) {
-        const auto power = [&](int b) {
-          return bandE[b] * bandE[b] + bandE[nbEBands + b] * bandE[nbEBands + b];
-        };
-        const float top = power(end - 1);
+        const float top = stereo_power(end - 1);
         const auto* cache = cache_bits50.data() + cache_index50[4 * nbEBands];
         const auto count = [&](int b) {
           return celt_pulse_index(cache, pulses[b] / 2);
         };
         const int tail = first - 1;
         if (!tf_select && tail > 0 && first < fold_anchor && count(tail) == 2 && count(first) >= 4 &&
-            power(tail) < std::min(power(tail - 1), power(first)) && top > 1024.f * power(tail)) {
+            stereo_power(tail) < std::min(stereo_power(tail - 1), stereo_power(first)) && top > 1024.f * stereo_power(tail)) {
           tf_res[tail] = 1;
           attack.paired_band = tail;
         }
         const auto sparse = [&](int b) {
-          return top > 1024.f * power(b) && count(b) == 1;
+          return top > 1024.f * stereo_power(b) && count(b) == 1;
         };
         for (int b = 1; tf_select && b + 1 < first; ++b) {
           if (pulses[b - 1] > pulses[b] && pulses[b] < pulses[b + 1] && sparse(b) && sparse(b + 1)) {
@@ -10229,8 +10220,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         st->stereo_saving = 0;
       } else {
         if (analyzed_alloc_trim < 0) {
-          const auto value = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &st->stereo_saving, st->intensity, equiv_rate, tf_estimate, upper != celt_upper_stereo::ordinary);
-          analyzed_alloc_trim = std::clamp(static_cast<int>(std::floor(.5f + value)), 0, 10);
+          analyzed_alloc_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &st->stereo_saving, st->intensity, equiv_rate, tf_estimate, upper != celt_upper_stereo::ordinary);
           analyzed_stereo_saving = st->stereo_saving;
         }
         st->stereo_saving = analyzed_stereo_saving;
@@ -10351,13 +10341,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         constexpr int B = 8;
         const double unif_lead2 = 2.0 / static_cast<double>(B);
 
-        const auto has_pulse = [&](int band, int q3) -> bool {
-          if (q3 <= 0)
-            return false;
-          const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + band];
-          return celt_pulse_index(cache, q3) > 0;
-        };
-
         std::copy_n(bandLogE, C * nbEBands, late_proj_bandLogE.data());
         unsigned starved_mask = 0u;
         unsigned funded_haz_mask = 0u;
@@ -10421,7 +10404,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               if (at >= B - 2 && slice_e[B - 2] + slice_e[B - 1] > 0.5 * tot)
                 late_peaks[k] = at + 1;
               haz_err[k] = (eDom * eDom) * (unif_lead2 - lead2) * max_sl;
-              (has_pulse(k, pulses[k]) ? funded_haz_mask : starved_mask) |= 1u << k;
+              (celt_band_has_pulse(LM, k, pulses[k]) ? funded_haz_mask : starved_mask) |= 1u << k;
             }
           }
 
@@ -10466,9 +10449,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           bool capped_fallback = false;
 
           if (round0_pre_dyn_tell - dry_pre_dyn_tell >= 160) {
-            const auto step_q3 = [&](int b) {
-              return celt_boost_quantum(C * ((eband5ms[b + 1] - eband5ms[b]) << LM));
-            };
             auto emitted_requests = energy_stage_offsets;
             bool price_rejected = false;
             int dry_trim = analyzed_alloc_trim;
@@ -10494,9 +10474,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               if (atell + (6 << 3) <= (total_bits << 3) - aboost) {
                 if (dry_trim < 0) {
                   auto dry_saving = std::get<1>(energy_stage_state);
-                  const auto value = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &dry_saving,
-                                                               analyzed_intensity, equiv_rate, tf_estimate, upper != celt_upper_stereo::ordinary);
-                  dry_trim = std::clamp(static_cast<int>(std::floor(.5f + value)), 0, 10);
+                  dry_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &dry_saving,
+                                                       analyzed_intensity, equiv_rate, tf_estimate, upper != celt_upper_stereo::ordinary);
                 }
                 atrim = dry_trim;
                 ec_enc_icdf(&aenc, atrim, trim_icdf.data(), 7);
@@ -10534,7 +10513,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             const auto keeps_pulses = [&](const int* ref, const int* candidate, unsigned donors, unsigned required) {
               for (int b = start; b < end; ++b) {
                 const unsigned bit = 1u << b;
-                if (!(donors & bit) && ((required & bit) || (ref && has_pulse(b, ref[b]))) && !has_pulse(b, candidate[b]))
+                if (!(donors & bit) && ((required & bit) || (ref && celt_band_has_pulse(LM, b, ref[b]))) && !celt_band_has_pulse(LM, b, candidate[b]))
                   return false;
               }
               return true;
@@ -10545,8 +10524,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               std::array<int, 2> r{-1, -1};
               double v0 = 0.0, v1 = 0.0;
               for (unsigned m = starved_mask; m != 0u; m &= m - 1) {
-                const int k = std::countr_zero(m), step = step_q3(k);
-                if ((offs && offs[k] <= 0) || has_pulse(k, pul[k]))
+                const int k = std::countr_zero(m), step = celt_band_quantum(LM, C, k);
+                if ((offs && offs[k] <= 0) || celt_band_has_pulse(LM, k, pul[k]))
                   continue;
                 int cost = step;
                 if (offs) {
@@ -10571,7 +10550,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             if (!base.ok && price_rejected && vbr_rate > 0 && caller_limited && !upper_exchange_applied) {
               capped_fallback = true;
               for (int b = start; b < end; ++b)
-                emitted_requests[b] = std::min(emitted_requests[b], offsets[b] / step_q3(b));
+                emitted_requests[b] = std::min(emitted_requests[b], offsets[b] / celt_band_quantum(LM, C, b));
               base = eval_dry_alloc(emitted_requests.data());
             }
             if (!base.ok && price_rejected && vbr_rate > 0 && caller_limited && upper_exchange_applied &&
@@ -10586,14 +10565,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   const int lo = std::min(r0, r1);
                   alignas(32) int cand_offs[nbEBands] = {};
                   for (int b = start; b < end; ++b)
-                    cand_offs[b] = offsets[b] / step_q3(b);
+                    cand_offs[b] = offsets[b] / celt_band_quantum(LM, C, b);
                   for (int b = 4; b < lo; ++b)
                     if ((funded_haz_mask & (1u << b)) == 0u)
                       cand_offs[b] = std::min(cand_offs[b], 1);
                   cand_offs[r0] += 1;
                   cand_offs[r1] += 1;
                   const auto dry = eval_dry_alloc(cand_offs);
-                  bool ok = dry.ok && has_pulse(r0, dry.pul[r0]) && has_pulse(r1, dry.pul[r1]) &&
+                  bool ok = dry.ok && celt_band_has_pulse(LM, r0, dry.pul[r0]) && celt_band_has_pulse(LM, r1, dry.pul[r1]) &&
                             low_budget(dry.pul.data()) >= min_b03 && keeps_pulses(pulses.data(), dry.pul.data(), 0, funded_haz_mask);
                   for (int b = lo; ok && b < end; ++b)
                     ok = b == r0 || b == r1 || dry.sig[b] >= offsets[b];
@@ -10607,7 +10586,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
             if (base.ok) {
               bool direct_rescued = false;
               for (int k = k0; k < end && k < nbEBands; ++k) {
-                if ((starved_mask & (1u << k)) != 0u && has_pulse(k, base.pul[k])) {
+                if ((starved_mask & (1u << k)) != 0u && celt_band_has_pulse(LM, k, base.pul[k])) {
                   direct_rescued = true;
                   break;
                 }
@@ -10633,7 +10612,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                     int best_val = 1;
                     for (int b = 4; b < k; ++b) {
                       const int v = cand_offs[b];
-                      if (v > best_val || (v == best_val && best_b >= 0 && step_q3(b) > step_q3(best_b))) {
+                      if (v > best_val || (v == best_val && best_b >= 0 && celt_band_quantum(LM, C, b) > celt_band_quantum(LM, C, best_b))) {
                         best_val = v;
                         best_b = b;
                       }
@@ -10648,7 +10627,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                       entry = {best_b, dry.ok && low_budget(dry.pul.data()) < min_b03};
                       if (dry.ok && !entry.stop && keeps_pulses(nullptr, dry.pul.data(), 0, funded_haz_mask))
                         for (int band : picks)
-                          if (band >= 0 && has_pulse(band, dry.pul[band]))
+                          if (band >= 0 && celt_band_has_pulse(LM, band, dry.pul[band]))
                             entry.funded |= 1u << band;
                     }
                     if (entry.stop)
@@ -10669,31 +10648,31 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               std::array<int, nbEBands> cand{};
               std::copy_n(late_proj_offsets.data(), end, cand.data());
               const auto prior = eval_dry_alloc(cand.data());
-              if (prior.ok && !has_pulse(receiver, prior.pul[receiver])) {
-                const double value = source_power(receiver) / step_q3(receiver);
-                int need = step_q3(receiver);
+              if (prior.ok && !celt_band_has_pulse(LM, receiver, prior.pul[receiver])) {
+                const double value = source_power(receiver) / celt_band_quantum(LM, C, receiver);
+                int need = celt_band_quantum(LM, C, receiver);
                 unsigned donors = 0u;
                 auto paid = prior.sig;
                 while (need > 0) {
                   int d = -1;
                   for (int b = 4; b < receiver; ++b) {
-                    const int quantum = step_q3(b);
+                    const int quantum = celt_band_quantum(LM, C, b);
                     const int protected_charge = b < prior.intensity && prior.sig[b] >= 2 * quantum ? quantum : 0;
                     if (cand[b] > 0 && paid[b] >= quantum + protected_charge && (funded_haz_mask & (1u << b)) == 0u &&
                         (d < 0 || source_power(b) / paid[b] < source_power(d) / paid[d]))
                       d = b;
                   }
-                  if (d < 0 || source_power(d) / paid[d] >= value || step_q3(d) > need)
+                  if (d < 0 || source_power(d) / paid[d] >= value || celt_band_quantum(LM, C, d) > need)
                     break;
-                  need -= step_q3(d);
-                  paid[d] -= step_q3(d);
+                  need -= celt_band_quantum(LM, C, d);
+                  paid[d] -= celt_band_quantum(LM, C, d);
                   --cand[d];
                   donors |= 1u << d;
                 }
-                if (donors != 0u && need >= 0 && need < step_q3(start)) {
+                if (donors != 0u && need >= 0 && need < celt_band_quantum(LM, C, start)) {
                   ++cand[receiver];
                   const auto dry = eval_dry_alloc(cand.data());
-                  if (dry.ok && dry.dual == prior.dual && dry.intensity == prior.intensity && has_pulse(receiver, dry.pul[receiver]) &&
+                  if (dry.ok && dry.dual == prior.dual && dry.intensity == prior.intensity && celt_band_has_pulse(LM, receiver, dry.pul[receiver]) &&
                       low_budget(dry.pul.data()) >= low_budget(prior.pul.data()) && keeps_pulses(prior.pul.data(), dry.pul.data(), donors, 0)) {
                     std::copy_n(cand.data(), end, late_proj_offsets.data());
                   }
@@ -10704,8 +10683,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
               const auto [r0, r1] = top_two(base.pul.data(), nullptr);
               if (r0 >= 0 && r1 >= 0 && late_peaks[r0] != 0 && late_peaks[r0] == late_peaks[r1] &&
                   (r0 == end - 1 || r1 == end - 1)) {
-                const double worth = std::min(source_power(r0) / step_q3(r0), source_power(r1) / step_q3(r1));
-                int need = step_q3(r0) + step_q3(r1);
+                const double worth = std::min(source_power(r0) / celt_band_quantum(LM, C, r0), source_power(r1) / celt_band_quantum(LM, C, r1));
+                int need = celt_band_quantum(LM, C, r0) + celt_band_quantum(LM, C, r1);
                 auto cand = emitted_requests;
                 unsigned donors = 0u;
                 while (need > 0) {
@@ -10720,14 +10699,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                   cand[d] = 0;
                   donors |= 1u << d;
                 }
-                if (donors != 0u && need >= 0 && need < step_q3(start)) {
+                if (donors != 0u && need >= 0 && need < celt_band_quantum(LM, C, start)) {
                   ++cand[r0];
                   ++cand[r1];
                   const bool saved_price_rejected = price_rejected;
                   const auto dry = eval_dry_alloc(cand.data());
                   price_rejected = saved_price_rejected;
-                  if (dry.ok && dry.dual == base.dual && dry.intensity >= base.intensity && has_pulse(r0, dry.pul[r0]) &&
-                      has_pulse(r1, dry.pul[r1]) && low_budget(dry.pul.data()) >= min_b03 &&
+                  if (dry.ok && dry.dual == base.dual && dry.intensity >= base.intensity && celt_band_has_pulse(LM, r0, dry.pul[r0]) &&
+                      celt_band_has_pulse(LM, r1, dry.pul[r1]) && low_budget(dry.pul.data()) >= min_b03 &&
                       keeps_pulses(base.pul.data(), dry.pul.data(), donors, funded_haz_mask)) {
                     std::copy_n(cand.data(), end, late_proj_offsets.data());
                     late_proj_commit = true;
@@ -10763,16 +10742,16 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                        std::min(energy[B - 2], energy[B - 1]) * B > total;
               };
               int donor = -1;
-              const int step = step_q3(first_folded);
+              const int step = celt_band_quantum(LM, C, first_folded);
               if (stronger && late_attack()) {
                 for (int b = 4; b < source; ++b)
-                  if (step_q3(b) == step && offsets[b] >= 2 * step && (donor < 0 || offsets[b] > offsets[donor]))
+                  if (celt_band_quantum(LM, C, b) == step && offsets[b] >= 2 * step && (donor < 0 || offsets[b] > offsets[donor]))
                     donor = b;
               }
               if (donor >= 0) {
                 std::array<int, nbEBands> requests{};
                 for (int b = start; b < first_folded; ++b)
-                  requests[b] = offsets[b] / step_q3(b);
+                  requests[b] = offsets[b] / celt_band_quantum(LM, C, b);
                 std::swap(requests[first_folded], requests[donor]);
                 std::copy_n(bandLogE, C * nbEBands, late_proj_bandLogE.data());
                 run_dry_coarse();
@@ -10780,7 +10759,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                 const auto dry = eval_dry_alloc(requests.data());
                 if (dry.ok && dry.intensity == st->intensity && dry.dual == dual_stereo && dry.coded > first_folded &&
                     dry.sig[first_folded] >= step && dry.pul[first_folded] >= (width << (LM + 3)) &&
-                    has_pulse(first_folded, dry.pul[first_folded]) && low_budget(dry.pul.data()) >= min_b03) {
+                    celt_band_has_pulse(LM, first_folded, dry.pul[first_folded]) && low_budget(dry.pul.data()) >= min_b03) {
                   std::copy_n(requests.data(), end, late_proj_offsets.data());
                   late_proj_commit = true;
                 } else {
@@ -10828,13 +10807,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           const int budget = pulses[fold_anchor];
           if (budget >= width * 4 && budget <= width * 8 - step) {
             const int needed = (width * 8 - budget) / step + 1;
-            const auto power = [&](int b) {
-              return bandE[b] * bandE[b] + bandE[b + nbEBands] * bandE[b + nbEBands];
-            };
             for (int b = 0; b < fold_anchor; ++b)
-              if (energy_stage_offsets[b] >= needed && (fold_donor < 0 || power(b) < power(fold_donor)))
+              if (energy_stage_offsets[b] >= needed && (fold_donor < 0 || stereo_power(b) < stereo_power(fold_donor)))
                 fold_donor = b;
-            if (fold_donor >= 0 && power(fold_anchor) > 16.f * power(fold_donor))
+            if (fold_donor >= 0 && stereo_power(fold_anchor) > 16.f * stereo_power(fold_donor))
               fold_boost = needed;
           }
         }
