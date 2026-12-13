@@ -2080,16 +2080,14 @@ static void silk_rewhiten_ltp_history(opus_int32* history_end, opus_int16* filte
 }
 
 static inline opus_int32 LPC_inverse_pred_gain_QA_c(std::span<opus_int32> A_QA) {
-  int k, n, mult2Q;
-  opus_int32 invGain_Q30, rc_Q31, rc_mult1_Q30, rc_mult2, tmp1, tmp2;
   constexpr auto rc_limit_Q24 = fixed_q<24>(0.99975);
-  invGain_Q30 = 1 << 30;
-  for (k = static_cast<int>(A_QA.size()) - 1; k >= 0; k--) {
+  opus_int32 invGain_Q30 = 1 << 30;
+  for (int k = static_cast<int>(A_QA.size()) - 1; k >= 0; k--) {
     if (A_QA[k] > rc_limit_Q24 || A_QA[k] < -rc_limit_Q24) {
       return 0;
     }
-    rc_Q31 = -wrap_shift_left(A_QA[k], 31 - 24);
-    rc_mult1_Q30 = (1 << 30) - static_cast<opus_int32>((static_cast<opus_int64>(rc_Q31) * rc_Q31) >> 32);
+    const opus_int32 rc_Q31 = -wrap_shift_left(A_QA[k], 31 - 24);
+    const opus_int32 rc_mult1_Q30 = (1 << 30) - static_cast<opus_int32>((static_cast<opus_int64>(rc_Q31) * rc_Q31) >> 32);
     invGain_Q30 = wrap_shift_left(silk_mul_high(invGain_Q30, rc_mult1_Q30), 2);
     if (invGain_Q30 < fixed_q<30>(1.0f / 1e4f)) {
       return 0;
@@ -2097,11 +2095,11 @@ static inline opus_int32 LPC_inverse_pred_gain_QA_c(std::span<opus_int32> A_QA) 
     if (k == 0) {
       break;
     }
-    mult2Q = 32 - silk_CLZ32((((rc_mult1_Q30) > 0) ? (rc_mult1_Q30) : -(rc_mult1_Q30)));
-    rc_mult2 = silk_INVERSE32_varQ(rc_mult1_Q30, mult2Q + 30);
-    for (n = 0; n < (k + 1) >> 1; n++) {
-      tmp1 = A_QA[n];
-      tmp2 = A_QA[k - n - 1];
+    const int mult2Q = 32 - silk_CLZ32((((rc_mult1_Q30) > 0) ? (rc_mult1_Q30) : -(rc_mult1_Q30)));
+    const opus_int32 rc_mult2 = silk_INVERSE32_varQ(rc_mult1_Q30, mult2Q + 30);
+    for (int n = 0; n < (k + 1) >> 1; n++) {
+      const opus_int32 tmp1 = A_QA[n];
+      const opus_int32 tmp2 = A_QA[k - n - 1];
 #if defined(OPUSCPP_SIMD_NEON)
       const auto left = vset_lane_s32(tmp2, vdup_n_s32(tmp1), 1);
       const auto right = vrev64_s32(left);
@@ -2314,15 +2312,13 @@ static void silk_NLSF_decode(std::span<opus_int16, 16> pNLSF_Q15, std::span<opus
 }
 
 static opus_int32 silk_log2lin(const opus_int32 inLog_Q7) {
-  opus_int32 out, frac_Q7;
   if (inLog_Q7 < 0) {
     return 0;
   } else if (inLog_Q7 >= 3967) {
     return opus_int32_max;
   }
-  out = opus_int32{1} << (inLog_Q7 >> q7_shift);
-  frac_Q7 = inLog_Q7 & 0x7F;
-  const auto frac_term = parabolic_q7_term(frac_Q7, -174);
+  opus_int32 out = opus_int32{1} << (inLog_Q7 >> q7_shift);
+  const auto frac_term = parabolic_q7_term(inLog_Q7 & 0x7F, -174);
   if (inLog_Q7 < 2048) {
     out += static_cast<opus_int32>((static_cast<opus_int64>(out) * frac_term) >> q7_shift);
   } else {
@@ -16341,7 +16337,7 @@ static void silk_VAD_GetNoiseLevels(std::span<const opus_int32, 4> pX, silk_VAD_
     ++psSilk_VAD->counter;
   }
   for (int k = 0; k < 4; k++) {
-    opus_int32 nl = psSilk_VAD->NL[k];
+    const opus_int32 nl = psSilk_VAD->NL[k];
     const opus_int32 nrg = saturating_add_int32(pX[k], silk_vad_noise_level_bias[k]);
     const opus_int32 inv_nrg = (static_cast<opus_int32>((0x7FFFFFFF) / (nrg)));
     const int coef = std::max(nrg > wrap_shift_left(nl, 3) ? 1024 >> 3
@@ -16349,9 +16345,7 @@ static void silk_VAD_GetNoiseLevels(std::span<const opus_int32, 4> pX, silk_VAD_
                                                            : silk_mul_wb(multiply_q16(inv_nrg, nl), 1024 << 1),
                               min_coef);
     psSilk_VAD->inv_NL[k] = silk_mla_wb(psSilk_VAD->inv_NL[k], inv_nrg - psSilk_VAD->inv_NL[k], coef);
-    nl = (static_cast<opus_int32>((0x7FFFFFFF) / (psSilk_VAD->inv_NL[k])));
-    nl = std::min(nl, 0x00FFFFFF);
-    psSilk_VAD->NL[k] = nl;
+    psSilk_VAD->NL[k] = std::min<opus_int32>(0x7FFFFFFF / psSilk_VAD->inv_NL[k], 0x00FFFFFF);
   }
 }
 
@@ -18158,9 +18152,7 @@ static void silk_encode_do_VAD(silk_encoder_state* psEncC, const opus_int16* inp
   if (speech_nrg <= 0) {
     SA_Q15 = ((SA_Q15) >> (1));
   } else if (speech_nrg < 16384) {
-    speech_nrg = wrap_shift_left(speech_nrg, 16);
-    speech_nrg = silk_SQRT_APPROX(speech_nrg);
-    SA_Q15 = silk_mul_wb(32768 + speech_nrg, SA_Q15);
+    SA_Q15 = silk_mul_wb(32768 + silk_SQRT_APPROX(wrap_shift_left(speech_nrg, 16)), SA_Q15);
   }
   psEncC->speech_activity_Q8 = std::min(((SA_Q15) >> (7)), 0xFF);
   opus_int32 smooth_coef_Q16 = silk_mul_wb(4096, silk_mul_wb(SA_Q15, SA_Q15));
