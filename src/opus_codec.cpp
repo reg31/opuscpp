@@ -1585,8 +1585,11 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
   }
   if ((redundancy && celt_to_silk && (st->prev_mode != opus_mode_silk_only || st->prev_redundancy)) ||
       (decode_transition && frame_size >= F5)) {
-    copy_n_items(auxiliary_storage.data(), static_cast<std::size_t>(st->channels * F2_5), pcm);
-    smooth_fade(auxiliary_storage.data() + st->channels * F2_5, pcm + st->channels * F2_5, pcm + st->channels * F2_5, F2_5, st->channels, st->Fs);
+    const int fade_samples = st->channels * F2_5;
+    if (fade_samples <= 0 || fade_samples > celt_max_frame_samples / 2)
+      return OPUS_INTERNAL_ERROR;
+    copy_n_items(auxiliary_storage.data(), static_cast<std::size_t>(fade_samples), pcm);
+    smooth_fade(auxiliary_storage.data() + fade_samples, pcm + fade_samples, pcm + fade_samples, F2_5, st->channels, st->Fs);
   } else if (decode_transition) {
     smooth_fade(auxiliary_storage.data(), pcm, pcm, F2_5, st->channels, st->Fs);
   }
@@ -15451,6 +15454,8 @@ static auto silk_float2short_array(opus_int16* out, const float* in, opus_int32 
 
 static void silk_gains_quant(opus_int8 ind[4], opus_int32 gain_Q16[4], opus_int8* prev_ind, const int conditional, const int nb_subfr, unsigned empty_subframes, const int signal_type) {
   std::array<int, 4> target{};
+  if (nb_subfr <= 0 || nb_subfr > std::ssize(target))
+    return;
   for (int k = 0; k < nb_subfr; k++)
     target[k] = static_cast<int>((2251LL * static_cast<opus_int16>(silk_lin2log(gain_Q16[k]) - 2090)) >> 16);
   const auto quantize = [&](const std::array<int, 4>& goal, opus_int8* out, opus_int32* gains, opus_int8* prev) {
