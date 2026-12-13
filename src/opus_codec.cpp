@@ -7789,6 +7789,22 @@ static double haar_l1_metric(celt_norm* output, const celt_norm* input, int N0, 
   return l1_metric(output + summed, N0 * stride - summed, LM, bias, side_input != nullptr ? side_output + summed : nullptr, L1, side_L1);
 }
 
+static inline bool celt_sustained_peak(const celt_ener* energy, const celt_glog* previous, int band, int i) noexcept {
+  return !(energy[i] <= std::max(energy[i - 1], energy[i + 1]) ||
+           previous[i] + eMeans[band] <= std::max(previous[i - 1] + eMeans[band - 1], previous[i + 1] + eMeans[band + 1]));
+}
+
+static bool celt_weak_onset(const celt_ener* energy, const celt_glog* current, const celt_glog* previous,
+                            int band, int end) noexcept {
+  if (band < 1 || band + 1 >= end)
+    return false;
+  const int right = band + celt_default_nb_ebands;
+  const int strong = current[band] > current[right] ? band : right;
+  const int weak = strong == band ? right : band;
+  return previous[weak] < 0.f && current[weak] >= 0.f && previous[strong] - previous[weak] >= 2.f &&
+         current[strong] - current[weak] >= 2.f && celt_sustained_peak(energy, previous, band, strong);
+}
+
 static bool celt_opposed_peak(const celt_norm* spectrum, const celt_ener* energy, const celt_glog* previous,
                               int band, int end, int LM, int N) noexcept {
   constexpr int stride = celt_default_nb_ebands;
@@ -7798,8 +7814,7 @@ static bool celt_opposed_peak(const celt_norm* spectrum, const celt_ener* energy
   if (2.f * std::min(left, right) <= std::max(left, right))
     return false;
   for (int i : {band, band + stride}) {
-    if (energy[i] <= std::max(energy[i - 1], energy[i + 1]) ||
-        previous[i] + eMeans[band] <= std::max(previous[i - 1] + eMeans[band - 1], previous[i + 1] + eMeans[band + 1]))
+    if (!celt_sustained_peak(energy, previous, band, i))
       return false;
   }
   if (std::fabs(previous[band] - previous[band + stride]) >= 1.f)
@@ -9459,8 +9474,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   };
   const int previous_intensity = track_stereo_intensity ? st->intensity_history : st->intensity;
   const int requested_intensity = C == 2 ? rate_intensity(previous_intensity) : 0;
-  const bool stereo_onset = track_stereo_intensity && shortBlocks != 0 && st->consec_transient == 0 &&
-                            requested_intensity > st->intensity && celt_side_only(X, N, std::max(start, st->intensity), LM);
+  const int onset_band = std::max(start, st->intensity);
+  const bool stereo_onset = track_stereo_intensity && shortBlocks != 0 && requested_intensity > onset_band &&
+                            ((st->consec_transient == 0 && celt_side_only(X, N, onset_band, LM)) ||
+                             (offsets[onset_band] > 0 && celt_weak_onset(bandE, bandLogE, oldBandE, onset_band, end)));
   const int analyzed_intensity = C == 2 && !stereo_onset && previous_intensity != st->intensity
                                      ? rate_intensity(st->intensity)
                                      : requested_intensity;
