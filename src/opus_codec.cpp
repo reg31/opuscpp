@@ -16589,7 +16589,9 @@ static void silk_quant_LTP_gains(opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4
       max_gain_Q7 = silk_log2lin(fixed_q<7>(250.0f / 6.0f) - sum_log_gain_tmp_Q7 + (7 << 7)) - gain_safety;
       silk_VQ_WMat_EC_c(&temp_idx[j], &res_nrg_Q15_subfr, &rate_dist_Q7_subfr, &gain_Q7, XX_Q17_ptr, xX_Q17_ptr, cbk_ptr_Q7,
                         cbk_gain_ptr_Q7, cl_ptr_Q5, subfr_len, max_gain_Q7, cbk_size);
-      const auto add_sat = [](opus_int32 a, opus_int32 b) { return (static_cast<opus_uint32>(a) + static_cast<opus_uint32>(b)) & 0x80000000U ? 0x7FFFFFFF : a + b; };
+      const auto add_sat = [](opus_int32 a, opus_int32 b) {
+        return (static_cast<opus_uint32>(a) + static_cast<opus_uint32>(b)) & 0x80000000U ? 0x7FFFFFFF : a + b;
+      };
       res_nrg_Q15 = add_sat(res_nrg_Q15, res_nrg_Q15_subfr);
       rate_dist_Q7 = add_sat(rate_dist_Q7, rate_dist_Q7_subfr);
       const opus_int32 log_gain_delta_Q7 = silk_lin2log(gain_safety + gain_Q7) - (7 << 7);
