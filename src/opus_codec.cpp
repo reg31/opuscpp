@@ -15618,7 +15618,7 @@ static void silk_bwexpander_FLP(std::span<float> ar, const float chirp) {
 }
 
 struct silk_nsq_preparation {
-  std::array<opus_int16, 2 * 16> prediction;
+  opus_int16 prediction[2][16];
   std::array<opus_int16, 4 * 5> ltp;
   std::array<opus_int16, 4 * 24> shaping;
   std::array<opus_int32, 4> low_frequency;
@@ -15653,9 +15653,8 @@ public:
     std::copy_n(history.xq, encoder.ltp_mem_length, initial_.outBuf);
     std::copy_n(history.sLPC_Q14, 16, initial_.sLPC_Q14_buf);
     std::copy_n(gains_Q16, encoder.nb_subfr, control_.Gains_Q16);
-    std::copy_n(prepared.prediction.data() + 16, 16, control_.PredCoef_Q12[1]);
-    std::copy_n(indices.NLSFInterpCoef_Q2 == 4 ? prepared.prediction.data() + 16 : prepared.prediction.data(), 16,
-                control_.PredCoef_Q12[0]);
+    std::copy_n(prepared.prediction[1], 16, control_.PredCoef_Q12[1]);
+    std::copy_n(prepared.prediction[indices.NLSFInterpCoef_Q2 == 4 ? 1 : 0], 16, control_.PredCoef_Q12[0]);
     std::copy(prepared.ltp.begin(), prepared.ltp.end(), control_.LTPCoef_Q14);
     std::copy_n(encoder_control.pitchL, encoder.nb_subfr, control_.pitchL);
     control_.LTP_scale_Q14 = prepared.ltp_scale;
@@ -16511,7 +16510,7 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
     return winner;
   };
   for (int k = 0; k < psEncC->nb_subfr; ++k) {
-    const auto* A_Q12 = &prepared.prediction[((k >> 1) | (1 - LSF_interpolation_flag)) * 16];
+    const auto* A_Q12 = prepared.prediction[(k >> 1) | (1 - LSF_interpolation_flag)];
     const auto inv_gain_Q31 = silk_INVERSE32_varQ(std::max(Gains_Q16[k], 1), 47);
     const bool rewhiten = psIndices->signalType == 2 && (k & (3 - (LSF_interpolation_flag << 1))) == 0;
     if (psIndices->signalType == 2) {
@@ -18673,12 +18672,7 @@ static void silk_generate_lbrr(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_
     const float minimum_inverse_gain = model_state.first_frame_after_reset ? 1.f / 1e2f : (1.f / 1e4f) / (0.25f + 0.75f * control->coding_quality);
     opus_int16 fitted_nlsf[16]{};
     silk_find_LPC_FLP<true>(&model_state, fitted_nlsf, model_input.data(), minimum_inverse_gain);
-    opus_int16 fitted_prediction[2][16]{};
-    silk_process_NLSFs(&model_state, fitted_prediction, fitted_nlsf, model_state.prev_NLSFq_Q15.data());
-    for (int row = 0; row < 2; ++row) {
-      auto* const prediction_Q12 = fitted_prepared.prediction.data() + row * 16;
-      std::copy_n(fitted_prediction[row], order, prediction_Q12);
-    }
+    silk_process_NLSFs(&model_state, fitted_prepared.prediction, fitted_nlsf, model_state.prev_NLSFq_Q15.data());
     lbrr_prepared = &fitted_prepared;
   }
   silk_nsq_state lbrr_nsq;
@@ -19677,10 +19671,9 @@ static void silk_NSQ_prepare_FLP(silk_nsq_preparation& prepared, const silk_enco
     prepared.harmonic[subframe] = float2int(psEncCtrl->HarmShapeGain[subframe] * 16384.0f);
   }
   for (int row = indices.NLSFInterpCoef_Q2 == 4 ? 1 : 0; row < 2; ++row) {
-    auto* const prediction_Q12 = prepared.prediction.data() + row * 16;
-    silk_FLP_to_Q<12>(prediction_Q12, psEncCtrl->PredCoef[row], psEnc->sCmn.predictLPCOrder);
+    silk_FLP_to_Q<12>(prepared.prediction[row], psEncCtrl->PredCoef[row], psEnc->sCmn.predictLPCOrder);
     if (receiver_expands_prediction)
-      silk_bwexpander(prediction_Q12, static_cast<std::size_t>(psEnc->sCmn.predictLPCOrder), 63570);
+      silk_bwexpander(prepared.prediction[row], static_cast<std::size_t>(psEnc->sCmn.predictLPCOrder), 63570);
   }
   prepared.ltp_scale = indices.signalType == 2 ? silk_LTPScales_table_Q14[indices.LTP_scaleIndex] : 0;
 }
