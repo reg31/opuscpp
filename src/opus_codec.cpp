@@ -5173,11 +5173,6 @@ struct celt_intensity_split {
 template <bool Encode>
 static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, int bytes, int is_transient, int* anti_collapse_rsv, opus_int32* balance, int* pulses, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, const celt_band_distortion* distortion = nullptr, const celt_glog* coarse_error = nullptr, celt_intensity_split* split = nullptr);
 
-struct celt_rotation_cache {
-  std::uint64_t key{};
-  opus_val16 c{}, s{};
-};
-
 static void renormalise_vector(celt_norm* X, int N, opus_val32 gain);
 static opus_int32 stereo_itheta(const celt_norm* X, const celt_norm* Y, int stereo, int N);
 static int hysteresis_decision(int val, std::span<const opus_uint8> thresholds, std::span<const opus_uint8> hysteresis, int prev) {
@@ -5563,9 +5558,8 @@ struct band_ctx {
   const celt_ener* bandE;
   opus_uint32 seed;
   opus_int16* decode_pulse_scratch;
-  bool refine_mono;
+  bool refine_mono, nearest_rotation;
   mono_fold_plan* mono_plan;
-  celt_rotation_cache* rotation_cache;
   celt_lowband_plan lowband_plan;
 };
 
@@ -6143,16 +6137,50 @@ static constexpr double celt_rotation_angle(int len, int pulses, int spread) noe
   return (.5 * 3.1415926535897931) * (.5f * gain * gain);
 }
 
-static constexpr auto celt_rotation_coefficients = [] consteval {
-  std::array<std::array<std::array<float, 2>, 64>, 3> table{};
-  for (int spread = 1; spread <= 3; ++spread) {
-    for (int n = 1; n <= 8; ++n) {
-      for (int k = 1; k < 2 * n; ++k) {
-        const double angle = celt_rotation_angle(4 * n, k, spread);
-        table[spread - 1][(n - 1) * (n - 1) + k - 1] = {static_cast<float>(celt_cosine(angle)), static_cast<float>(celt_sine(angle))};
+static constexpr auto celt_pulse_totals = [] consteval {
+  struct Code {
+    opus_uint32 max_index, multiplier;
+    opus_uint8 bits, high, shift, pulses;
+  };
+  struct {
+    std::array<Code, cache_bits50.size()> codes{};
+    std::array<opus_uint8, celt_max_band_samples + 1> offset{};
+    std::array<std::array<std::array<float, 2>, 108>, 3> pairs{};
+  } table;
+  std::size_t next = 0;
+  for (int k = 0; k < static_cast<int>(cache_index50.size()); ++k) {
+    const int offset = cache_index50[k];
+    if (offset < 0)
+      continue;
+    const int band = k % celt_default_nb_ebands;
+    const int n = ((eband5ms[band + 1] - eband5ms[band]) << (k / celt_default_nb_ebands)) >> 1;
+    for (int q = 1; q <= cache_bits50[offset]; ++q) {
+      const int pulses = celt_pulses_for_index(q);
+      const auto limit = celt_pvq_v_entry(n, pulses) - 1;
+      const auto bits = std::max(0, static_cast<int>(std::bit_width(limit)) - 8);
+      const auto total = (limit >> bits) + 1;
+      const auto shift = 31 + std::bit_width(total - 1);
+      const auto reciprocal = ((std::uint64_t{1} << shift) + total - 1) / total;
+      auto& code = table.codes[offset + q];
+      if ((code.pulses && code.max_index != limit) || reciprocal > std::numeric_limits<opus_uint32>::max())
+        std::abort();
+      if (!code.pulses && 2 * pulses < n) {
+        if (q == 1)
+          table.offset[n] = static_cast<opus_uint8>(next);
+        if (table.offset[n] + static_cast<std::size_t>(pulses - 1) != next)
+          std::abort();
+        for (int spread = 1; spread <= 3; ++spread) {
+          const double angle = celt_rotation_angle(n, pulses, spread);
+          table.pairs[spread - 1][next] = {static_cast<float>(celt_cosine(angle)), static_cast<float>(celt_sine(angle))};
+        }
+        ++next;
       }
+      code = {limit, static_cast<opus_uint32>(reciprocal), static_cast<opus_uint8>(bits), static_cast<opus_uint8>(total - 1),
+              static_cast<opus_uint8>(shift), static_cast<opus_uint8>(pulses)};
     }
   }
+  if (next != table.pairs[0].size())
+    std::abort();
   return table;
 }();
 
@@ -6166,27 +6194,16 @@ static constexpr auto celt_rotation_stride = [] consteval {
   return stride;
 }();
 
-static void exp_rotation(celt_norm* X, int len, int dir, int stride, int K, int spread, celt_rotation_cache* cache = nullptr) {
-  if (2 * K >= len || spread == 0) {
-    return;
+static inline auto celt_rotation_pair(int len, int pulses, int spread, bool nearest) noexcept -> std::array<float, 2> {
+  if (!nearest && (len > 32 || len % 4 != 0)) [[unlikely]] {
+    const double angle = celt_rotation_angle(len, pulses, spread);
+    return {static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle))};
   }
-  const auto key = (static_cast<std::uint64_t>(len) << 32) | (static_cast<std::uint64_t>(K) << 8) | static_cast<std::uint64_t>(spread);
-  celt_rotation_cache entry;
-  if (cache != nullptr && cache->key == key) {
-    entry = *cache;
-  } else {
-    if (len <= 32 && len % 4 == 0 && K > 0) {
-      const int row = len / 4 - 1;
-      const auto& pair = celt_rotation_coefficients[spread - 1][row * row + K - 1];
-      entry = {key, pair[0], pair[1]};
-    } else {
-      const double angle = celt_rotation_angle(len, K, spread);
-      entry = {key, static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle))};
-    }
-    if (cache != nullptr)
-      *cache = entry;
-  }
-  const opus_val16 c = entry.c, s = entry.s;
+  return celt_pulse_totals.pairs[spread - 1][celt_pulse_totals.offset[len] + pulses - 1];
+}
+
+static void exp_rotation(celt_norm* X, int len, int dir, int stride, int K, int spread, bool nearest = true) {
+  const auto [c, s] = celt_rotation_pair(len, K, spread, nearest);
   len >>= std::countr_zero(static_cast<unsigned>(stride));
   const int stride2 = celt_rotation_stride[len];
   for (int i = 0; i < stride; ++i) {
@@ -6444,44 +6461,15 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
 static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
   const bool rotate = 2 * K < N && ctx->spread != 0;
   if (rotate)
-    exp_rotation(X, N, 1, B, K, ctx->spread, ctx->rotation_cache);
+    exp_rotation(X, N, 1, B, K, ctx->spread, ctx->nearest_rotation);
   std::array<int, celt_max_band_samples> iy;
   const auto index = op_pvq_search_c(X, K, N, B, iy.data(), ctx->refine_mono, ctx->mono_plan, ctx->i);
   ec_enc_uint(ctx->ec, index, celt_pvq_v_entry(N, K));
 }
 
-static constexpr auto celt_pulse_totals = [] consteval {
-  struct Code {
-    opus_uint32 max_index, multiplier;
-    opus_uint8 bits, high, shift, pulses;
-  };
-  std::array<Code, cache_bits50.size()> table{};
-  for (int k = 0; k < static_cast<int>(cache_index50.size()); ++k) {
-    const int offset = cache_index50[k];
-    if (offset < 0)
-      continue;
-    const int band = k % celt_default_nb_ebands;
-    const int n = ((eband5ms[band + 1] - eband5ms[band]) << (k / celt_default_nb_ebands)) >> 1;
-    for (int q = 1; q <= cache_bits50[offset]; ++q) {
-      const int pulses = celt_pulses_for_index(q);
-      const auto limit = celt_pvq_v_entry(n, pulses) - 1;
-      const auto bits = std::max(0, static_cast<int>(std::bit_width(limit)) - 8);
-      const auto total = (limit >> bits) + 1;
-      const auto shift = 31 + std::bit_width(total - 1);
-      const auto reciprocal = ((std::uint64_t{1} << shift) + total - 1) / total;
-      auto& code = table[offset + q];
-      if ((code.pulses && code.max_index != limit) || reciprocal > std::numeric_limits<opus_uint32>::max())
-        std::abort();
-      code = {limit, static_cast<opus_uint32>(reciprocal), static_cast<opus_uint8>(bits), static_cast<opus_uint8>(total - 1),
-              static_cast<opus_uint8>(shift), static_cast<opus_uint8>(pulses)};
-    }
-  }
-  return table;
-}();
-
 static unsigned alg_unquant(band_ctx* ctx, celt_norm* X, int N, const unsigned char* cache, int q, int B, opus_val32 gain) {
   auto* iy = ctx->decode_pulse_scratch;
-  const auto& code = celt_pulse_totals[cache - cache_bits50.data() + q];
+  const auto& code = celt_pulse_totals.codes[cache - cache_bits50.data() + q];
   const int K = code.pulses;
   const auto width = static_cast<unsigned>((static_cast<std::uint64_t>(ctx->ec->rng) * code.multiplier) >> code.shift);
   const auto rank = ec_decode_uniform(ctx->ec, code.max_index, code.bits, code.high + 1, width);
@@ -6489,16 +6477,18 @@ static unsigned alg_unquant(band_ctx* ctx, celt_norm* X, int N, const unsigned c
   for (int j = 0; j < N; ++j) {
     X[j] = static_cast<opus_val32>(iy[j]) * g;
   }
-  const int N0 = celt_udiv(N, B);
-  unsigned collapse_mask = B <= 1;
-  for (int block = 0; block < B && B > 1; ++block) {
+  if (2 * K < N && ctx->spread)
+    exp_rotation(X, N, -1, B, K, ctx->spread, ctx->nearest_rotation);
+  if (B == 1)
+    return 1;
+  const int block_width = N >> std::countr_zero(static_cast<unsigned>(B));
+  unsigned collapse_mask = 0;
+  for (int block = 0, j = 0; block < B; ++block) {
     unsigned any = 0;
-    for (int j = block * N0; j < (block + 1) * N0; ++j) {
+    for (const int end = j + block_width; j < end; ++j)
       any |= static_cast<unsigned>(iy[j]);
-    }
     collapse_mask |= (any != 0) << block;
   }
-  exp_rotation(X, N, -1, B, K, ctx->spread);
   return collapse_mask;
 }
 
@@ -6784,7 +6774,7 @@ struct celt_donor_candidate {
 };
 
 static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread,
-                                 celt_rotation_cache* rot_cache, const double U[8][8],
+                                 const double U[8][8],
                                  celt_donor_candidate out[6], int* out_n, opus_uint32* out_base_idx) {
   constexpr int N = 8, K = 3, B = 1;
   const bool rotate = (2 * K < N) && (spread != 0);
@@ -6794,7 +6784,7 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
     for (int k = 0; k < 3; ++k)
       haar1(out_z, 8 >> k, 1 << k);
     if (rotate)
-      exp_rotation(out_z, N, 1, B, K, spread, rot_cache);
+      exp_rotation(out_z, N, 1, B, K, spread);
   };
   auto eval_iy = [&](const int iy[8], const float z_orig[8], celt_donor_candidate& c, double base_dot) -> bool {
     double norm2 = 0.0, zdot = 0.0;
@@ -6952,12 +6942,11 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
     std::copy_n(column, size, inverse[q]);
   }
 
-  celt_rotation_cache rotation_cache;
   celt_donor_candidate cL[6], cR[6];
   int nL = 0, nR = 0;
   opus_uint32 original_left, original_right;
-  celt_donor_shortlist(left, ctx.i, ctx.spread, &rotation_cache, inverse, cL, &nL, &original_left);
-  celt_donor_shortlist(right, ctx.i, ctx.spread, &rotation_cache, inverse, cR, &nR, &original_right);
+  celt_donor_shortlist(left, ctx.i, ctx.spread, inverse, cL, &nL, &original_left);
+  celt_donor_shortlist(right, ctx.i, ctx.spread, inverse, cR, &nR, &original_right);
   if (nL == 0 || nR == 0)
     return false;
   const double donor_power = eL * eL + eR * eR;
@@ -7218,7 +7207,7 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
     if (blocks == 4)
       haar1(v.data(), 8, 1);
     if (count < 4 && ctx.spread)
-      exp_rotation(v.data(), 8, 1, blocks, count, ctx.spread, ctx.rotation_cache);
+      exp_rotation(v.data(), 8, 1, blocks, count, ctx.spread);
     return v;
   };
   std::array<int, 8> pulses[2];
@@ -7385,7 +7374,6 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
   std::array<celt_norm, celt_max_band_samples> lowband_scratch_storage;
   celt_norm* lowband_scratch = lowband_scratch_storage.data();
   std::array<opus_int16, celt_max_band_samples> decode_pulse_scratch;
-  celt_rotation_cache rotation_cache;
   band_ctx ctx{};
   ctx.bandE = bandE;
   ctx.ec = ec;
@@ -7394,13 +7382,13 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
   if (resynth)
     ctx.seed = *seed;
   ctx.spread = spread;
+  ctx.nearest_rotation = codedBands <= 15 || (FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST);
   ctx.disable_inv = disable_inv;
   ctx.resynth = resynth;
   ctx.refine_mono = encode && Y_ == nullptr;
   ctx.mono_plan = mono_plan;
   ctx.decode_pulse_scratch = decode_pulse_scratch.data();
   ctx.avoid_split_noise = B > 1;
-  ctx.rotation_cache = encode ? &rotation_cache : nullptr;
   int fold_offset = 0, update_lowband = 1;
   bool deep_fold = false;
   const int process_end = encode ? std::min(end, codedBands) : end;
