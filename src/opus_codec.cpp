@@ -6401,6 +6401,26 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
         plan->changed_mask |= static_cast<unsigned>(from != to && (block_pulses[from] == moved || block_pulses[to] == 0)) << band;
       iy[donor] -= 2 * moved;
       iy[receiver] += 2 * moved;
+    } else if (!protect_blocks && blocks >= 4 && K == blocks && norm == K && block_size * blocks == N &&
+               block_pulses[0] == 0 && block_pulses[1] == 0 && projected_gradient) [[unlikely]] {
+      const int from = minimum[0];
+      const int source = celt_udiv(from, block_size);
+      if (block_pulses[source] * 2 > K) {
+        const auto power = [&](int block) {
+          const auto* x = X + block * block_size;
+          return celt_inner_prod_c(x, x, block_size);
+        };
+        const float total = celt_inner_prod_c(X, X, N);
+        const float first = power(0), second = power(1);
+        if (2 * first >= second && 4 * K * std::min(first, second) > total && 2 * power(source) < total) {
+          const auto to = std::max_element(X, X + block_size) - X;
+          const double next_dot = dot - X[from] + X[to];
+          if (2 * next_dot * next_dot > norm * total) {
+            iy[from] -= 2;
+            iy[to] += 2;
+          }
+        }
+      }
     }
   }
   const auto rank = [&]<bool by_pulses>() {

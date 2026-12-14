@@ -298,7 +298,27 @@ static bool check_folded_attack_levels() {
   return true;
 }
 
+bool check_short_block_coverage() {
+  constexpr std::array<float, 16> input{3, 5, -6, 6, 7, 5, 5, 1, 17, 3, 3, 5, 10, 8, 12, 4};
+  for (const bool protect : {false, true}) {
+    auto x = input;
+    mono_fold_plan plan{protect ? 1U : 0U};
+    std::array<int, 16> pulses;
+    const auto rank = op_pvq_search_c(x.data(), 4, 16, 4, pulses.data(), true, &plan, 0);
+    std::array<opus_int16, 16> decoded;
+    if (celt_pvq_unrank(16, 4, rank, decoded.data()) != 4)
+      return false;
+    if (decoded[2] != (protect ? 0 : -1) || decoded[8] != 1 || decoded[12] != 1 || decoded[13] != protect || decoded[14] != 1)
+      return false;
+  }
+  return true;
+}
+
 int main() {
+  if (!check_short_block_coverage()) {
+    std::fprintf(stderr, "short block coverage invariant failed\n");
+    return 1;
+  }
   if (!check_folded_attack_levels()) {
     std::fprintf(stderr, "folded attack level invariant failed\n");
     return 1;
