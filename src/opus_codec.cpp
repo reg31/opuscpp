@@ -9371,7 +9371,9 @@ static void celt_shape_fold_edge(celt_norm* X, int N, const celt_ener* bandE, in
   const int width = eband5ms[donor + 1] - eband5ms[donor];
   if (width == 1)
     return;
-  const auto power = [blocks](const float* v) { return std::inner_product(v, v + blocks, v, 0.f); };
+  const auto power = [blocks](const float* v) {
+    return std::inner_product(v, v + blocks, v, 0.f);
+  };
   float ratio = 0.f;
   for (int c = 0; c < 2; ++c) {
     const auto* e = bandE + c * celt_default_nb_ebands;
