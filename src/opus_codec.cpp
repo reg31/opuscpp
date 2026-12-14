@@ -9346,6 +9346,50 @@ inline void celt_fold_attack::align(celt_norm* X, int N, const celt_ener* bandE,
   }
 }
 
+static int celt_fold_anchor(const int* pulses, int band, int LM) {
+  while (band && pulses[band - 1] <= ((eband5ms[band] - eband5ms[band - 1]) << (LM + 3)))
+    --band;
+  return band;
+}
+
+static void celt_shape_fold_edge(celt_norm* X, int N, const celt_ener* bandE, int peak, const int* pulses, int LM) {
+  for (int c : {0, celt_default_nb_ebands}) {
+    const auto* e = bandE + c;
+    if (!(e[peak] > 4.f * (e[peak - 1] + e[peak + 1])))
+      return;
+  }
+  int bin = eband5ms[peak], donor = peak;
+  do {
+    const int anchor = celt_fold_anchor(pulses, donor, LM);
+    if (!anchor)
+      return;
+    bin += celt_lookup_fold_range(0, donor, anchor).begin - eband5ms[donor];
+    donor = celt_band_for_bin[bin];
+  } while (donor && !celt_band_has_pulse(LM, donor, pulses[donor]));
+
+  const int blocks = 1 << LM;
+  const int width = eband5ms[donor + 1] - eband5ms[donor];
+  if (width == 1)
+    return;
+  const auto power = [blocks](const float* v) { return std::inner_product(v, v + blocks, v, 0.f); };
+  float ratio = 0.f;
+  for (int c = 0; c < 2; ++c) {
+    const auto* e = bandE + c * celt_default_nb_ebands;
+    const auto* x = X + c * N;
+    const float source = power(x + bin * blocks);
+    const float target = power(x + eband5ms[peak] * blocks);
+    if (!(e[peak] > 4.f * e[donor] && source > .5f && target * (eband5ms[peak + 1] - eband5ms[peak]) < 1.f))
+      return;
+    ratio = std::max(ratio, target / source);
+  }
+  const float gain = std::max(.125f, std::sqrt(ratio));
+  for (auto* x : {X, X + N}) {
+    for (int k = 0; k < blocks; ++k)
+      x[bin * blocks + k] *= gain;
+    renormalise_vector(x + eband5ms[donor] * blocks, width * blocks, 1.f);
+  }
+}
+
 static void celt_shape_fold_sources(celt_norm* X, int N, const celt_ener* bandE, int codedBands, const int* pulses, celt_fold_attack& plan) {
   constexpr int upper = celt_default_nb_ebands - 1;
   constexpr int blocks = 8;
@@ -11136,11 +11180,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       attack.align(X, N, bandE, codedBands, intensity_split.coded, tf_res.data(), pulses.data());
   }
 
+  if (C == 2 && start == 0 && shortBlocks && codedBands > 0 && codedBands + 1 < end && intensity_split.coded < codedBands)
+    celt_shape_fold_edge(X, N, bandE, codedBands, pulses.data(), LM);
   if (C == 2 && start == 0 && !shortBlocks && spread_decision != 3 && codedBands + 1 < end) {
-    int anchor = 0;
-    for (int b = 0; b < codedBands; ++b)
-      if (pulses[b] > ((eband5ms[b + 1] - eband5ms[b]) << (LM + 3)))
-        anchor = b + 1;
+    const int anchor = celt_fold_anchor(pulses.data(), codedBands, LM);
     for (int i = std::max(codedBands, 1); i + 1 < end; ++i) {
       const int stop = std::max<int>(eband5ms[anchor], eband5ms[i + 1] - eband5ms[i]);
       const int donor = celt_band_for_bin[stop - 1];
@@ -11195,10 +11238,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     for (int i = std::max(codedBands, 1); i + 2 < end; ++i) {
       if (bandE[i] <= 8.f * std::max(bandE[i - 1], bandE[i + 1]) || bandE[i + 2] < .5f * bandE[i])
         continue;
-      int anchor = 1;
-      for (int b = 0; b < codedBands; ++b)
-        if (pulses[b] > ((eband5ms[b + 1] - eband5ms[b]) << (LM + 3)))
-          anchor = b + 1;
+      const int anchor = std::max(1, celt_fold_anchor(pulses.data(), codedBands, LM));
       const int length = (eband5ms[i + 1] - eband5ms[i]) << LM;
       const int begin = std::max(0, (eband5ms[anchor] << LM) - length);
       for (int b = celt_band_for_bin[begin >> LM]; b < codedBands && (eband5ms[b] << LM) < begin + length; ++b) {
