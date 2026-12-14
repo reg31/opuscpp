@@ -4817,13 +4817,15 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       reset_signal_bandwidth(celt_enc);
       clear_coarse_rd_successor(celt_enc);
     }
+    const bool suppress_noise = other_filter || st->voice_denoise || background.mix > 0.f ||
+                                st->voip_noise_confidence_Q7 >= voip_noise_confidence_apply_Q7;
     if (skip_celt_for_dtx || ec_tell(&enc) > 8 * nb_compr_bytes ||
         (ret = celt_encode_with_ec(celt_enc, celt_pcm.data(), frame_size, nullptr, nb_compr_bytes, &enc, st->mode == opus_mode_hybrid && allow_stereo_policy(st, frame_size) && st->stereo_recovery_frames > 0 && st->stereo_recovery_frames < 255, funding.reserved_bytes, funding.prefix_frac,
                                    st->mode == opus_mode_celt_only && st->vbr_constraint && body_bytes == nullptr &&
                                        8 * (max_data_bytes - 1) <= nominal_target_bits,
                                    st->channels == 1 && !st->silk_mode.useInBandFEC && !st->use_dtx &&
                                        st->lightweight_analysis_frames >= audio_preprocess_hold_frames && st->peak_signal_energy < 0.0004f,
-                                   HB_gain)) < 0) {
+                                   suppress_noise ? 1.f : HB_gain)) < 0) {
       reset_signal_bandwidth(celt_enc);
       clear_coarse_rd_successor(celt_enc);
       if (ret < 0)
@@ -9790,13 +9792,18 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         celt_limit_folded_attack(freq, bandLogE, st->previous_end, end, LM, false);
     }
   }
-  bool fund_upper_shape = false, flat_residual = false;
+  bool fund_upper_shape = false, flat_residual = false, stable_envelope = false;
   if (C == 1 && !silence && !isTransient && end == nbEBands && bandLogE[end - 1] >= 0.f) {
     if (!hybrid)
       fund_upper_shape = celt_track_wide_noise(*st, bandE, bandLogE, oldBandE, LM);
     const bool steady = !fund_upper_shape && celt_flat_residual(bandE, bandLogE, oldBandE, start);
-    st->flat_tail = static_cast<opus_uint8>(std::clamp(st->flat_tail + (steady ? 1 : -1) * (1 << LM), 0, 127));
-    flat_residual = steady && st->flat_tail >= 64;
+    if (!steady && hybrid && high_band_gain < 1.f) {
+      stable_envelope = true;
+      for (int i = start; i < end; ++i)
+        stable_envelope &= bandLogE[i] >= 0.f && std::fabs(bandLogE[i] - oldBandE[i]) <= .5f;
+    }
+    st->flat_tail = static_cast<opus_uint8>(std::clamp(st->flat_tail + (steady || stable_envelope ? 1 : -1) * (1 << LM), 0, 127));
+    flat_residual = (steady && st->flat_tail >= 64) || (stable_envelope && st->flat_tail == 127);
   } else {
     st->wide_noise = st->flat_tail = 0;
   }
@@ -11104,7 +11111,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       if (active)
         energy.target = hybrid_fine_tilt(info, N);
       if (folded) {
-        const float lift = -std::log2(high_band_gain);
+        const float lift = (stable_envelope ? -.5f : -1.f) * std::log2(high_band_gain);
         for (int i = codedBands; i < end; ++i)
           if (fine_quant[i])
             energy.target[i - start] = std::min(lift, .5f / (1 << fine_quant[i]));
