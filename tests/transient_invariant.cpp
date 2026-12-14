@@ -264,7 +264,45 @@ static bool check_fold_onset() {
   return true;
 }
 
+static bool check_folded_attack_levels() {
+  constexpr int first = kBands - 4;
+  for (int lm : {2, 3}) {
+    const int blocks = 1 << lm;
+    const int offset = eband5ms[first] * blocks;
+    std::array<float, 2 * kFrame> spectrum{};
+    std::array<float, 2 * kBands> levels{};
+    levels[first] = 1.f;
+    levels[kBands + first] = 3.f;
+    const auto original = levels;
+    for (int start : {-1, 0, blocks - 2, 1}) {
+      spectrum.fill(0.f);
+      if (start >= 0) {
+        for (int base : {offset, offset + blocks * celt_short_mdct_size}) {
+          spectrum[base + start] = .6f;
+          spectrum[base + start + 1] = .8f;
+        }
+      }
+      levels = original;
+      celt_limit_folded_attack(spectrum.data(), levels.data(), first, kBands, lm, true);
+      if (start != 1) {
+        if (levels != original)
+          return false;
+      } else if (levels[first] != 1.f || !(levels[kBands + first] >= 2.f && levels[kBands + first] < 3.f))
+        return false;
+    }
+    levels = original;
+    celt_limit_folded_attack(spectrum.data(), levels.data(), first, kBands, lm, false);
+    if (levels[first - 1] != 0.f || !(levels[first] < 1.f) || std::abs(levels[kBands + first] - levels[first] - 2.f) > 1e-6f)
+      return false;
+  }
+  return true;
+}
+
 int main() {
+  if (!check_folded_attack_levels()) {
+    std::fprintf(stderr, "folded attack level invariant failed\n");
+    return 1;
+  }
   if (!check_fold_onset()) {
     std::fprintf(stderr, "fold onset invariant failed\n");
     return 1;

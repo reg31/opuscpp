@@ -806,7 +806,7 @@ struct CeltEncoderInternal {
   bool vbr, constrained_vbr;
   opus_uint8 lsb_depth, loss_rate;
   bool prediction_disabled, stereo_policy_celt;
-  opus_uint8 stereo_coherence_Q8;
+  opus_uint8 stereo_coherence_Q8, previous_end;
   opus_uint32 rng;
   opus_uint16 prefilter_period;
   opus_uint8 high_z_tonal_Q7, consec_transient, lastCodedBands;
@@ -9437,6 +9437,40 @@ static auto hybrid_fine_tilt(const SILKInfo& info, int samples) noexcept {
   return tilt;
 }
 
+static void celt_limit_folded_attack(const celt_norm* X, celt_glog* logE, int first, int end, int LM, bool hybrid) {
+  const int blocks = 1 << LM;
+  const int n = blocks * celt_short_mdct_size;
+  std::array<float, 1 << celt_max_lm> power{};
+  for (int j = blocks * eband5ms[first]; j < blocks * eband5ms[end]; j += blocks)
+    for (int k = 0; k < blocks; ++k) {
+      const float l = X[j + k], r = X[n + j + k];
+      power[k] += l * l + r * r;
+    }
+  int pair = 1;
+  for (int k = 2; k < blocks; ++k)
+    if (power[k - 1] + power[k] > power[pair - 1] + power[pair])
+      pair = k;
+  if (pair == 1 || pair == blocks - 1)
+    return;
+  const float total = std::accumulate(power.begin(), power.begin() + blocks, 0.f);
+  const float concentrated = power[pair - 1] + power[pair];
+  if (!(concentrated > .97f * total))
+    return;
+  const float weight = std::min(1.f, (concentrated / total - .97f) * 50.f);
+  const float peak = std::max(power[pair - 1], power[pair]) / total;
+  const float limit = weight * (hybrid ? .25f * std::log2(peak * blocks) : .5f * LM - (1.f - peak));
+  for (int i = first; i < end; ++i) {
+    float& l = logE[i];
+    float& r = logE[celt_default_nb_ebands + i];
+    if (hybrid)
+      (l > r ? l : r) -= std::min(.5f * std::abs(l - r), limit);
+    else {
+      l -= limit;
+      r -= limit;
+    }
+  }
+}
+
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited, bool quiet_speech) {
   const int funded_rounding_frac = funded_bytes * 64 - funded_frac;
   if (funded_bytes != 0)
@@ -9684,6 +9718,12 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       upper = celt_upper_profile(bandLogE, oldBandE);
     maxDepth = dynalloc_analysis(st, bandLogE, bandLogE2, oldBandE, offsets.data(), isTransient, LM, effectiveBytes,
                                  &tot_boost, bandE, common_source && !second_mdct && LM > 0, freq, upper);
+    if (C == 2 && shortBlocks >= 4 && !second_mdct && !silence) {
+      if (preserve_hybrid_tf_time_support && bandLogE[start] > 0.f && bandLogE[start + nbEBands] > 0.f)
+        celt_limit_folded_attack(freq, bandLogE, start, end, LM, true);
+      else if (!hybrid && history_end > 0 && history_end < st->previous_end && st->previous_end < end)
+        celt_limit_folded_attack(freq, bandLogE, st->previous_end, end, LM, false);
+    }
   }
   bool fund_upper_shape = false, flat_residual = false;
   if (C == 1 && !silence && !hybrid && !isTransient && end == nbEBands && bandLogE[end - 1] >= 0.f) {
@@ -10953,6 +10993,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     restore_energy_stage();
   }
   const int hist_coded = (upper_exchange_applied && upper_exchange_stock_coded > 0) ? upper_exchange_stock_coded : codedBands;
+  st->previous_end = static_cast<opus_uint8>(end);
   st->lastCodedBands =
       static_cast<opus_uint8>(st->lastCodedBands ? std::clamp(hist_coded, st->lastCodedBands - 1, st->lastCodedBands + 1) : hist_coded);
 
@@ -11129,6 +11170,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
 static void celt_encoder_reset_state(CeltEncoderInternal* st) {
   static_assert(std::is_standard_layout_v<CeltEncoderInternal>);
   st->prefilter_history_valid = false;
+  st->previous_end = 0;
   zero_object_tail(*st, offsetof(CeltEncoderInternal, rng));
   zero_n_items(celt_storage(st), celt_encoder_storage_count(st->channels));
 
