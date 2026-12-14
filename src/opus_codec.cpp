@@ -3936,7 +3936,9 @@ struct voice_conditioning_coefficients {
 
   explicit voice_conditioning_coefficients(opus_int32 sample_rate)
       : lf_coef{pole(150.f, sample_rate)}, dc_coef{pole(5.f, sample_rate)}, mid_hp_coef{pole(300.f, sample_rate)}, mid_lp_coef{pole(3000.f, sample_rate)} {}
-  static opus_val32 pole(opus_val32 hz, opus_int32 sample_rate) { return 1.f - std::exp(-6.2831853f * hz / static_cast<opus_val32>(sample_rate)); }
+  static opus_val32 pole(opus_val32 hz, opus_int32 sample_rate) {
+    return 1.f - std::exp(-6.2831853f * hz / static_cast<opus_val32>(sample_rate));
+  }
 };
 
 static void update_voice_conditioning(voice_conditioning_channel& state, const opus_res* pcm, int frame_size, int stride, opus_int32 sample_rate, const voice_conditioning_coefficients& coefficients) {
