@@ -4824,7 +4824,8 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
                                    st->mode == opus_mode_celt_only && st->vbr_constraint && body_bytes == nullptr &&
                                        8 * (max_data_bytes - 1) <= nominal_target_bits,
                                    st->channels == 1 && !st->silk_mode.useInBandFEC && !st->use_dtx &&
-                                       st->lightweight_analysis_frames >= audio_preprocess_hold_frames && st->peak_signal_energy < 0.0004f, HB_gain)) < 0) {
+                                       st->lightweight_analysis_frames >= audio_preprocess_hold_frames && st->peak_signal_energy < 0.0004f,
+                                   HB_gain)) < 0) {
       reset_signal_bandwidth(celt_enc);
       clear_coarse_rd_successor(celt_enc);
       if (ret < 0)
