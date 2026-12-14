@@ -812,7 +812,7 @@ struct CeltEncoderInternal {
   opus_uint8 high_z_tonal_Q7, consec_transient, lastCodedBands;
   bool lowrate_refinement, content_vbr;
   opus_uint8 coarse_rd_succ_lm = 0, coarse_rd_succ_end = 0, coarse_rd_succ_c = 0;
-  opus_uint8 wide_noise = 0, flat_tail = 0, previous_end = 0, prefilter_tap = 0, paired_tone_hold = 0;
+  opus_uint8 wide_noise = 0, flat_tail = 0, previous_end = 0, prefilter_tap = 0, tone_hold = 0;
   opus_val32 delayedIntra, prefilter_gain;
   SILKInfo silk_info;
   hybrid_bands fine_offset;
@@ -8851,11 +8851,11 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
     }
     st->prefilter_period = std::max<opus_uint16>(st->prefilter_period, 15);
   }
-  const int tap = pf_on && st->paired_tone_hold && CC == 2 && st->stream_channels == 2 &&
+  const int tap = pf_on && st->tone_hold && CC == 2 && st->stream_channels == 2 &&
                           st->packet_vbr && !st->loss_rate && (!st->vbr || st->constrained_vbr)
                       ? 2
                       : 0;
-  if (tap && qg < 6) {
+  if (tap && qg < 6 && input_abs_sum[0] > 0.f && input_abs_sum[1] > 0.f) {
     double now = 0, past = 0;
     for (int c = 0; c < CC; ++c) {
       const auto sample = [&](int j) -> double {
@@ -9655,7 +9655,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
     const bool prefilter_history_valid = st->prefilter_history_valid;
     if (!prefilter_history_valid || silence)
-      st->peak_hold = st->paired_tone_hold = 0;
+      st->peak_hold = st->tone_hold = 0;
     prefilter = celt_encode_prefilter(st, in, prefilter_mem, enc, N, nbAvailableBytes, total_bits, tell, silence, tone_frequency,
                                       toneishness, tf_estimate, input_metrics.abs_sum, freq);
     st->prefilter_history_valid = true;
@@ -9975,10 +9975,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const auto stereo_power = [&](int b) {
     return bandE[b] * bandE[b] + bandE[nbEBands + b] * bandE[nbEBands + b];
   };
-  const bool paired_tone = shared_stereo && st->packet_vbr && !st->loss_rate && !silence && !isTransient &&
-                           (hybrid || !st->vbr || st->constrained_vbr) &&
-                           celt_folded_stereo_tone(X, bandE, N, LM, start, end, st->lastCodedBands);
-  st->paired_tone_hold = paired_tone ? 2 : static_cast<opus_uint8>(std::max(0, st->paired_tone_hold - 1));
+  const bool can_track_tone = st->packet_vbr && !st->loss_rate && !silence && !isTransient &&
+                              (hybrid || !st->vbr || st->constrained_vbr);
+  const bool paired_tone = shared_stereo && can_track_tone && celt_folded_stereo_tone(X, bandE, N, LM, start, end, st->lastCodedBands);
+  st->tone_hold = paired_tone ? 2 : static_cast<opus_uint8>(std::max(0, st->tone_hold - 1));
   float energy_prediction = 0;
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
     attack.paired_band = -1;
@@ -11072,6 +11072,18 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       break;
     round0_coded = codedBands;
     restore_energy_stage();
+  }
+  if ((empty_channel[0] || empty_channel[1]) && can_track_tone && !hybrid && st->lastCodedBands) {
+    const int channel = empty_channel[0] ? 1 : 0;
+    const auto* e = bandE + channel * nbEBands;
+    const int i = static_cast<int>(std::max_element(e, e + end) - e);
+    if (i >= st->lastCodedBands && i + 1 < end && !celt_band_has_pulse(LM, i, pulses[i]) &&
+        eband5ms[st->lastCodedBands] >= 2 * (eband5ms[i + 1] - eband5ms[i]) &&
+        e[i] > 4.f * (e[i - 1] + e[i + 1])) {
+      const auto* v = X + channel * N;
+      if (std::any_of(v + (eband5ms[i] << LM), v + (eband5ms[i + 1] << LM), [](float a) { return std::abs(a) >= .5f; }))
+        st->tone_hold = 1;
+    }
   }
   const int hist_coded = (upper_exchange_applied && upper_exchange_stock_coded > 0) ? upper_exchange_stock_coded : codedBands;
   st->previous_end = static_cast<opus_uint8>(end);
