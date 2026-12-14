@@ -901,7 +901,7 @@ struct funded_lbrr_packet final {
 
 static int hybrid_celt_funding_reserve(int LM, int channels, int end, int nominal_bits) noexcept;
 
-static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0, bool caller_limited = false, bool quiet_speech = false);
+static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0, bool caller_limited = false, bool quiet_speech = false, float high_band_gain = 1.f);
 static void celt_encoder_reset_state(CeltEncoderInternal* st);
 static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec,
                                opus_int16* pcm16 = nullptr, bool accumulate = false);
@@ -4824,7 +4824,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
                                    st->mode == opus_mode_celt_only && st->vbr_constraint && body_bytes == nullptr &&
                                        8 * (max_data_bytes - 1) <= nominal_target_bits,
                                    st->channels == 1 && !st->silk_mode.useInBandFEC && !st->use_dtx &&
-                                       st->lightweight_analysis_frames >= audio_preprocess_hold_frames && st->peak_signal_energy < 0.0004f)) < 0) {
+                                       st->lightweight_analysis_frames >= audio_preprocess_hold_frames && st->peak_signal_energy < 0.0004f, HB_gain)) < 0) {
       reset_signal_bandwidth(celt_enc);
       clear_coarse_rd_successor(celt_enc);
       if (ret < 0)
@@ -7731,7 +7731,7 @@ static bool celt_band_has_pulse(int LM, int band, int q3) noexcept {
   return q3 > 0 && celt_pulse_index(cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + band], q3) > 0;
 }
 
-static bool celt_flat_residual(const celt_ener* energy, const celt_glog* log_energy, const celt_glog* previous) noexcept {
+static bool celt_flat_residual(const celt_ener* energy, const celt_glog* log_energy, const celt_glog* previous, int start_band) noexcept {
   constexpr int end = celt_default_nb_ebands;
   constexpr int first = end / 2 + 2;
   static constexpr auto inverse_width = [] consteval {
@@ -7742,14 +7742,15 @@ static bool celt_flat_residual(const celt_ener* energy, const celt_glog* log_ene
   }();
   float low = std::numeric_limits<float>::max(), high = 0.f, drift = 0.f;
   for (int b = first; b < end; ++b) {
-    if (log_energy[b] < -2.f || previous[b] < -2.f)
+    if (b >= start_band && (log_energy[b] < -2.f || previous[b] < -2.f))
       return false;
     const float power = energy[b] * energy[b] * inverse_width[b - first];
     low = std::min(low, power);
     high = std::max(high, power);
-    drift += std::fabs(log_energy[b] - previous[b]);
+    if (b >= start_band)
+      drift += std::fabs(log_energy[b] - previous[b]);
   }
-  if (!(high < 4.f * low && drift < .75f * (end - first)))
+  if (!(high < 4.f * low && drift < .75f * (end - std::max(first, start_band))))
     return false;
   constexpr int start = first / 3;
   float body = 0.f;
@@ -9466,7 +9467,7 @@ static void celt_limit_folded_attack(const celt_norm* X, celt_glog* logE, int fi
   }
 }
 
-static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited, bool quiet_speech) {
+static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited, bool quiet_speech, float high_band_gain) {
   const int funded_rounding_frac = funded_bytes * 64 - funded_frac;
   if (funded_bytes != 0)
     enc->nbits_total -= static_cast<opus_uint32>(funded_bytes * 8);
@@ -9721,9 +9722,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
   }
   bool fund_upper_shape = false, flat_residual = false;
-  if (C == 1 && !silence && !hybrid && !isTransient && end == nbEBands && bandLogE[end - 1] >= 0.f) {
-    fund_upper_shape = celt_track_wide_noise(*st, bandE, bandLogE, oldBandE, LM);
-    const bool steady = !fund_upper_shape && celt_flat_residual(bandE, bandLogE, oldBandE);
+  if (C == 1 && !silence && !isTransient && end == nbEBands && bandLogE[end - 1] >= 0.f) {
+    if (!hybrid)
+      fund_upper_shape = celt_track_wide_noise(*st, bandE, bandLogE, oldBandE, LM);
+    const bool steady = !fund_upper_shape && celt_flat_residual(bandE, bandLogE, oldBandE, start);
     st->flat_tail = static_cast<opus_uint8>(std::clamp(st->flat_tail + (steady ? 1 : -1) * (1 << LM), 0, 127));
     flat_residual = steady && st->flat_tail >= 64;
   } else {
@@ -10321,7 +10323,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       offsets[fold_anchor] += fold_boost;
       offsets[fold_donor] -= fold_boost - 1;
     }
-    if (flat_residual || (fund_upper_shape && tf_estimate == 0.f && !offsets[end - 1])) {
+    if ((!hybrid && flat_residual) || (fund_upper_shape && tf_estimate == 0.f && !offsets[end - 1])) {
       const int steps = celt_upper_shape_steps(LM, effectiveBytes * 64 - static_cast<int>(ec_tell_frac(enc)) - tot_boost, flat_residual);
       if (steps && flat_residual) {
         const std::array minimum{3, steps - 2, steps - 2, steps};
@@ -10998,10 +11000,17 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   if (start == hybrid_first_band && end > start && C == 1 && CC == 1 && !silence && signal_bw_main) {
     const auto& info = st->silk_info;
     const bool active = info.peak > .0004f && (info.smoothing.amount > 0.f || info.previous.amount > 0.f);
-    if (active || energy.offset != hybrid_bands{}) {
+    const bool folded = !active && flat_residual && codedBands == start + 1 && high_band_gain > 0.f && high_band_gain < 1.f;
+    if (active || folded || energy.offset != hybrid_bands{}) {
       tilt = &energy;
       if (active)
         energy.target = hybrid_fine_tilt(info, N);
+      if (folded) {
+        const float lift = -std::log2(high_band_gain);
+        for (int i = codedBands; i < end; ++i)
+          if (fine_quant[i])
+            energy.target[i - start] = std::min(lift, .5f / (1 << fine_quant[i]));
+      }
       for (int i = start; i < end; ++i) {
         float& offset = energy.offset[i - start];
         const float old = energy_stage_old[i];
