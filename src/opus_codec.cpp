@@ -8852,7 +8852,9 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
     st->prefilter_period = std::max<opus_uint16>(st->prefilter_period, 15);
   }
   const int tap = pf_on && st->paired_tone_hold && CC == 2 && st->stream_channels == 2 &&
-                  st->packet_vbr && !st->loss_rate && (!st->vbr || st->constrained_vbr) ? 2 : 0;
+                          st->packet_vbr && !st->loss_rate && (!st->vbr || st->constrained_vbr)
+                      ? 2
+                      : 0;
   if (tap && qg < 6) {
     double now = 0, past = 0;
     for (int c = 0; c < CC; ++c) {
