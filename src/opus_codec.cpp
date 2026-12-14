@@ -5995,7 +5995,7 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
         out[position + 2] = quad.third;
         out[position + 3] = quad.last;
         return static_cast<opus_val32>(yy + first * first + quad.second * quad.second +
-                                         quad.third * quad.third + quad.last * quad.last);
+                                       quad.third * quad.third + quad.last * quad.last);
       }
       const int k0 = k;
       while (row[k] > index)
