@@ -226,6 +226,35 @@ static bool check_upper_stereo() {
   return classify() == profile::ordinary;
 }
 
+static bool check_indirect_stereo_fold() {
+  std::array<celt_norm, 2 * kFrame> shape{};
+  std::array<celt_ener, 2 * kBands> energy{};
+  std::array<int, kBands> bits{};
+  celt_intensity_split split{shape.data(), energy.data(), 0, nullptr};
+  const auto boundary = [&](bool transient = true) {
+    return celt_fold_intensity(split, 0, kBands, 3, 16, bits.data(), 12, transient);
+  };
+  bits[10] = bits[11] = 400;
+  bits[14] = 800;
+  shape[96] = shape[112] = 1.f;
+  shape[kFrame + 96] = shape[kFrame + 112] = -1.f;
+  energy[11] = 1.5f;
+  energy[12] = 1.f;
+  energy[kBands + 18] = 2.f;
+  if (boundary() != 10 || boundary(false) != 12)
+    return false;
+  bits[12] = 128;
+  if (boundary() != 12)
+    return false;
+  bits[12] = 0;
+  energy[kBands + 18] = 1.25f;
+  if (boundary() != 12)
+    return false;
+  energy[kBands + 18] = 2.f;
+  shape[kFrame + 96] = 1.f;
+  return boundary() == 12;
+}
+
 static bool check_fold_onset() {
   constexpr int blocks = 8;
   std::array<float, 2 * kFrame> spectrum{};
@@ -315,6 +344,10 @@ bool check_short_block_coverage() {
 }
 
 int main() {
+  if (!check_indirect_stereo_fold()) {
+    std::fprintf(stderr, "indirect stereo fold invariant failed\n");
+    return 1;
+  }
   if (!check_short_block_coverage()) {
     std::fprintf(stderr, "short block coverage invariant failed\n");
     return 1;
