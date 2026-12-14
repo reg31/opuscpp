@@ -14459,13 +14459,17 @@ static inline int celt_base_fine_bits(int band, int bits, int C, int LM, int int
 OPUSCPP_COLD_NOINLINE static int celt_fold_intensity(const celt_intensity_split& split, int start, int end, int LM, int coded, const int* bits, int intensity, bool transient) {
   const auto* X = split.X;
   const int reach = eband5ms[start] + eband5ms[end] - eband5ms[end - 1];
-  const auto funded = [&](int i) { return bits[i] > ((eband5ms[i + 1] - eband5ms[i]) << (LM + 3)); };
+  const auto funded = [&](int i) {
+    return bits[i] > ((eband5ms[i + 1] - eband5ms[i]) << (LM + 3));
+  };
   for (int depth = coded; eband5ms[depth] > reach; --depth) {
     if (!funded(depth - 1))
       continue;
     if (!transient || intensity >= depth || bits[intensity] != 0 || !funded(intensity - 1))
       return intensity;
-    const auto peak = [&](int i) { return std::max(split.energy[i], split.energy[celt_default_nb_ebands + i]); };
+    const auto peak = [&](int i) {
+      return std::max(split.energy[i], split.energy[celt_default_nb_ebands + i]);
+    };
     for (int i = coded; i < end; ++i) {
       if (!(peak(i) > std::max(peak(intensity), peak(intensity - 1))) || celt_lookup_fold_range(start, i, depth).first_band > intensity)
         continue;
