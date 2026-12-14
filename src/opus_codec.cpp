@@ -5873,7 +5873,7 @@ static constexpr auto celt_pvq_u_fast_rows_storage = [] {
 static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) noexcept -> opus_val32 {
   opus_uint32 yy = 0;
   int position = 0;
-  while (n > 3) {
+  while (n > 4) {
     opus_uint32 p, q;
     const int k0 = k;
     int sign;
@@ -5887,7 +5887,7 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
         const auto value = static_cast<opus_int16>((k1 - k + sign) ^ sign);
         out[position++] = value;
         yy += static_cast<opus_uint32>(value * value);
-      } while (--n > 3 && (n <= 8 || k >= n));
+      } while (--n > 4 && (n <= 8 || k >= n));
       index = opuscpp_simd::pvq_index(key);
       continue;
 #else
@@ -5911,7 +5911,7 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
       }
 #endif
     } else {
-      const int limit = std::max(3, k);
+      const int limit = std::max(4, k);
       const auto* lower = celt_pvq_row(static_cast<unsigned>(k)) + n;
       const auto* upper = celt_pvq_row(static_cast<unsigned>(k + 1)) + n;
       p = *lower;
@@ -5937,7 +5937,7 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
     yy += static_cast<opus_uint32>(value * value);
     --n;
   }
-  if (n == 3) {
+  if (n >= 3) {
     struct Tail {
       opus_uint8 pulses;
       opus_int8 second, last;
@@ -5962,6 +5962,49 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
       }
       return table;
     }();
+    if (n == 4) {
+      struct Tail4 {
+        opus_uint8 pulses;
+        opus_int8 second, third, last;
+      };
+      static constexpr auto quads = [] consteval {
+        constexpr int limit = 7;
+        constexpr auto row4 = celt_pvq_row(4);
+        constexpr auto row3 = celt_pvq_row(3);
+        std::array<Tail4, row4[limit + 1]> table{};
+        for (int j = 0; j <= limit; ++j) {
+          for (auto i = row4[j]; i < row4[j + 1]; ++i) {
+            const auto rank = i - row4[j];
+            const bool minus = rank >= row3[j + 1];
+            const auto v = tails[rank - (minus ? row3[j + 1] : 0)];
+            const int second = j - v.pulses;
+            table[i] = {static_cast<opus_uint8>(j), static_cast<opus_int8>(minus ? -second : second), v.second, v.last};
+          }
+        }
+        return table;
+      }();
+      const auto* row = celt_pvq_row(4);
+      const auto threshold = row[k + 1];
+      const int sign = -(index >= threshold);
+      index -= threshold & sign;
+      if (index < quads.size()) {
+        const auto quad = quads[index];
+        const int first = (k - quad.pulses + sign) ^ sign;
+        out[position] = static_cast<opus_int16>(first);
+        out[position + 1] = quad.second;
+        out[position + 2] = quad.third;
+        out[position + 3] = quad.last;
+        return static_cast<opus_val32>(yy + first * first + quad.second * quad.second +
+                                         quad.third * quad.third + quad.last * quad.last);
+      }
+      const int k0 = k;
+      while (row[k] > index)
+        --k;
+      index -= row[k];
+      const int first = (k0 - k + sign) ^ sign;
+      out[position++] = static_cast<opus_int16>(first);
+      yy += static_cast<opus_uint32>(first * first);
+    }
     const auto* row = celt_pvq_row(3);
     const auto threshold = row[k + 1];
     const int sign = -(index >= threshold);
@@ -5974,9 +6017,22 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
       out[position + 2] = tail.last;
       return static_cast<opus_val32>(yy + first * first + tail.energy);
     }
+    static constexpr auto pulse_floor = [] consteval {
+      constexpr auto boundaries = celt_pvq_row(3);
+      constexpr auto limit = celt_pvq_fast_row_max_columns[3];
+      static_assert(boundaries[16] == tails.size() && boundaries[17] - boundaries[16] >= 64);
+      std::array<opus_uint8, (boundaries[limit] + 63) / 64> table{};
+      unsigned j = 0;
+      for (unsigned i = 0; i < table.size(); ++i) {
+        while (boundaries[j + 1] <= i * 64)
+          ++j;
+        table[i] = static_cast<opus_uint8>(j);
+      }
+      return table;
+    }();
     const int k0 = k;
-    while (row[k] > index)
-      --k;
+    const int lower = pulse_floor[index >> 6];
+    k = lower + (row[lower + 1] <= index);
     index -= row[k];
     const int first = (k0 - k + sign) ^ sign;
     out[position++] = static_cast<opus_int16>(first);
