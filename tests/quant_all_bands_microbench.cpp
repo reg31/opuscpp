@@ -76,18 +76,30 @@ void check_three_dimensions() {
 }
 
 void check_rotation_coefficients() {
-  for (int n = 4; n <= 32; n += 4) {
-    for (int k = 1; 2 * k < n; ++k) {
+  std::array<bool, celt_max_band_samples + 1> seen{};
+  int count = 0;
+  for (int i = 0; i < static_cast<int>(cache_index50.size()); ++i) {
+    if (cache_index50[i] < 0)
+      continue;
+    const int band = i % celt_default_nb_ebands;
+    const int n = ((eband5ms[band + 1] - eband5ms[band]) << (i / celt_default_nb_ebands)) >> 1;
+    if (std::exchange(seen[n], true))
+      continue;
+    for (int q = 1; q <= cache_bits50[cache_index50[i]]; ++q) {
+      const int k = celt_pulses_for_index(q);
+      if (2 * k >= n)
+        continue;
       for (int spread = 1; spread <= 3; ++spread) {
-        celt_rotation_cache cache{};
-        std::array<float, 32> values{};
-        exp_rotation(values.data(), n, 1, 1, k, spread, &cache);
+        const auto [c, s] = celt_rotation_pair(n, k, spread, true);
         const auto angle = celt_rotation_angle(n, k, spread);
-        if (cache.c != static_cast<float>(std::cos(angle)) || cache.s != static_cast<float>(std::sin(angle)))
+        if (c != static_cast<float>(std::cos(angle)) || s != static_cast<float>(std::sin(angle)))
           throw std::runtime_error("CELT rotation coefficient mismatch");
+        ++count;
       }
     }
   }
+  if (count != 324)
+    throw std::runtime_error("CELT rotation coverage mismatch");
 }
 
 void check_cwrs_roundtrip() {
