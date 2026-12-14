@@ -8347,15 +8347,13 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
         continue;
       }
       int last = 0;
-      celt_glog offset, tmp;
-      celt_glog* f;
       auto* bandLogE3 = &bandLogE2[c * nbEBands];
       if (LM == 0) {
         for (i = 0; i < std::min(8, end); i++) {
           bandLogE3[i] = std::max(bandLogE2[c * nbEBands + i], oldBandE[c * nbEBands + i]);
         }
       }
-      f = follower.data() + c * nbEBands;
+      auto* const f = follower.data() + c * nbEBands;
       f[0] = bandLogE3[0];
       for (i = 1; i < end; i++) {
         if (bandLogE3[i] > bandLogE3[i - 1] + (.5f)) {
@@ -8366,16 +8364,15 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
       for (i = last - 1; i >= 0; i--) {
         f[i] = std::min(f[i], std::min(f[i + 1] + (2.f), bandLogE3[i]));
       }
-      offset = (1.f);
       for (i = 2; i < end - 2; i++) {
-        f[i] = std::max(f[i], median_of_5(&bandLogE3[i - 2]) - offset);
+        f[i] = std::max(f[i], median_of_5(&bandLogE3[i - 2]) - 1.f);
       }
-      tmp = median_of_3(&bandLogE3[0]) - offset;
-      f[0] = std::max(f[0], tmp);
-      f[1] = std::max(f[1], tmp);
-      tmp = median_of_3(&bandLogE3[end - 3]) - offset;
-      f[end - 2] = std::max(f[end - 2], tmp);
-      f[end - 1] = std::max(f[end - 1], tmp);
+      const celt_glog head = median_of_3(&bandLogE3[0]) - 1.f;
+      f[0] = std::max(f[0], head);
+      f[1] = std::max(f[1], head);
+      const celt_glog tail = median_of_3(&bandLogE3[end - 3]) - 1.f;
+      f[end - 2] = std::max(f[end - 2], tail);
+      f[end - 1] = std::max(f[end - 1], tail);
       for (i = 0; i < end; i++) {
         f[i] = std::max(f[i], noise_floor[i]);
       }
@@ -15261,7 +15258,7 @@ static void silk_decode_frame(silk_decoder_state* psDec, ec_dec* psRangeDec, opu
   psDec->lagPrev = psDecCtrl.pitchL[psDec->nb_subfr - 1];
 }
 
-static void silk_decoder_set_fs(silk_decoder_state* psDec, int fs_kHz, opus_int32 fs_API_Hz, bool InitializeResampler = true) {
+static void silk_decoder_set_fs(silk_decoder_state* psDec, int fs_kHz, opus_int32 fs_API_Hz, bool InitializeResampler) {
   psDec->subfr_length = 5 * fs_kHz;
   psDec->frame_length = psDec->nb_subfr * psDec->subfr_length;
   if (psDec->fs_kHz != fs_kHz) {
@@ -19513,14 +19510,12 @@ static bool silk_limit_pre_attack_gain(const silk_encoder_state& state, silk_enc
 static void silk_process_gains_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_control_FLP* psEncCtrl, int condCoding, opus_int32 (&pGains_Q16)[4], unsigned empty_subframes, const float* samples) {
   const bool pre_attack = silk_limit_pre_attack_gain(psEnc->sCmn, *psEncCtrl, samples);
   silk_shape_state_FLP* psShapeSt = &psEnc->sShape;
-  int k;
-  float InvMaxSqrVal, gain;
   const float s = psEnc->sCmn.indices.signalType == 2 ? 1.0f - 0.5f * silk_sigmoid(0.25f * (psEncCtrl->LTPredCodGain - 12.0f)) : 1.0f;
-  InvMaxSqrVal = (std::pow(2.0f, 0.33f * (21.0f - psEnc->sCmn.SNR_dB_Q7 * (1 / 128.0f))) / psEnc->sCmn.subfr_length);
-  for (k = 0; k < psEnc->sCmn.nb_subfr; k++) {
+  const float InvMaxSqrVal = (std::pow(2.0f, 0.33f * (21.0f - psEnc->sCmn.SNR_dB_Q7 * (1 / 128.0f))) / psEnc->sCmn.subfr_length);
+  for (int k = 0; k < psEnc->sCmn.nb_subfr; k++) {
     if (psEnc->sCmn.indices.signalType == 2)
       psEncCtrl->Gains[k] *= s;
-    gain = std::sqrt(psEncCtrl->Gains[k] * psEncCtrl->Gains[k] + psEncCtrl->ResNrg[k] * InvMaxSqrVal);
+    const float gain = std::sqrt(psEncCtrl->Gains[k] * psEncCtrl->Gains[k] + psEncCtrl->ResNrg[k] * InvMaxSqrVal);
     psEncCtrl->Gains[k] = std::min(gain, 32767.0f);
     psEncCtrl->GainsUnq_Q16[k] = pGains_Q16[k] = static_cast<opus_int32>(psEncCtrl->Gains[k] * 65536.0f);
   }
