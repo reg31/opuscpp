@@ -17741,28 +17741,27 @@ static int silk_interpolate_eight_avx2(opus_int16* out, const opus_int16* input,
     }
     return result;
   }();
+  const auto dot = [](const auto& samples, const auto& weights) {
+    auto sum = _mm256_setzero_si256();
+    for (int pair = 0; pair < 4; ++pair) {
+      const auto coeffs = _mm256_set1_epi32(std::bit_cast<opus_int32>(std::array{weights[2 * pair], weights[2 * pair + 1]}));
+      sum = _mm256_add_epi32(sum, _mm256_madd_epi16(samples(pair), coeffs));
+    }
+    const auto rounded = _mm256_srai_epi32(_mm256_add_epi32(_mm256_srai_epi32(sum, 14), _mm256_set1_epi32(1)), 1);
+    return _mm_packs_epi32(_mm256_castsi256_si128(rounded), _mm256_extracti128_si256(rounded, 1));
+  };
   int i = 0;
   for (; i + 8 <= count; i += 8) {
     __m128i a, b, c;
     if constexpr (AdvanceThird) {
-      const auto dot = [](const opus_int16* window, const auto& weights) {
-        auto sum = _mm256_setzero_si256();
-        for (int pair = 0; pair < 4; ++pair) {
-          const auto samples = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(window + 2 * pair));
-          const auto coeffs = _mm256_set1_epi32(std::bit_cast<opus_int32>(std::array{weights[2 * pair], weights[2 * pair + 1]}));
-          sum = _mm256_add_epi32(sum, _mm256_madd_epi16(samples, coeffs));
-        }
-        const auto rounded = _mm256_srai_epi32(_mm256_add_epi32(_mm256_srai_epi32(sum, 14), _mm256_set1_epi32(1)), 1);
-        return _mm_packs_epi32(_mm256_castsi256_si128(rounded), _mm256_extracti128_si256(rounded, 1));
+      const auto at = [](const opus_int16* window) {
+        return [window](int pair) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(window + 2 * pair)); };
       };
       const auto* window = input + 2 * i;
-      a = dot(window, silk_resampler_frac_FIR_packed[0]);
-      b = dot(window, silk_resampler_frac_FIR_packed[8]);
-      c = dot(window + 1, silk_resampler_frac_FIR_packed[4]);
+      a = dot(at(window), silk_resampler_frac_FIR_packed[0]);
+      b = dot(at(window), silk_resampler_frac_FIR_packed[8]);
+      c = dot(at(window + 1), silk_resampler_frac_FIR_packed[4]);
     } else {
-      struct SamplePairs {
-        __m256i lanes[4];
-      };
       alignas(32) static constexpr auto pair_masks = [] {
         std::array<std::array<unsigned char, 32>, 4> result{};
         for (int pair = 0; pair < 4; ++pair) {
@@ -17780,29 +17779,21 @@ static int silk_interpolate_eight_avx2(opus_int16* out, const opus_int16* input,
         }
         return result;
       }();
-      const auto dot_pairs = [](const SamplePairs& sample_pairs, const auto& weights) {
-        auto sum = _mm256_setzero_si256();
-        for (int pair = 0; pair < 4; ++pair) {
-          const auto coeffs = _mm256_set1_epi32(std::bit_cast<opus_int32>(std::array{weights[2 * pair], weights[2 * pair + 1]}));
-          sum = _mm256_add_epi32(sum, _mm256_madd_epi16(sample_pairs.lanes[pair], coeffs));
-        }
-        const auto rounded = _mm256_srai_epi32(_mm256_add_epi32(_mm256_srai_epi32(sum, 14), _mm256_set1_epi32(1)), 1);
-        return _mm_packs_epi32(_mm256_castsi256_si128(rounded), _mm256_extracti128_si256(rounded, 1));
-      };
       const auto* window = input + i;
       const auto v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(window));
       const auto v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(window + 4));
       const auto v2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(window + 7));
       const auto base0 = _mm256_set_m128i(v1, v0);
       const auto base1 = _mm256_set_m128i(v2, v1);
-      SamplePairs primary{};
+      __m256i primary[4];
       for (int pair = 0; pair < 4; ++pair) {
         const auto mask = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pair_masks[pair].data()));
-        primary.lanes[pair] = _mm256_shuffle_epi8(pair < 2 ? base0 : base1, mask);
+        primary[pair] = _mm256_shuffle_epi8(pair < 2 ? base0 : base1, mask);
       }
-      a = dot_pairs(primary, silk_resampler_frac_FIR_packed[0]);
-      b = dot_pairs(primary, silk_resampler_frac_FIR_packed[4]);
-      c = dot_pairs(primary, silk_resampler_frac_FIR_packed[8]);
+      const auto lanes = [&primary](int pair) { return primary[pair]; };
+      a = dot(lanes, silk_resampler_frac_FIR_packed[0]);
+      b = dot(lanes, silk_resampler_frac_FIR_packed[4]);
+      c = dot(lanes, silk_resampler_frac_FIR_packed[8]);
     }
     const auto store = [&]<int Block>() {
       const auto permute = [&](auto values, int phase) {
