@@ -5338,12 +5338,15 @@ static void anti_collapse(celt_norm* X_, unsigned char* collapse_masks, int LM, 
   for (int i = start; i < end; i++) {
     const int band_start = eband5ms[i];
     const int N0 = eband5ms[i + 1] - band_start;
-    const int depth = celt_udiv(1 + pulses[i], N0) >> LM;
-    const opus_val16 thresh = depth < static_cast<int>(celt_anti_collapse_thresh_by_depth.size())
-                                  ? celt_anti_collapse_thresh_by_depth[static_cast<std::size_t>(depth)]
-                                  : .5f * static_cast<float>(std::exp(0.6931471805599453094 * (-.125f * depth)));
-    const opus_val16 sqrt_1 = 1.f / static_cast<float>(std::sqrt(N0 << LM));
     for (int c = 0; c < C; ++c) {
+      auto missing = block_mask & ~static_cast<opus_uint32>(collapse_masks[i * C + c]);
+      if (missing == 0)
+        continue;
+      const int depth = celt_udiv(1 + pulses[i], N0) >> LM;
+      const opus_val16 thresh = depth < static_cast<int>(celt_anti_collapse_thresh_by_depth.size())
+                                    ? celt_anti_collapse_thresh_by_depth[static_cast<std::size_t>(depth)]
+                                    : .5f * static_cast<float>(std::exp(0.6931471805599453094 * (-.125f * depth)));
+      const opus_val16 sqrt_1 = 1.f / static_cast<float>(std::sqrt(N0 << LM));
       const int log_offset = c * nbEBands + i;
       celt_glog prev1 = prev1logE[log_offset], prev2 = prev2logE[log_offset];
       if (C == 1) {
@@ -5357,17 +5360,14 @@ static void anti_collapse(celt_norm* X_, unsigned char* collapse_masks, int LM, 
       }
       r = std::min(thresh, r) * sqrt_1;
       celt_norm* X = X_ + c * size + (band_start << LM);
-      auto missing = block_mask & ~static_cast<opus_uint32>(collapse_masks[i * C + c]);
-      if (missing != 0) {
-        for (; missing != 0; missing &= missing - 1) {
-          const int k = std::countr_zero(missing);
-          for (int j = 0; j < N0; j++) {
-            seed = celt_lcg_rand(seed);
-            X[(j << LM) + k] = (seed & 0x8000 ? r : -r);
-          }
+      for (; missing != 0; missing &= missing - 1) {
+        const int k = std::countr_zero(missing);
+        for (int j = 0; j < N0; j++) {
+          seed = celt_lcg_rand(seed);
+          X[(j << LM) + k] = (seed & 0x8000 ? r : -r);
         }
-        renormalise_vector(X, N0 << LM, 1.0f);
       }
+      renormalise_vector(X, N0 << LM, 1.0f);
     }
   }
 }
