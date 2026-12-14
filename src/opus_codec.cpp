@@ -673,8 +673,22 @@ struct kiss_twiddle_cpx {
   float i;
 };
 
+struct voice_smoothing {
+  float amount, target;
+};
+
+constexpr int hybrid_first_band = 17;
+using hybrid_bands = std::array<float, celt_default_nb_ebands - hybrid_first_band>;
+
+struct hybrid_energy {
+  hybrid_bands target;
+  hybrid_bands& offset;
+};
+
 struct SILKInfo {
   int offset, bitrateBps, actualSilkBps, signalType;
+  voice_smoothing smoothing, previous;
+  float peak;
 };
 
 constexpr celt_glog signal_bw_retained_margin = 0.7924812436103821f;
@@ -801,6 +815,7 @@ struct CeltEncoderInternal {
   opus_uint8 wide_noise = 0, flat_tail = 0;
   opus_val32 delayedIntra, prefilter_gain;
   SILKInfo silk_info;
+  hybrid_bands fine_offset;
   opus_val32 preemph_memE[2];
   opus_int32 vbr_reservoir, vbr_drift, vbr_offset, vbr_count;
   float vbr_drift_resid;
@@ -4585,10 +4600,14 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   if (st->voice_denoise != nullptr && !denoise_handled) {
     apply_voice_denoise(st, frame_pcm.data(), frame_size, metrics, false);
   }
+  voice_smoothing smoothing{};
   if (st->white_hold > 0 && st->application == OPUS_APPLICATION_VOIP && st->channels == 1 &&
       st->voip_noise_confidence_Q7 >= voip_noise_confidence_apply_Q7 && !denoise_handled && !st->noise_hold) {
     const float rate_ratio = st->Fs * (1.f / 48000.f);
-    const float scale = .25f * rate_ratio * rate_ratio * std::min(1.f, metrics.mono_diff_ratio) * voice_smoothing_weight(st->bitrate_bps, st->Fs);
+    const float weight = voice_smoothing_weight(st->bitrate_bps, st->Fs);
+    const float scale = .25f * rate_ratio * rate_ratio * std::min(1.f, metrics.mono_diff_ratio) * weight;
+    if (st->mode == opus_mode_hybrid && !st->voice_denoise)
+      smoothing = {scale, .2f * rate_ratio * rate_ratio * weight};
     float prev = frame_pcm[0];
     for (int i = 1; i < frame_size - 1; ++i) {
       const float cur = frame_pcm[i];
@@ -4761,7 +4780,8 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   }
   if (st->mode == opus_mode_hybrid) {
     celt_enc->silk_info = {st->silk_mode.offset, allocator_bitrate_bps,
-                           bits_to_bitrate_for_frame_rate((static_cast<int>(nBytes) - funding.silk_bytes) * 8, frame_rate), st->silk_mode.signalType};
+                           bits_to_bitrate_for_frame_rate((static_cast<int>(nBytes) - funding.silk_bytes) * 8, frame_rate), st->silk_mode.signalType,
+                           smoothing, st->prev_mode == opus_mode_hybrid && !st->voice_denoise ? celt_enc->silk_info.smoothing : voice_smoothing{}, st->peak_signal_energy};
   }
   if (redundancy && celt_to_silk) {
     if (!encode_redundant_frame(celt_pcm.data(), false)) {
@@ -4769,7 +4789,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
     }
     celt_encoder_reset_state(celt_enc);
   }
-  celt_enc->start = st->mode == opus_mode_celt_only ? 0 : 17;
+  celt_enc->start = st->mode == opus_mode_celt_only ? 0 : hybrid_first_band;
   celt_enc->content_vbr = false;
   if (st->mode != opus_mode_silk_only) {
     celt_enc->vbr = st->use_vbr;
@@ -5139,7 +5159,7 @@ struct IntraAdjPairInput;
 template <bool Encode>
 static int process_coarse_energy(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_int32 budget, opus_int32 tell, celt_glog* error, ec_ctx* coder, int C, int LM, int intra, celt_glog max_decay, const bool* empty_channel, const int* fine_quant, bool full_budget, bool allow_coarse_rd = false, const IntraAdjPairInput* adj_pair = nullptr);
 template <bool Encode, bool Finalise>
-static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C);
+static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C, hybrid_energy* tilt = nullptr);
 struct celt_band_distortion {
   float weight, spike_square;
   int first_pulse_q3;
@@ -8289,7 +8309,7 @@ struct IntraAdjPairInput {
   const celt_norm* X;
 };
 
-static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes, bool allow_coarse_rd, const IntraAdjPairInput* adj_pair = nullptr);
+static float quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes, bool allow_coarse_rd, const IntraAdjPairInput* adj_pair = nullptr);
 
 OPUSCPP_COLD_NOINLINE static bool celt_fund_fold_edge(const celt_norm* x, const celt_ener* energy, int* offsets, int end, int LM) noexcept {
   const int stride = celt_short_mdct_size << LM;
@@ -9395,6 +9415,28 @@ static bool celt_overlap_impulse(const celt_sig* in, int n) noexcept {
 
 constexpr std::array<celt_glog, 9> celt_coarse_fine_power_rounding{0.3390359525563188f, 0.45751874963942196f, 0.48922334841819398f, 0.497295774761502f, 0.49932331008195074f, 0.49983078784567636f, 0.49995769448057997f, 0.49998942346507441f, 0.49999735585657634f};
 
+static auto hybrid_fine_tilt(const SILKInfo& info, int samples) noexcept {
+  static constexpr auto response = [] consteval {
+    hybrid_bands taps{};
+    for (int i = hybrid_first_band; i < celt_default_nb_ebands; ++i) {
+      const double angle = std::numbers::pi * (eband5ms[i] + eband5ms[i + 1]) / (2 * celt_short_mdct_size);
+      taps[i - hybrid_first_band] = static_cast<float>(2 * (1 - celt_cosine(angle)));
+    }
+    return taps;
+  }();
+  const auto [current, target] = info.smoothing;
+  const auto [previous, prior_target] = info.previous;
+  constexpr float delay = celt_sample_rate / 250 + celt_default_overlap / 2;
+  const float history = std::min(1.f, delay / samples);
+  const float delta = std::lerp(current - target, previous - prior_target, history);
+  const float sum = std::lerp(current + target, previous + prior_target, history);
+  const float weight = std::numbers::log2e_v<float> * (1.f - .0004f / info.peak);
+  auto tilt = response;
+  for (float& x : tilt)
+    x = weight * delta * x / (1.f - .5f * x * sum);
+  return tilt;
+}
+
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited, bool quiet_speech) {
   const int funded_rounding_frac = funded_bytes * 64 - funded_frac;
   if (funded_bytes != 0)
@@ -9827,6 +9869,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const auto stereo_power = [&](int b) {
     return bandE[b] * bandE[b] + bandE[nbEBands + b] * bandE[nbEBands + b];
   };
+  float energy_prediction = 0;
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
     attack.paired_band = -1;
     upper_exchange_applied = false;
@@ -9842,10 +9885,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         adj_pair_ptr = &adj_pair_in;
       }
     }
-    quant_coarse_energy_rd(start, end, (energy_round == 1 && late_proj_commit) ? late_proj_bandLogE.data() : bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
-                           &st->delayedIntra, st->complexity >= 4, st->loss_rate, empty_channel,
-                           energy_round == 0 ? nullptr : fine_quant.data(), coarse_trial_bytes, allow_successor_coarse_rd,
-                           adj_pair_ptr);
+    energy_prediction = quant_coarse_energy_rd(start, end, (energy_round == 1 && late_proj_commit) ? late_proj_bandLogE.data() : bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
+                                               &st->delayedIntra, st->complexity >= 4, st->loss_rate, empty_channel,
+                                               energy_round == 0 ? nullptr : fine_quant.data(), coarse_trial_bytes, allow_successor_coarse_rd,
+                                               adj_pair_ptr);
     if (!late_proj_commit && starved_lm3 && end >= 21 && enc->storage <= 1275) {
       std::array<double, nbEBands> bp;
       double tot_p = 0.0;
@@ -10914,7 +10957,26 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       static_cast<opus_uint8>(st->lastCodedBands ? std::clamp(hist_coded, st->lastCodedBands - 1, st->lastCodedBands + 1) : hist_coded);
 
   st->intensity_history = track_stereo_intensity ? requested_intensity : st->intensity;
-  process_fine_energy<true, false>(start, end, oldBandE, error, fine_quant.data(), nullptr, static_cast<opus_int32>(enc->storage * 8) - ec_tell(enc), enc, C);
+  hybrid_energy energy{{}, st->fine_offset};
+  hybrid_energy* tilt = nullptr;
+  if (start == hybrid_first_band && end > start && C == 1 && CC == 1 && !silence && signal_bw_main) {
+    const auto& info = st->silk_info;
+    const bool active = info.peak > .0004f && (info.smoothing.amount > 0.f || info.previous.amount > 0.f);
+    if (active || energy.offset != hybrid_bands{}) {
+      tilt = &energy;
+      if (active)
+        energy.target = hybrid_fine_tilt(info, N);
+      for (int i = start; i < end; ++i) {
+        float& offset = energy.offset[i - start];
+        const float old = energy_stage_old[i];
+        offset = energy_prediction * (std::max(-9.f, old + offset) - std::max(-9.f, old));
+      }
+      std::fill(energy.offset.begin() + (end - start), energy.offset.end(), 0.f);
+    }
+  } else {
+    energy.offset.fill(0.f);
+  }
+  process_fine_energy<true, false>(start, end, oldBandE, error, fine_quant.data(), nullptr, static_cast<opus_int32>(enc->storage * 8) - ec_tell(enc), enc, C, tilt);
 
   constexpr int upper_width = 8 * (eband5ms[nbEBands] - eband5ms[nbEBands - 1]);
   if (C == 2 && LM == 3 && shortBlocks == 8 && start == 0 && end == nbEBands && !hybrid && !silence &&
@@ -11032,7 +11094,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   if (anti_collapse_rsv > 0) {
     ec_enc_bits(enc, st->consec_transient < 2 && !upper_exchange_atom_applied, 1);
   }
-  process_fine_energy<true, true>(start, end, oldBandE, error, fine_quant.data(), fine_priority.data(), nbCompressedBytes * 8 - ec_tell(enc), enc, C);
+  process_fine_energy<true, true>(start, end, oldBandE, error, fine_quant.data(), fine_priority.data(), nbCompressedBytes * 8 - ec_tell(enc), enc, C, tilt);
 
   zero_n_items(energyError, static_cast<std::size_t>(nbEBands * CC));
   for (int c = 0; c < C; ++c) {
@@ -14176,7 +14238,7 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
   return badness;
 }
 
-static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes, bool allow_coarse_rd, const IntraAdjPairInput* adj_pair) {
+static float quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes, bool allow_coarse_rd, const IntraAdjPairInput* adj_pair) {
   int intra = force_intra || (!two_pass && *delayedIntra > 2 * C * (end - start) && nbAvailableBytes > (end - start) * C);
   const opus_int32 intra_bias = two_pass ? static_cast<opus_int32>((budget * *delayedIntra * loss_rate) / (C * 512)) : 0;
   opus_val32 new_distortion = 0;
@@ -14220,12 +14282,13 @@ static void quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, 
     intra = 1;
   }
   *delayedIntra = intra ? new_distortion : pred_coef[LM] * pred_coef[LM] * *delayedIntra + new_distortion;
+  return intra ? 0.f : pred_coef[LM];
 }
 
 constexpr std::array<float, 9> fine_power_decision_bias{0.f, 0.084962502121925354f, 0.043106608092784882f, 0.021633801981806755f, 0.010827038437128067f, 0.0054147890768945217f, 0.0027075533289462328f, 0.001353796455077827f, 0.00067690073046833277f};
 
 template <bool Encode, bool Finalise>
-static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C) {
+static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C, hybrid_energy* tilt) {
   for (int prio = 0; prio <= static_cast<int>(Finalise); ++prio) {
     for (int i = start; i < end && (!Finalise || bits_left >= C); ++i) {
       const int bits = Finalise ? 1 : fine_quant[i];
@@ -14234,14 +14297,26 @@ static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_g
       const int scale = 1 << (14 - fine_quant[i] - Finalise);
       for (int c = 0; c < C; ++c) {
         const int index = i + c * celt_default_nb_ebands;
-        int q2 = 0;
+        int q2;
         if constexpr (Encode) {
-          if constexpr (Finalise)
-            q2 = error[index] < fine_power_decision_bias[fine_quant[i] + 1] * scale * (1.f / 16384) ? 0 : 1;
-          else
-            q2 = floor_to_int_reference<true>((error[index] + .5f) * (1 << bits) - fine_power_decision_bias[bits], bits);
+          const float bias = fine_power_decision_bias[fine_quant[i] + Finalise];
+          const auto quantize = [=](float value) {
+            if constexpr (Finalise)
+              return value < bias * scale * (1.f / 16384) ? 0 : 1;
+            else
+              return floor_to_int_reference<true>((value + .5f) * (1 << bits) - bias, bits);
+          };
+          q2 = quantize(error[index]);
+          int sent = q2;
+          if (tilt) {
+            auto& offset = tilt->offset[i - start];
+            sent = quantize(error[index] + tilt->target[i - start] - offset);
+            offset += (sent - q2) * scale * (1.f / 16384);
+          }
+          ec_enc_bits(coder, sent, bits);
+        } else {
+          q2 = ec_dec_bits(coder, bits);
         }
-        q2 = ec_code<ec_enc_bits, ec_dec_bits>(coder, Encode, q2, bits);
         const auto offset = Finalise ? (q2 - .5f) * scale * (1.f / 16384) : (q2 + .5f) * scale * (1.f / 16384) - .5f;
         oldEBands[index] += offset;
         if constexpr (Encode)
