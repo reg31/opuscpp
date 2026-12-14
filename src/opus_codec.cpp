@@ -11081,7 +11081,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         eband5ms[st->lastCodedBands] >= 2 * (eband5ms[i + 1] - eband5ms[i]) &&
         e[i] > 4.f * (e[i - 1] + e[i + 1])) {
       const auto* v = X + channel * N;
-      if (std::any_of(v + (eband5ms[i] << LM), v + (eband5ms[i + 1] << LM), [](float a) { return std::abs(a) >= .5f; }))
+      if (std::any_of(v + (eband5ms[i] << LM), v + (eband5ms[i + 1] << LM), [](float a) {
+            return std::abs(a) >= .5f;
+          }))
         st->tone_hold = 1;
     }
   }
