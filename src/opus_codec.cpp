@@ -6754,6 +6754,11 @@ static void compute_channel_weights(celt_ener Ex, celt_ener Ey, opus_val16* w) {
   w[1] = Ey;
 }
 
+static void celt_signed_pulses(std::span<int, 8> pulses) {
+  for (int& z : pulses)
+    z = (z & 1) ? -(z >> 1) : z >> 1;
+}
+
 static opus_uint32 celt_rank_donor(const int* iy) {
   constexpr int N = 8;
   opus_uint32 index = 0;
@@ -6776,20 +6781,12 @@ struct celt_donor_candidate {
   double early = 1.0;
 };
 
-static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread,
-                                 const double U[8][8],
-                                 celt_donor_candidate out[6], int* out_n, opus_uint32* out_base_idx) {
+static int celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread,
+                                const double U[8][8],
+                                celt_donor_candidate out[6]) {
   constexpr int N = 8, K = 3, B = 1;
   const bool rotate = (2 * K < N) && (spread != 0);
-  auto fwd_transform = [&](const float in[8], float out_z[8]) {
-    for (int j = 0; j < 8; ++j)
-      out_z[j] = in[j];
-    for (int k = 0; k < 3; ++k)
-      haar1(out_z, 8 >> k, 1 << k);
-    if (rotate)
-      exp_rotation(out_z, N, 1, B, K, spread);
-  };
-  auto eval_iy = [&](const int iy[8], const float z_orig[8], celt_donor_candidate& c, double base_dot) -> bool {
+  auto eval_iy = [&](const int iy[8], const float z_orig[8], celt_donor_candidate& c, double base_dot) {
     double norm2 = 0.0, zdot = 0.0;
     std::array<int, K> occupied{};
     int count = 0;
@@ -6799,8 +6796,6 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
       if (iy[j] != 0)
         occupied[count++] = j;
     }
-    if (norm2 <= 0.0)
-      return false;
     const double inv_n = 1.0 / std::sqrt(norm2);
     c.dot = zdot * inv_n;
     c.ratio = (base_dot > 1e-12) ? (c.dot / base_dot) : 0.0;
@@ -6813,66 +6808,50 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
       c.x_hat[j] = s * inv_n;
     }
     c.early = c.x_hat[0] * c.x_hat[0] + c.x_hat[1] * c.x_hat[1];
-    return true;
-  };
-
-  auto unpack_signed = [&](opus_uint32 idx, int slots[8]) {
-    std::array<opus_int16, 8> y{};
-    celt_pvq_unrank(N, K, idx, y.data());
-    for (int j = 0; j < N; ++j)
-      slots[j] = y[j];
   };
 
   float z_orig[8];
-  fwd_transform(x_orig, z_orig);
-
-  int base_iy[8] = {};
-  float z_work[8];
-  for (int j = 0; j < 8; ++j)
-    z_work[j] = z_orig[j];
-  const opus_uint32 base_idx = op_pvq_search_c(z_work, K, N, B, base_iy, false, nullptr, band_i);
-  *out_base_idx = base_idx;
-  unpack_signed(base_idx, base_iy);
-
-  celt_donor_candidate base{};
-  base.idx = base_idx;
-  eval_iy(base_iy, z_orig, base, 1.0);
-  const double base_dot = base.dot;
-  base.ratio = 1.0;
+  std::array<int, N> base_iy;
+  double base_dot = 1.0;
   int n = 0;
-  if (base_dot <= 1e-12) {
-    *out_n = 0;
-    return;
-  }
-  out[n++] = base;
-
-  auto try_add = [&](const celt_donor_candidate& c, int cap_n) {
-    if (n >= cap_n || c.dot <= 0.0 || c.ratio < 0.90)
-      return;
-    for (int m = 0; m < n; ++m) {
-      if (out[m].idx == c.idx)
-        return;
-    }
-    out[n++] = c;
+  const auto duplicate = [&](opus_uint32 idx) {
+    for (int i = 0; i < n; ++i)
+      if (out[i].idx == idx)
+        return true;
+    return false;
   };
-
-  const float alphas[2] = {1.0f, 4.0f};
-  for (float alpha : alphas) {
-    float xt[8], zt[8];
-    for (int j = 0; j < 8; ++j)
-      xt[j] = (j < 2) ? (x_orig[j] / (1.0f + alpha)) : x_orig[j];
-    fwd_transform(xt, zt);
-    int tiy[8] = {};
-    const opus_uint32 tidx = op_pvq_search_c(zt, K, N, B, tiy, false, nullptr, band_i);
-    unpack_signed(tidx, tiy);
-    celt_donor_candidate tc{};
-    tc.idx = tidx;
-    if (eval_iy(tiy, z_orig, tc, base_dot))
-      try_add(tc, 3);
+  for (float divisor : {1.f, 2.f, 5.f}) {
+    float zt[N];
+    std::copy_n(x_orig, N, zt);
+    if (n != 0) {
+      zt[0] /= divisor;
+      zt[1] /= divisor;
+    }
+    for (int k = 0; k < 3; ++k)
+      haar1(zt, N >> k, 1 << k);
+    if (rotate)
+      exp_rotation(zt, N, 1, B, K, spread);
+    if (n == 0)
+      std::copy_n(zt, N, z_orig);
+    std::array<int, N> tiy;
+    auto& trial = out[n];
+    trial.idx = op_pvq_search_c(zt, K, N, B, tiy.data(), false, nullptr, band_i);
+    if (duplicate(trial.idx))
+      continue;
+    celt_signed_pulses(tiy);
+    eval_iy(tiy.data(), z_orig, trial, base_dot);
+    if (n == 0) {
+      if (trial.dot <= 1e-12)
+        return 0;
+      base_dot = trial.dot;
+      trial.ratio = 1.0;
+      base_iy = tiy;
+    } else if (trial.ratio < 0.90)
+      continue;
+    ++n;
   }
 
-  celt_donor_candidate nb_best[3]{};
-  int nb_n = 0;
+  const int first_neighbor = n;
   for (int p = 0; p < 8; ++p) {
     if (base_iy[p] == 0)
       continue;
@@ -6881,59 +6860,34 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
       for (int dq = -1; dq <= 1; dq += 2) {
         if (p == q && dp + dq == 0)
           continue;
-        int niy[8];
-        int l1 = 0;
-        for (int j = 0; j < 8; ++j)
-          niy[j] = base_iy[j];
+        auto niy = base_iy;
         niy[p] += dp;
+        if (niy[q] * dq < 0)
+          continue;
         niy[q] += dq;
-        for (int j = 0; j < 8; ++j)
-          l1 += std::abs(niy[j]);
-        if (l1 != K)
-          continue;
         celt_donor_candidate nc{};
-        if (!eval_iy(niy, z_orig, nc, base_dot))
+        eval_iy(niy.data(), z_orig, nc, base_dot);
+        if (nc.ratio < 0.90)
           continue;
-        if (nc.dot <= 0.0 || nc.ratio < 0.90)
+        nc.idx = celt_rank_donor(niy.data());
+        if (duplicate(nc.idx))
           continue;
-        const auto nidx = celt_rank_donor(niy);
-        nc.idx = nidx;
-        bool dup = false;
-        for (int m = 0; m < n; ++m)
-          dup = dup || (out[m].idx == nidx);
-        for (int m = 0; m < nb_n; ++m)
-          dup = dup || (nb_best[m].idx == nidx);
-        if (dup)
-          continue;
-        if (nb_n < 3) {
-          nb_best[nb_n++] = nc;
+        if (n - first_neighbor < 3) {
+          out[n++] = nc;
         } else {
-          int worst = 0;
-          for (int m = 1; m < 3; ++m) {
-            if (nb_best[m].early > nb_best[worst].early)
-              worst = m;
-          }
-          if (nc.early < nb_best[worst].early)
-            nb_best[worst] = nc;
+          auto& worst = *std::ranges::max_element(out + first_neighbor, out + n, {}, &celt_donor_candidate::early);
+          if (nc.early < worst.early)
+            worst = nc;
         }
       }
     }
   }
-  for (int m = 0; m < nb_n; ++m)
-    try_add(nb_best[m], 6);
-  *out_n = n;
+  return n;
 }
 
 [[nodiscard]] static bool celt_encode_donor_pair(band_ctx& ctx, const celt_norm* left, const celt_norm* right,
-                                                 int quota, int LM, double eL, double eR, double leverage) {
+                                                 int cost, double eL, double eR, double leverage) {
   constexpr int size = 8, count = 3;
-  const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + ctx.i];
-  if (quota > cache[cache[0]] + 12 || celt_pulse_index(cache, quota) != count)
-    return false;
-  const int cost = cache[count] + 1;
-  if (ctx.remaining_bits < 2 * cost)
-    return false;
-
   double inverse[size][size];
   for (int q = 0; q < size; ++q) {
     float column[size]{};
@@ -6946,10 +6900,8 @@ static void celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread
   }
 
   celt_donor_candidate cL[6], cR[6];
-  int nL = 0, nR = 0;
-  opus_uint32 original_left, original_right;
-  celt_donor_shortlist(left, ctx.i, ctx.spread, inverse, cL, &nL, &original_left);
-  celt_donor_shortlist(right, ctx.i, ctx.spread, inverse, cR, &nR, &original_right);
+  const int nL = celt_donor_shortlist(left, ctx.i, ctx.spread, inverse, cL);
+  const int nR = celt_donor_shortlist(right, ctx.i, ctx.spread, inverse, cR);
   if (nL == 0 || nR == 0)
     return false;
   const double donor_power = eL * eL + eR * eR;
@@ -7218,8 +7170,7 @@ static bool celt_encode_fold_pair(band_ctx& ctx, const celt_norm* left, const ce
   for (int c = 0; c < 2; ++c) {
     auto v = transform(c ? right : left);
     index[c] = op_pvq_search_c(v.data(), count, 8, blocks, pulses[c].data(), false, nullptr, band);
-    for (int& z : pulses[c])
-      z = (z & 1) ? -(z >> 1) : z >> 1;
+    celt_signed_pulses(pulses[c]);
   }
 
   const auto source = transform(band < 5 ? (weak ? right : left) : attack.original.data() + 8 * (band - 5));
@@ -7467,7 +7418,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
           const double leverage = celt_donor_leverage(i, b, start, end, codedBands, update_lowband, M, X_, Y_,
                                                       bandE, pulses, coded_log_energy);
           if (leverage > 0.0)
-            donor_encoded = celt_encode_donor_pair(ctx, X, Y, quota, LM, bandE[i], bandE[nbEBands + i], leverage);
+            donor_encoded = celt_encode_donor_pair(ctx, X, Y, cache[3] + 1, bandE[i], bandE[nbEBands + i], leverage);
         }
       }
       if (!donor_encoded && attack && i < 8 && tf_change <= 1)
