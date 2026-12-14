@@ -5574,6 +5574,10 @@ struct band_ctx {
 struct split_ctx {
   int inv, delta, itheta;
   opus_val32 mid, side;
+  auto budget(int b) const noexcept {
+    const int m = std::max(0, std::min(b, (b - delta) / 2));
+    return std::pair{m, b - m};
+  }
 };
 
 static opus_val32 celt_gram_angle(opus_val32 left, opus_val32 right, opus_val32 cross) {
@@ -5827,15 +5831,6 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
     }
   }
   return {inv, delta, itheta, (1.f / 32768) * entry.mid, (1.f / 32768) * entry.side};
-}
-
-struct quant_split_budget {
-  int mid, side;
-};
-
-static auto quant_partition_budget(const split_ctx& split, int b) noexcept -> quant_split_budget {
-  const int mid = std::max(0, std::min(b, (b - split.delta) / 2));
-  return {mid, b - mid};
 }
 
 static int quant_rebalance_budget(int second, int first, int used, bool useful) noexcept {
@@ -6550,7 +6545,7 @@ static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B
     B = (B + 1) >> 1;
     const auto split = compute_theta(ctx, X, Y, N, &b, B, B0, LM, 0, &fill);
     celt_norm* next_lowband2 = lowband != nullptr ? lowband + N : nullptr;
-    const auto [mbits, sbits] = quant_partition_budget(split, b);
+    const auto [mbits, sbits] = split.budget(b);
     const auto start_bits = ctx->remaining_bits;
     if (mbits >= sbits) {
       cm = quant_partition(ctx, X, N, mbits, B, lowband, LM, gain * split.mid, fill, child_cache);
@@ -6686,7 +6681,7 @@ static unsigned quant_band_stereo(band_ctx* ctx, celt_norm* X, celt_norm* Y, int
       }
     }
   } else {
-    const auto [mbits, sbits] = quant_partition_budget(split, b);
+    const auto [mbits, sbits] = split.budget(b);
     const auto start_bits = ctx->remaining_bits;
     if (mbits >= sbits) {
       cm = quant_band(ctx, X, N, mbits, B, lowband, LM, lowband_out, 1.0f, lowband_scratch, fill);
@@ -14893,15 +14888,14 @@ static void silk_PLC_update(silk_decoder_state* psDec, silk_decoder_control* psD
 }
 
 static void silk_PLC_energy(opus_int32* energy1, int* shift1, opus_int32* energy2, int* shift2, std::span<const opus_uint16> exc_low, std::span<const opus_int8> exc_high, std::span<const opus_int32> prevGain_Q10, int subfr_length, int nb_subfr) {
-  opus_int16 exc_buf[2 * silk_max_subfr_length];
+  opus_int16 exc_buf[silk_max_subfr_length];
   for (int k = 0; k < 2; k++) {
     for (int i = 0; i < subfr_length; i++) {
       const int index = i + (k + nb_subfr - 2) * subfr_length;
-      exc_buf[k * subfr_length + i] = saturate_int16_from_int32(multiply_q16(silk_read_excitation(exc_low[index], exc_high[index]), prevGain_Q10[k]) >> 8);
+      exc_buf[i] = saturate_int16_from_int32(multiply_q16(silk_read_excitation(exc_low[index], exc_high[index]), prevGain_Q10[k]) >> 8);
     }
+    silk_sum_sqr_shift(k == 0 ? energy1 : energy2, k == 0 ? shift1 : shift2, exc_buf, subfr_length);
   }
-  silk_sum_sqr_shift(energy1, shift1, exc_buf, subfr_length);
-  silk_sum_sqr_shift(energy2, shift2, exc_buf + subfr_length, subfr_length);
 }
 
 static void silk_PLC_conceal(silk_decoder_state* psDec, silk_decoder_control* psDecCtrl, std::span<opus_int16> frame) {
@@ -14923,16 +14917,14 @@ static void silk_PLC_conceal(silk_decoder_state* psDec, silk_decoder_control* ps
       psPLC->pitchL_Q8 = static_cast<opus_int32>(history_pitch << 8);
     }
   }
-  opus_int32 energy1;
-  opus_int32 energy2;
-  int shift1;
-  int shift2;
+  opus_int32 energy1, energy2;
+  int shift1, shift2;
   silk_PLC_energy(&energy1, &shift1, &energy2, &shift2, {psDec->exc_low, static_cast<std::size_t>(psDec->subfr_length * psDec->nb_subfr)},
                   {psDec->exc_high, static_cast<std::size_t>(psDec->subfr_length * psDec->nb_subfr)}, prevGain_Q10, psDec->subfr_length, psDec->nb_subfr);
   const bool fade_collapsed_unvoiced =
       psDec->lossCnt == 0 && psDec->prevSignalType != 2 && (energy2 >> shift1) <= ((energy1 >> shift2) >> 4);
   const opus_int32 conceal_gain_step_Q16 = fade_collapsed_unvoiced ? (1 << 11) / static_cast<int>(psDec->frame_length) : 0;
-  const int rand_subframes = ((energy1) >> (shift2)) < ((energy2) >> (shift1)) ? psPLC->nb_subfr - 1 : psPLC->nb_subfr;
+  const int rand_subframes = (energy1 >> shift2) < (energy2 >> shift1) ? psPLC->nb_subfr - 1 : psPLC->nb_subfr;
   const int rand_offset = std::max(0, rand_subframes * psPLC->subfr_length - 128);
   opus_int16 rand_scale_Q14 = psPLC->randScale_Q14;
   const opus_int32 harm_Gain_Q15 = psDec->lossCnt == 0 ? 31948 : 28672;
