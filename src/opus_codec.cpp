@@ -11281,7 +11281,7 @@ static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* ol
   const int bound = C == 2 ? denormalise_bands<2>({X, freq1}, {oldBandE, oldBandE + celt_default_nb_ebands}, start, effEnd, M, downsample, silence) : denormalise_bands<1>({X}, {oldBandE}, start, effEnd, M, downsample, silence);
   const int live_bins = C == 2 && CC == 2 ? bound : -1;
   if (C > CC) {
-    for (int i = 0; i < N; i++) {
+    for (int i = 0; i < bound; i++) {
       X[i] = (((.5f * (X[i]))) + ((.5f * (freq1[i]))));
     }
   }
@@ -12436,17 +12436,62 @@ static void clt_mdct_backward_transform(const float* in, float* out, int shift, 
     }
   };
   int live_tail = 0;
-  if (live_bins >= 0 && shift == 0 && stride == 1) {
-    const int zero_begin = (live_bins + 1) / 2;
-    const int zero_end = (N2 + 1 - live_bins) / 2;
-    if (zero_begin < zero_end) {
-      prerotate(0, zero_begin + 1);
-      std::fill(first + zero_begin + 1, first + zero_end, first[zero_begin]);
-      std::fill(first + N4 + zero_begin + 1, first + N4 + zero_end, first[N4 + zero_begin]);
-      live_tail = zero_end;
+#if defined(OPUSCPP_FFT_LANES)
+  if (shift == 0 && stride == 1 && fft_lanes_rounding() && opuscpp_simd::finite_samples(in, N2)) {
+    constexpr int lanes = sizeof(fft_vec) / sizeof(float);
+    static_assert(celt_mdct_size % (8 * lanes) == 0);
+    const auto load = [](const float* p, fft_vec& even, fft_vec& odd) {
+#if defined(OPUSCPP_SIMD_AVX2)
+      const auto a = fft_load(p), b = fft_load(p + lanes);
+      even = _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0x88), _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7));
+      odd = _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0xdd), _mm256_setr_epi32(7, 6, 3, 2, 5, 4, 1, 0));
+#else
+      const auto pair = vld2q_f32(p);
+      even = pair.val[0];
+      odd = fft_reverse(pair.val[1]);
+#endif
+    };
+#if defined(OPUSCPP_SIMD_AVX2)
+    for (int i = 0; i < N4 / 2; i += lanes) {
+#else
+    const int pairs = live_bins >= 0 && live_bins < N4 ? (live_bins + 2 * lanes - 1) / (2 * lanes) * lanes : N4 / 2;
+    for (int i = 0; i < pairs; i += lanes) {
+#endif
+      const int back = N4 - i - lanes;
+      fft_vec a, b, c, d;
+      load(in + 2 * i, a, b);
+      load(in + 2 * back, c, d);
+      const auto apply = [&](int k, fft_vec x1, fft_vec x2) {
+        const auto t0 = fft_load(trig + k), t1 = fft_load(trig + N4 + k);
+        const auto real = x1 * t0 - x2 * t1, imag = x2 * t0 + x1 * t1;
+        std::memcpy(first + k, &real, sizeof(real));
+        std::memcpy(first + N4 + k, &imag, sizeof(imag));
+      };
+      apply(i, a, d);
+      apply(back, c, b);
     }
+#if defined(OPUSCPP_SIMD_NEON)
+    if (pairs < N4 / 2) {
+      std::fill(first + pairs, first + N4 - pairs, 0.f);
+      std::fill(first + N4 + pairs, first + N2 - pairs, 0.f);
+      live_tail = N4 - pairs;
+    }
+#endif
+  } else
+#endif
+  {
+    if (live_bins >= 0 && shift == 0 && stride == 1) {
+      const int zero_begin = (live_bins + 1) / 2;
+      const int zero_end = (N2 + 1 - live_bins) / 2;
+      if (zero_begin < zero_end) {
+        prerotate(0, zero_begin + 1);
+        std::fill(first + zero_begin + 1, first + zero_end, first[zero_begin]);
+        std::fill(first + N4 + zero_begin + 1, first + N4 + zero_end, first[N4 + zero_begin]);
+        live_tail = zero_end;
+      }
+    }
+    prerotate(live_tail, N4);
   }
-  prerotate(live_tail, N4);
   celt_fft(first, first == work ? scratch : work, shift, live_tail != 0 ? live_bins : -1);
   int i = 0;
   const int pairs = (N4 + 1) >> 1;
