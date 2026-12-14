@@ -17755,7 +17755,9 @@ static int silk_interpolate_eight_avx2(opus_int16* out, const opus_int16* input,
     __m128i a, b, c;
     if constexpr (AdvanceThird) {
       const auto at = [](const opus_int16* window) {
-        return [window](int pair) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(window + 2 * pair)); };
+        return [window](int pair) {
+          return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(window + 2 * pair));
+        };
       };
       const auto* window = input + 2 * i;
       a = dot(at(window), silk_resampler_frac_FIR_packed[0]);
@@ -17790,7 +17792,9 @@ static int silk_interpolate_eight_avx2(opus_int16* out, const opus_int16* input,
         const auto mask = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pair_masks[pair].data()));
         primary[pair] = _mm256_shuffle_epi8(pair < 2 ? base0 : base1, mask);
       }
-      const auto lanes = [&primary](int pair) { return primary[pair]; };
+      const auto lanes = [&primary](int pair) {
+        return primary[pair];
+      };
       a = dot(lanes, silk_resampler_frac_FIR_packed[0]);
       b = dot(lanes, silk_resampler_frac_FIR_packed[4]);
       c = dot(lanes, silk_resampler_frac_FIR_packed[8]);
