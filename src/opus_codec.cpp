@@ -15611,26 +15611,6 @@ silk_resample_decoder_3x(silk_resampler_state_struct& resampler, std::span<opus_
   });
 }
 
-static void
-silk_store_resampled(const opus_int16* input, opus_res* output, int samples, int api_channels, int channel, bool duplicate) {
-  constexpr float scale = 1.f / 32768.f;
-  if (duplicate) {
-    for (int i = 0; i < samples; ++i) {
-      const float sample = input[i] * scale;
-      output[2 * i] = sample;
-      output[2 * i + 1] = sample;
-    }
-  } else if (api_channels == 2) {
-    for (int i = 0; i < samples; ++i) {
-      output[channel + 2 * i] = input[i] * scale;
-    }
-  } else {
-    for (int i = 0; i < samples; ++i) {
-      output[i] = input[i] * scale;
-    }
-  }
-}
-
 static inline void silk_resample_and_store_channel(silk_decoder_state& state, std::span<opus_int16, OPUS_FRAME_SIZE_20MS> resampled, const opus_int16* input, int input_samples, opus_res* samplesOut, int output_samples, int api_channels, int channel, bool duplicate) {
   auto& resampler = state.resampler_state;
   if (resampler.resampler_function == 2 && resampler.Fs_in_kHz == 16 && resampler.Fs_out_kHz == 48 && resampler.invRatio_Q16 == 43691 &&
@@ -15638,7 +15618,20 @@ static inline void silk_resample_and_store_channel(silk_decoder_state& state, st
     silk_resample_decoder_3x(resampler, resampled, input, input_samples);
   else
     silk_resampler(&resampler, resampled.data(), input, input_samples);
-  silk_store_resampled(resampled.data(), samplesOut, output_samples, api_channels, channel, duplicate);
+  constexpr float scale = 1.f / 32768.f;
+  if (duplicate) {
+    for (int i = 0; i < output_samples; ++i) {
+      const float sample = resampled.data()[i] * scale;
+      samplesOut[2 * i] = sample;
+      samplesOut[2 * i + 1] = sample;
+    }
+  } else if (api_channels == 2) {
+    for (int i = 0; i < output_samples; ++i)
+      samplesOut[channel + 2 * i] = resampled.data()[i] * scale;
+  } else {
+    for (int i = 0; i < output_samples; ++i)
+      samplesOut[i] = resampled.data()[i] * scale;
+  }
 }
 
 int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lostFlag, int newPacketFlag, ec_dec* psRangeDec, opus_res* samplesOut, opus_int32* nSamplesOut) {
