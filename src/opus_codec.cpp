@@ -19610,7 +19610,7 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
   std::memcpy(psEnc->sCmn.prev_NLSFq_Q15.data(), NLSF_Q15, static_cast<std::size_t>(sizeof(psEnc->sCmn.prev_NLSFq_Q15)));
 }
 
-static inline void silk_warped_autocorrelation_FLP(std::array<float*, 4> corr, std::array<const float*, 4> input,
+static inline void silk_warped_autocorrelation_FLP(float (&corr)[4][24 + 1], const float (&input)[4][15 * 16],
                                                    const float warping, const int length, const int order) {
   constexpr std::size_t Lanes = 4;
   std::array<std::array<double, Lanes>, 24 + 1> state{};
@@ -19740,9 +19740,7 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
   }
   const bool warped = psEnc->sCmn.warping_Q16 > 0;
   if (warped) {
-    silk_warped_autocorrelation_FLP({auto_corr[0], auto_corr[1], auto_corr[2], auto_corr[3]},
-                                    {x_windowed[0], x_windowed[1], x_windowed[2], x_windowed[3]}, warping,
-                                    psEnc->sCmn.shapeWinLength, psEnc->sCmn.shapingLPCOrder);
+    silk_warped_autocorrelation_FLP(auto_corr, x_windowed, warping, psEnc->sCmn.shapeWinLength, psEnc->sCmn.shapingLPCOrder);
   } else {
     for (int k = 0; k < psEnc->sCmn.nb_subfr; k++)
       silk_autocorrelation_FLP(auto_corr[k], x_windowed[k], psEnc->sCmn.shapeWinLength, psEnc->sCmn.shapingLPCOrder + 1);
