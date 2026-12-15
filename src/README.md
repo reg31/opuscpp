@@ -51,6 +51,29 @@ The supported API mirrors the commonly used single-stream Opus API. It produces 
 
 Custom Opus is unsupported.
 
+## Linking an existing single-stream caller
+
+If your application already includes `<opus.h>` or `<opus/opus.h>` and uses only the
+[public functions](#public-functions) and controls listed here, keep those includes and
+compile `opus_codec.cpp` with `OPUSCPP_C_ABI`. Link that object in place of libopus with
+a C++ linker. The flag gives the 12 pointer-based and utility functions C linkage.
+
+```sh
+c++ -std=c++23 -O2 -DOPUSCPP_C_ABI -c src/opus_codec.cpp -o opus_codec.o
+c++ caller.o opus_codec.o -o application
+```
+
+Use one API header per translation unit. If any translation units use `opus_codec.h`,
+give them the same linkage setting as the codec. The span overloads and ownership
+helpers keep C++ linkage. Existing source-embedded C++ builds can leave the flag off.
+`OPUSCPP_NO_SIMD` works independently of the linkage setting.
+
+Create and destroy each state with the same implementation. This mode does not provide
+the full library ABI or a shared state layout. For example,
+callers that allocate their own state with `opus_encoder_get_size` and `opus_encoder_init`
+need APIs outside this subset. Encoders can choose different valid packets at the same
+requested bitrate.
+
 ## Public constants
 
 Error/status constants:

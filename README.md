@@ -50,6 +50,10 @@ No prebuilt DLL or static library is required; this repository is intended to be
 source. The repository intentionally does not ship a top-level `CMakeLists.txt`; consumers are
 expected to add `src/opus_codec.cpp` to their own build.
 
+For an existing C or C++ caller that includes `<opus.h>`, compile the codec with
+[`OPUSCPP_C_ABI`](src/README.md#linking-an-existing-single-stream-caller) and keep the caller's
+header. This covers the 12 single-stream functions listed below.
+
 ## Supported API surface
 
 See `src/README.md` for the supported functions, constants, and CTLs. The short version:
