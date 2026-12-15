@@ -20264,7 +20264,9 @@ static bool silk_refine_stereo_high(ec_enc& coder, silk_stereo_code code, const 
   const int base = c.ltp_mem_length - c.frame_length;
   const auto* signal = mid.x_buf.samples.data() + base;
   const auto* residual = side.x_buf.samples.data() + base;
-  const auto high_pass = [](const opus_int16* x, int i) { return (2 * x[i] - x[i - 1] - x[i + 1]) * .25; };
+  const auto high_pass = [](const opus_int16* x, int i) {
+    return (2 * x[i] - x[i - 1] - x[i + 1]) * .25;
+  };
   const int dl = previous[0] + previous[1] - low;
   const int dh = previous[1] - high;
   const auto predict = [&](double m, double hp, int t) {
@@ -20510,7 +20512,7 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
 
         if (!prefillFlag) {
           silk_stereo_process_side_info<true>(psRangeEnc, psEnc->sStereo.predIx[frame_index], state_Fxx[1].sCmn.VAD_flags[frame_index] != 0, psEnc->sStereo.mid_only_flags[frame_index],
-                                             settled && psEnc->sStereo.width_prev_Q14 == (1 << 14) && !psEnc->sStereo.mid_only_flags[frame_index] ? &high_code : nullptr);
+                                              settled && psEnc->sStereo.width_prev_Q14 == (1 << 14) && !psEnc->sStereo.mid_only_flags[frame_index] ? &high_code : nullptr);
         }
       } else {
         silk_stereo_swap_history(psEnc->sStereo.sMid, input_buffers[0].data(), state_Fxx[0].sCmn.frame_length);
