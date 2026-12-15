@@ -6,6 +6,23 @@ This directory contains portable test harnesses and benchmark documentation for 
 
 Use the [repair screen](QUALITY_REPAIR.md) to verify a focused change before running the full benchmark.
 
+## Existing single-stream callers
+
+[`stock_header_caller.c`](stock_header_caller.c) uses the official public header and
+all 12 supported entry points. It exercises PCM16, float, VBR, fixed 60-byte packets,
+lookahead, reset, packet duration, final range and loss concealment across five rates,
+three applications and both channel counts. Set `OPUS_INCLUDE` to the directory
+containing the official `opus.h` and `OPUS_LIBRARY` to the official library file.
+
+```sh
+cc -std=c11 -O2 -I"$OPUS_INCLUDE" -c tests/stock_header_caller.c -o caller.o
+c++ caller.o "$OPUS_LIBRARY" -o caller_reference
+c++ -std=c++23 -O2 -DOPUSCPP_C_ABI -c src/opus_codec.cpp -o opus_codec.o
+c++ caller.o opus_codec.o -o caller_current
+./caller_reference
+./caller_current
+```
+
 ## Voice conditioning release regression
 
 [`voice_conditioning_release.cpp`](voice_conditioning_release.cpp) checks that provisional and normal cues use the same falling-score envelope, provisional state expires, rumble/DC protection still attacks promptly, and clean input recovers after contamination. Its 133 explicit checks remain active with `-DNDEBUG`; the previous coefficient selection fails 61 checks specific to the provisional fall. The harness includes the implementation and builds on its own:
