@@ -19933,9 +19933,9 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
 }
 
 [[nodiscard]] static auto silk_refine_onset(const silk_encoder_state& common, const silk_encoder_control_FLP& control,
-                              const silk_nsq_preparation& prepared, const opus_int16* samples, const opus_int16* nominal,
-                              const opus_int8* pulses, ec_enc& coder, const ec_enc& snapshot, const silk_entropy_context& entry,
-                              std::span<opus_uint8> scratch, int limit) noexcept -> int {
+                                            const silk_nsq_preparation& prepared, const opus_int16* samples, const opus_int16* nominal,
+                                            const opus_int8* pulses, ec_enc& coder, const ec_enc& snapshot, const silk_entropy_context& entry,
+                                            std::span<opus_uint8> scratch, int limit) noexcept -> int {
   const int n = common.subfr_length;
   opus_int64 pre = 0, body = 0, noise = 0;
   for (int i = 0; i < n; ++i) {
@@ -19948,7 +19948,9 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
   auto ix = common.indices;
   ix.GainsIndices[0] -= 2;
   ix.GainsIndices[1] += 2;
-  const auto level = [](const auto& gains) { return silk_gain_index(gains[0], gains[1], true); };
+  const auto level = [](const auto& gains) {
+    return silk_gain_index(gains[0], gains[1], true);
+  };
   if (level(ix.GainsIndices) != level(common.indices.GainsIndices))
     return 0;
   auto prev = static_cast<opus_int8>(control.lastGainIndexPrev);
@@ -20276,7 +20278,7 @@ static int silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channe
       gains[1] >= 4 && gains[1] <= 8 && channel.nb_subfr == 4 &&
       !channel.first_frame_after_reset && !channel.dtx_omitted && !lbrr_deferred_generate && !condCoding && !channel.sLP.mode)
     onset_cost_q3 = silk_refine_onset(channel, sEncCtrl, prepared, nsq_samples.data(), nsq_working.xq + channel.ltp_mem_length - channel.frame_length,
-                      frame_pulses.data(), *psRangeEnc, sRangeEnc_copy, entry_context, ec_buf_copy, maxBits);
+                                      frame_pulses.data(), *psRangeEnc, sRangeEnc_copy, entry_context, ec_buf_copy, maxBits);
   if (sealed != nullptr)
     capture_sealed_silk_frame(*sealed, psEnc->sCmn.nFramesEncoded, psEnc->sCmn.indices, frame_pulses.data(), *psRangeEnc);
   if (lbrr_deferred_generate) {
@@ -20643,8 +20645,8 @@ static int silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, c
                              ? &psEnc->lbrr->channels[1]
                              : nullptr;
           onset_cost_q3 = silk_encode_frame_FLP(&state_Fxx[n], lbrr, psRangeEnc, condCoding, maxBits, useCBR,
-                                lbrr_gain_reduction(n, encControl->packet_cbr ? 2 : 0),
-                                n == 0 || (n == 1 && side_worth_protecting), input_buffers[n].data(), sealed);
+                                                lbrr_gain_reduction(n, encControl->packet_cbr ? 2 : 0),
+                                                n == 0 || (n == 1 && side_worth_protecting), input_buffers[n].data(), sealed);
         }
         state_Fxx[n].sCmn.nFramesEncoded++;
       }
