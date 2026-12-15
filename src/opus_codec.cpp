@@ -1322,6 +1322,7 @@ struct stereo_enc_state {
   opus_int16 smth_width_Q14, width_prev_Q14, silent_side_len;
   std::array<silk_stereo_pred_indices, 3> predIx;
   std::array<opus_uint8, 3> mid_only_flags;
+  bool refined_high;
 };
 
 struct stereo_dec_state {
@@ -15359,13 +15360,24 @@ static inline void silk_process_split_icdf8(ec_ctx* coder, Field& field, int div
     field = static_cast<Field>(high * divisor + low);
 }
 
+struct silk_stereo_code {
+  opus_int64 shift;
+  opus_uint32 offset;
+};
+
 template <bool Encode, typename Flag>
-static void silk_stereo_process_side_info(ec_ctx* coder, std::conditional_t<Encode, const silk_stereo_pred_indices, silk_stereo_pred_indices>& ix, bool side_coded, Flag& mid_only) {
+static void silk_stereo_process_side_info(ec_ctx* coder, std::conditional_t<Encode, const silk_stereo_pred_indices, silk_stereo_pred_indices>& ix, bool side_coded, Flag& mid_only, silk_stereo_code* high_code = nullptr) {
   int joint_index = Encode ? 5 * ix[0][2] + ix[1][2] : 0;
   silk_process_icdf8<Encode>(coder, joint_index, silk_stereo_pred_joint_iCDF.data());
   for (int channel = 0; channel < 2; ++channel) {
     if constexpr (!Encode) {
       ix[channel][2] = static_cast<opus_int8>(channel == 0 ? joint_index / 5 : joint_index % 5);
+    }
+    if constexpr (Encode) {
+      if (high_code && channel == 1 && ix[1][0] != 1 && (coder->rng & 255) == 0) {
+        high_code->offset = coder->offs + coder->ext + (coder->rem >= 0);
+        high_code->shift = static_cast<opus_int64>(coder->rng >> 8) * silk_uniform3_iCDF[0] * (ix[1][0] == 0 ? 2 : -2);
+      }
     }
     silk_process_icdf8<Encode>(coder, ix[channel][0], silk_uniform3_iCDF.data());
     silk_process_icdf8<Encode>(coder, ix[channel][1], silk_uniform5_iCDF.data());
@@ -20227,6 +20239,81 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   *pnBytesOut = ((ec_tell(psRangeEnc) + 7) >> (3));
 }
 
+static bool silk_refine_stereo_high(ec_enc& coder, silk_stereo_code code, const silk_stereo_pred_indices& ix,
+                                    const std::array<opus_int16, 2>& previous, const silk_encoder_state_FLP& mid, const silk_encoder_state_FLP& side) noexcept {
+  if (coder.error || !code.offset || coder.offs < 4 || code.offset > coder.offs - 4)
+    return false;
+  const auto& c = mid.sCmn;
+  const int block = c.subfr_length;
+  const int ramp = 8 * c.fs_kHz;
+  if (c.frame_length <= block + ramp || c.sLP.mode || side.sCmn.sLP.mode)
+    return false;
+  const auto& h = ix[1];
+  const int low = silk_stereo_pred_level_q13(ix[0][2] * 3 + ix[0][0], ix[0][1]);
+  const int high = silk_stereo_pred_level_q13(h[2] * 3 + h[0], h[1]);
+  const int step = silk_stereo_pred_level_q13(h[2] * 3 + 2 - h[0], h[1]) - high;
+  if (low * high >= 0 || step * high <= 0)
+    return false;
+  auto* p = coder.buf + code.offset;
+  opus_int64 word = 0;
+  for (int i = 0; i < 4; ++i)
+    word = 256 * word + p[i];
+  word += code.shift;
+  if (word < 0 || word > 0xffffffff)
+    return false;
+  const int base = c.ltp_mem_length - c.frame_length;
+  const auto* signal = mid.x_buf.samples.data() + base;
+  const auto* residual = side.x_buf.samples.data() + base;
+  const auto high_pass = [](const opus_int16* x, int i) { return (2 * x[i] - x[i - 1] - x[i + 1]) * .25; };
+  const int dl = previous[0] + previous[1] - low;
+  const int dh = previous[1] - high;
+  const auto predict = [&](double m, double hp, int t) {
+    return (m * low + hp * (high - low) + (m * dl + hp * (dh - dl)) * std::clamp(ramp - t, 0, ramp) / ramp) / 8192;
+  };
+  const auto* mq = c.sNSQ.xq + base;
+  const auto* sq = side.sCmn.sNSQ.xq + base;
+  const double snr = silk_log2lin((7 << 7) + side.sCmn.SNR_dB_Q7 / 3) / 128.0;
+  double gain = 0, shared = 0, spill = 0;
+  for (int start = 0; start <= c.frame_length; start += block) {
+    double error = 0, projection = 0, power = 0, energy = 0;
+    double original = 0, restored = 0, excess = 0, tilt = 0;
+    const int end = std::min(start + block, c.frame_length + block - 1);
+    for (int i = std::max(start, 1); i < end; ++i) {
+      const double hp = high_pass(signal, i);
+      const double target = residual[i] + predict(signal[i], hp, i - block + 1);
+      const double delta = hp * step / 8192;
+      projection += delta * residual[i];
+      error += residual[i] * residual[i];
+      power += delta * delta;
+      energy += target * target;
+      if (i + 1 < c.frame_length) {
+        const double hq = high_pass(mq, i);
+        const double update = hq * step * std::min(ramp, i + 2) / (8192.0 * ramp);
+        const double result = sq[i] + predict(mq[i], hq, i + 2) + update;
+        gain += update * (target - result);
+        if (start >= ramp) {
+          excess += result * result - target * target;
+          if (i > start)
+            tilt += (result - restored) * (result - restored) - (target - original) * (target - original);
+          original = target;
+          restored = result;
+        }
+        shared += update * (signal[i] - mq[i]);
+      } else {
+        const double w = static_cast<double>(c.frame_length + ramp - i - 2) / ramp;
+        spill += w * delta * delta;
+      }
+    }
+    if (projection - power <= energy / 64 || power * snr > error || excess > 0 || tilt > 0)
+      return false;
+  }
+  if (gain <= std::abs(shared) + spill)
+    return false;
+  for (int i = 0; i < 4; ++i)
+    p[i] = static_cast<unsigned char>(word >> (24 - 8 * i));
+  return true;
+}
+
 static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, const opus_res* samplesIn, int nSamplesIn, ec_enc* psRangeEnc, opus_int32* nBytesOut, const int prefillFlag, funded_lbrr_packet* funding) {
   int saved_payload_size_ms, saved_complexity;
   auto* state_Fxx = silk_encoder_channel_states(psEnc);
@@ -20400,10 +20487,15 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
       TargetRate_bps = std::clamp(TargetRate_bps, std::min(5000, encControl->bitRate),
                                   std::max(5000, encControl->bitRate) - 2 * std::min(0, psEnc->nBitsExceeded));
       opus_int32 MStargetRates_bps[2];
+      silk_stereo_code high_code{};
+      std::array<opus_int16, 2> previous{};
       const int frame_index = state0.nFramesEncoded;
       if (stereo_coding) {
         // Until the mid VAD has run since init, speech_activity_Q8 is its zero initializer, not observed inactivity. Prefill keeps the collapse.
         const bool allow_low_activity_collapse = prefillFlag != 0 || state0.sVAD.counter != silk_vad_initial_counter;
+        previous = psEnc->sStereo.pred_prev_Q13;
+        const bool settled = psEnc->sStereo.width_prev_Q14 == (1 << 14) && !psEnc->sStereo.refined_high &&
+                             !state0.first_frame_after_reset && !state_Fxx[1].sCmn.first_frame_after_reset;
         silk_stereo_LR_to_MS(&psEnc->sStereo, &input_buffers[0].data()[2], &input_buffers[1].data()[2], psEnc->sStereo.predIx[frame_index],
                              &psEnc->sStereo.mid_only_flags[frame_index], MStargetRates_bps, TargetRate_bps, state0.speech_activity_Q8,
                              allow_low_activity_collapse, encControl->toMono, encControl->preserveStereo, state0.fs_kHz, state0.frame_length, projected);
@@ -20417,7 +20509,8 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
         }
 
         if (!prefillFlag) {
-          silk_stereo_process_side_info<true>(psRangeEnc, psEnc->sStereo.predIx[frame_index], state_Fxx[1].sCmn.VAD_flags[frame_index] != 0, psEnc->sStereo.mid_only_flags[frame_index]);
+          silk_stereo_process_side_info<true>(psRangeEnc, psEnc->sStereo.predIx[frame_index], state_Fxx[1].sCmn.VAD_flags[frame_index] != 0, psEnc->sStereo.mid_only_flags[frame_index],
+                                             settled && psEnc->sStereo.width_prev_Q14 == (1 << 14) && !psEnc->sStereo.mid_only_flags[frame_index] ? &high_code : nullptr);
         }
       } else {
         silk_stereo_swap_history(psEnc->sStereo.sMid, input_buffers[0].data(), state_Fxx[0].sCmn.frame_length);
@@ -20477,6 +20570,8 @@ static void silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, 
         }
         state_Fxx[n].sCmn.nFramesEncoded++;
       }
+      psEnc->sStereo.refined_high =
+          high_code.shift && silk_refine_stereo_high(*psRangeEnc, high_code, psEnc->sStereo.predIx[frame_index], previous, state_Fxx[0], state_Fxx[1]);
       psEnc->prev_decode_only_middle = psEnc->sStereo.mid_only_flags[state0.nFramesEncoded - 1];
       if (*nBytesOut > 0 && state0.nFramesEncoded == state0.nFramesPerPacket) {
         int flags = 0;

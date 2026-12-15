@@ -97,7 +97,50 @@ bool check(settings config, int pattern, bool should_activate) {
   return true;
 }
 
+bool check_stereo_refinement(int direction) {
+  silk_encoder_state_FLP mid{}, side{};
+  mid.sCmn.fs_kHz = 16;
+  mid.sCmn.subfr_length = 80;
+  mid.sCmn.ltp_mem_length = mid.sCmn.frame_length = 320;
+  for (int i = 0; i < 400; ++i) {
+    const int v = i % 2 ? 4096 : -4096;
+    mid.x_buf.samples[i] = v;
+    side.x_buf.samples[i] = direction * v;
+    if (i < 320)
+      mid.sCmn.sNSQ.xq[i] = v;
+  }
+  silk_stereo_pred_indices indices{};
+  indices[0][2] = direction > 0 ? 1 : 3;
+  indices[1][2] = direction > 0 ? 4 : 0;
+  indices[1][0] = direction > 0 ? 0 : 2;
+  std::array<unsigned char, 64> a{}, b{};
+  ec_enc trial{}, direct{};
+  ec_enc_init(&trial, a.data(), a.size());
+  ec_enc_init(&direct, b.data(), b.size());
+  silk_stereo_code code{};
+  opus_uint8 mid_only = 0;
+  silk_stereo_process_side_info<true>(&trial, indices, true, mid_only, &code);
+  auto target = indices;
+  target[1][0] = 2 - indices[1][0];
+  silk_stereo_process_side_info<true>(&direct, target, true, mid_only);
+  if (silk_refine_stereo_high(trial, code, indices, {}, mid, side))
+    return false;
+  for (int i = 0; i < 48; ++i) {
+    ec_enc_icdf(&trial, i % 3, silk_uniform3_iCDF.data(), 8);
+    ec_enc_icdf(&direct, i % 3, silk_uniform3_iCDF.data(), 8);
+  }
+  if (!silk_refine_stereo_high(trial, code, indices, {}, mid, side))
+    return false;
+  ec_enc_done(&trial);
+  ec_enc_done(&direct);
+  return !trial.error && !direct.error && trial.rng == direct.rng && a == b;
+}
+
 int main() {
+  if (!check_stereo_refinement(-1) || !check_stereo_refinement(1)) {
+    std::cerr << "stereo refinement differs from direct encoding\n";
+    return 1;
+  }
   {
     const auto dominant = [](float right) {
       const float signal[] = {.5f, right, -.5f, -right};
