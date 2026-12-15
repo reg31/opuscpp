@@ -19995,7 +19995,7 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
   return delta;
 }
 
-static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_state* lbrr, opus_int32* pnBytesOut, ec_enc* psRangeEnc, int condCoding, int maxBits, int useCBR, int lbrr_gain_reduction, bool protect_quiet_lbrr, opus_int16* input_buffer, silk_lbrr_channel_state* sealed, int* onset_cost_q3) {
+static int silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_state* lbrr, ec_enc* psRangeEnc, int condCoding, int maxBits, int useCBR, int lbrr_gain_reduction, bool protect_quiet_lbrr, opus_int16* input_buffer, silk_lbrr_channel_state* sealed) {
   silk_encoder_control_FLP sEncCtrl;
   const auto lbrr_pre_frame_nlsf = psEnc->sCmn.prev_NLSFq_Q15;
   psEnc->sCmn.indices.Seed = psEnc->sCmn.frameCounter++ & 3;
@@ -20024,8 +20024,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   }
   if (psEnc->sCmn.prefillFlag) {
     psEnc->x_buf.commit(input_buffer + 1, frame, history);
-    *pnBytesOut = 0;
-    return;
+    return 0;
   }
   unsigned empty_subframes = 0;
   if (psEnc->sCmn.nChannelsInternal == 1 && !(psEnc->sCmn.first_frame_after_reset && psEnc->sCmn.frameCounter == 1)) {
@@ -20272,10 +20271,11 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   }
   const auto& channel = psEnc->sCmn;
   const auto& gains = channel.indices.GainsIndices;
-  if (onset_cost_q3 != nullptr && channel.indices.signalType == 1 && gains[0] >= sEncCtrl.lastGainIndexPrev + 16 && (gains[0] & 7) >= 2 &&
-      gains[1] >= 4 && gains[1] <= 8 && channel.nb_subfr == 4 && channel.nFramesPerPacket == 1 &&
+  int onset_cost_q3 = 0;
+  if (channel.nFramesPerPacket == 1 && channel.nChannelsInternal == 1 && channel.indices.signalType == 1 && gains[0] >= sEncCtrl.lastGainIndexPrev + 16 && (gains[0] & 7) >= 2 &&
+      gains[1] >= 4 && gains[1] <= 8 && channel.nb_subfr == 4 &&
       !channel.first_frame_after_reset && !channel.dtx_omitted && !lbrr_deferred_generate && !condCoding && !channel.sLP.mode)
-    *onset_cost_q3 = silk_refine_onset(channel, sEncCtrl, prepared, nsq_samples.data(), nsq_working.xq + channel.ltp_mem_length - channel.frame_length,
+    onset_cost_q3 = silk_refine_onset(channel, sEncCtrl, prepared, nsq_samples.data(), nsq_working.xq + channel.ltp_mem_length - channel.frame_length,
                       frame_pulses.data(), *psRangeEnc, sRangeEnc_copy, entry_context, ec_buf_copy, maxBits);
   if (sealed != nullptr)
     capture_sealed_silk_frame(*sealed, psEnc->sCmn.nFramesEncoded, psEnc->sCmn.indices, frame_pulses.data(), *psRangeEnc);
@@ -20311,7 +20311,7 @@ static void silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_chann
   psEnc->sCmn.prevLag = sEncCtrl.pitchL[psEnc->sCmn.nb_subfr - 1];
   psEnc->sCmn.prevSignalType = psEnc->sCmn.indices.signalType;
   psEnc->sCmn.first_frame_after_reset = 0;
-  *pnBytesOut = ((ec_tell(psRangeEnc) + 7) >> (3));
+  return onset_cost_q3;
 }
 
 static bool silk_refine_stereo_high(ec_enc& coder, silk_stereo_code code, const silk_stereo_pred_indices& ix,
@@ -20642,16 +20642,18 @@ static int silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, c
                                  !prefillFlag && !encControl->useCBR
                              ? &psEnc->lbrr->channels[1]
                              : nullptr;
-          silk_encode_frame_FLP(&state_Fxx[n], lbrr, nBytesOut, psRangeEnc, condCoding, maxBits, useCBR,
+          onset_cost_q3 = silk_encode_frame_FLP(&state_Fxx[n], lbrr, psRangeEnc, condCoding, maxBits, useCBR,
                                 lbrr_gain_reduction(n, encControl->packet_cbr ? 2 : 0),
-                                n == 0 || (n == 1 && side_worth_protecting), input_buffers[n].data(), sealed, encControl->nChannelsInternal == 1 ? &onset_cost_q3 : nullptr);
+                                n == 0 || (n == 1 && side_worth_protecting), input_buffers[n].data(), sealed);
         }
         state_Fxx[n].sCmn.nFramesEncoded++;
       }
+      if (state0.nFramesEncoded == state0.nFramesPerPacket)
+        *nBytesOut = prefillFlag ? 0 : (ec_tell(psRangeEnc) + 7) >> 3;
       psEnc->sStereo.refined_high =
           high_code.shift && silk_refine_stereo_high(*psRangeEnc, high_code, psEnc->sStereo.predIx[frame_index], previous, state_Fxx[0], state_Fxx[1]);
       psEnc->prev_decode_only_middle = psEnc->sStereo.mid_only_flags[state0.nFramesEncoded - 1];
-      if (*nBytesOut > 0 && state0.nFramesEncoded == state0.nFramesPerPacket) {
+      if (state0.nFramesEncoded == state0.nFramesPerPacket && *nBytesOut > 0) {
         int flags = 0;
         for (int n = 0; n < encControl->nChannelsInternal; ++n) {
           for (int i = 0; i < state_Fxx[n].sCmn.nFramesPerPacket; ++i)
