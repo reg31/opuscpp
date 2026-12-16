@@ -3,7 +3,7 @@
   "acceptance": "PASS",
   "failure_is_non_gating_for_measurement_completion": true,
   "waiver": false,
-  "summary": "dtx_comparison=PASS false_positive_opuscpp=0 false_positive_official=0 reentry_nrmse_opuscpp=0.298346 reentry_nrmse_official=0.762239 reentry_gain_db_opuscpp=0.837404 reentry_gain_db_official=1.646307 silence_dtx_opuscpp=406 silence_dtx_official=406 steady_noise_dtx_opuscpp=120 steady_noise_dtx_official=0",
-  "stdout_sha256": "041a36e2d952777c38b0487ad8c2c9888ba7b0177953f3049368025c89a69a30",
+  "summary": "dtx_comparison=PASS false_positive_opuscpp=0 false_positive_official=0 reentry_nrmse_opuscpp=0.299173 reentry_nrmse_official=0.762239 reentry_gain_db_opuscpp=0.820104 reentry_gain_db_official=1.646307 silence_dtx_opuscpp=406 silence_dtx_official=406 steady_noise_dtx_opuscpp=120 steady_noise_dtx_official=0",
+  "stdout_sha256": "aead70bdd492f91f7510feae64be722efacdfc9c25fce96bd8f60f7b4a67b232",
   "source_sha256": "da4c831bf8665f0cb8006425fc0e58bfec5f88434f81bfbb3ddfc7c27d3cb93f"
 }
