@@ -15081,9 +15081,47 @@ OPUSCPP_COLD_NOINLINE static int celt_fold_intensity(const celt_intensity_split&
   return intensity;
 }
 
-OPUSCPP_COLD_NOINLINE static int celt_dual_fold_intensity(const celt_norm* X, const int* tf_res, int start, int LM, int depth, const int* shape, int intensity) {
+OPUSCPP_COLD_NOINLINE static int celt_dual_fold_intensity(const celt_intensity_split& split, int start, int LM, int depth, const int* shape, int intensity) {
   const int B = 1 << LM;
   const int stride = celt_short_mdct_size << LM;
+  const auto* X = split.X;
+  const auto* tf_res = split.tf_res;
+  if (B >= 4 && intensity + 1 < depth) {
+    const auto separated = [&] {
+      int early = 0;
+      for (int i = intensity; i < depth; ++i) {
+        const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + i];
+        if (celt_pulse_index(cache, shape[i] / 2) < 3)
+          return false;
+        const auto power = [&](int channel, int first, int last) {
+          const auto* band = X + channel * stride;
+          float sum = 0;
+          for (int j = eband5ms[i] * B; j < eband5ms[i + 1] * B; j += B)
+            for (int t = first; t < last; ++t)
+              sum += band[j + t] * band[j + t];
+          return sum;
+        };
+        if (!(power(early, 0, B / 4) > .8f)) {
+          if (i != intensity || !(power(1, 0, B / 4) > .8f))
+            return false;
+          early = 1;
+        }
+        if (!(power(1 - early, B / 2 + 1, B) > .8f))
+          return false;
+      }
+      for (int c = 0; c < 2; ++c) {
+        const auto* e = split.energy + c * celt_default_nb_ebands;
+        const auto energy = [&](int a, int b) {
+          return std::inner_product(e + a, e + b, e + a, 0.f);
+        };
+        if (!(128.f * energy(intensity, depth) > energy(start, intensity)))
+          return false;
+      }
+      return true;
+    };
+    if (separated())
+      return depth;
+  }
   int fold = 0;
   bool update = true;
   for (int j = start; j <= depth; ++j) {
@@ -15391,7 +15429,7 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     if (Encode && codedBands < end && split && kept > start + 1 && !*dual_stereo) [[unlikely]]
       signalled = celt_fold_intensity(*split, start, end, LM, codedBands, bits, kept, is_transient);
     else if (dual_fold) [[unlikely]]
-      signalled = celt_dual_fold_intensity(split->X, split->tf_res, start, LM, codedBands, bits, kept);
+      signalled = celt_dual_fold_intensity(*split, start, LM, codedBands, bits, kept);
     *intensity = start + ec_code<ec_enc_uint, ec_dec_uint>(ec, Encode, Encode ? signalled - start : 0, codedBands + 1 - start);
   } else
     *intensity = 0;
