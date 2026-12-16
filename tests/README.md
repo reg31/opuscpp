@@ -29,7 +29,8 @@ c++ caller.o opus_codec.o -o caller_current
 encoder and decodes each stream with two opuscpp decoders. It checks PCM16 output
 against the float output with the official soft clipper applied to ordinary packets.
 The test covers all five sample rates, channel remapping, packets from 2.5 to 120 ms,
-loss concealment, FEC requests, resets and switching between PCM16 and float.
+loss concealment, FEC requests, resets, bitrate transitions, overlapping packet and
+PCM buffers, and switching between PCM16 and float.
 Use the default C++ linkage here so both codecs can run in one executable.
 
 ```sh

@@ -1165,6 +1165,7 @@ struct silk_EncControlStruct {
 struct silk_DecControlStruct {
   opus_int32 nChannelsInternal, nChannelsAPI, internalSampleRate, API_sampleRate;
   int payloadSize_ms;
+  opus_int16* mono_pcm;
 };
 
 struct silk_encoder;
@@ -1502,7 +1503,7 @@ static void smooth_fade(const opus_res* in1, const opus_res* in2, opus_res* out,
   }
 }
 
-static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_res* pcm, int frame_size, int decode_fec) {
+static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_res* pcm, int frame_size, int decode_fec, opus_int16* mono = nullptr) {
   ec_dec dec;
   int celt_ret = 0;
   int redundancy = 0, redundancy_bytes = 0, celt_to_silk = 0;
@@ -1546,7 +1547,7 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
                                                                                              : 16000
                                                                    : 16000;
     silk_DecControlStruct dec_control{internal_channels, st->channels, internal_sample_rate,
-                                      st->Fs, std::max(10, 1000 * frame_size / st->Fs)};
+                                      st->Fs, std::max(10, 1000 * frame_size / st->Fs), mono};
     const int lost_flag = data == nullptr ? 1 : 2 * !!decode_fec;
     for (opus_int32 decoded_samples = 0, silk_frame_size = 0; decoded_samples < frame_size; decoded_samples += silk_frame_size) {
       if (silk_Decode(silk_dec, &dec_control, lost_flag, decoded_samples == 0, &dec, pcm_ptr, &silk_frame_size) != 0) {
@@ -1556,6 +1557,8 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
         silk_frame_size = frame_size - decoded_samples;
         zero_n_items(pcm_ptr, static_cast<std::size_t>(silk_frame_size * st->channels));
       }
+      if (dec_control.mono_pcm)
+        dec_control.mono_pcm += silk_frame_size;
       pcm_ptr += silk_frame_size * st->channels;
     }
     if (pcm_too_small) {
@@ -1613,6 +1616,10 @@ static int opus_decode_frame_slice(OpusDecoder* st, const unsigned char* data, o
     st->rangeFinal = data != nullptr ? dec.rng : 0;
   }
   if (redundancy && !celt_to_silk) {
+    if (mono) {
+      for (int i = 0; i < frame_size; ++i)
+        pcm[i] = static_cast<float>(mono[i]) * (1.f / 32768.f);
+    }
     celt_decoder_reset_state(celt_dec);
     celt_dec->start = 0;
     celt_decode_with_ec(celt_dec, data + len, redundancy_bytes, redundant_audio, F5, nullptr);
@@ -1717,7 +1724,7 @@ static bool try_quantize_pcm16(const float* x, opus_int16* pcm, std::size_t coun
 }
 
 constexpr int opus_decode_fast_unavailable = -1000000;
-static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_res* pcm, int frame_size, int decode_fec, opus_int16* pcm16 = nullptr) {
+static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_res* pcm, int frame_size, int decode_fec, opus_int16* pcm16 = nullptr, opus_int16* mono = nullptr) {
   if ((decode_fec || len <= 0 || data == nullptr) && (frame_size % (st->Fs / 400) != 0 || frame_size > opus_max_frame_samples_48k)) {
     return -1;
   }
@@ -1790,7 +1797,7 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
     const int ret = direct                  ? celt_decode_with_ec(celt_dec, data, frame_lengths[i], pcm != nullptr ? pcm + sample_offset : nullptr, packet_frame_size,
                                                                   nullptr, pcm16 ? &target : nullptr)
                     : frame_lengths[i] <= 1 ? opus_conceal_frames(st, pcm + sample_offset, packet_frame_size)
-                                            : opus_decode_frame_slice(st, data, frame_lengths[i], pcm + sample_offset, frame_size - nb_samples, decode_fec);
+                                            : opus_decode_frame_slice(st, data, frame_lengths[i], pcm + sample_offset, frame_size - nb_samples, decode_fec, mono);
     if (ret < 0) {
       return ret;
     }
@@ -1810,12 +1817,17 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
 
 static int decode_pcm16_frames(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_int16* pcm, int frame_size, int decode_fec,
                                bool could_use_grid, opus_res* output) {
-  const int ret = decode_native(st, data, len, output, frame_size, decode_fec);
+  const auto before = std::less<const void*>{};
+  const bool direct_mono = could_use_grid && st->channels == 1 && st->clip_curve[0] == 0.f &&
+                           (!before(data, pcm + frame_size) || !before(pcm, data + len));
+  const int ret = decode_native(st, data, len, output, frame_size, decode_fec, nullptr, direct_mono ? pcm : nullptr);
   if (ret > 0) {
     const auto count = static_cast<std::size_t>(ret * st->channels);
     if (data && len > 0 && !decode_fec) {
       if (!st->clip_curve[0] && !st->clip_curve[1]) {
         if (could_use_grid && !st->prev_redundancy) {
+          if (direct_mono)
+            return ret;
           for (std::size_t i = 0; i < count; ++i)
             pcm[i] = static_cast<opus_int16>(output[i] * 32768.f);
           return ret;
@@ -15830,13 +15842,20 @@ silk_resample_decoder_3x(silk_resampler_state_struct& resampler, std::span<opus_
   });
 }
 
-static inline void silk_resample_and_store_channel(silk_decoder_state& state, std::span<opus_int16, OPUS_FRAME_SIZE_20MS> resampled, const opus_int16* input, int input_samples, opus_res* samplesOut, int output_samples, int api_channels, int channel, bool duplicate) {
+static inline void silk_resample_and_store_channel(silk_decoder_state& state, std::span<opus_int16, OPUS_FRAME_SIZE_20MS> resampled, const opus_int16* input, int input_samples, opus_res* samplesOut, int output_samples, int api_channels, int channel, bool duplicate, opus_int16* mono) {
+  if (mono && output_samples == OPUS_FRAME_SIZE_20MS)
+    resampled = std::span<opus_int16, OPUS_FRAME_SIZE_20MS>{mono, OPUS_FRAME_SIZE_20MS};
   auto& resampler = state.resampler_state;
   if (resampler.resampler_function == 2 && resampler.Fs_in_kHz == 16 && resampler.Fs_out_kHz == 48 && resampler.invRatio_Q16 == 43691 &&
       (input_samples == silk_max_frame_length / 2 || input_samples == silk_max_frame_length) && output_samples == 3 * input_samples)
     silk_resample_decoder_3x(resampler, resampled, input, input_samples);
   else
     silk_resampler(&resampler, resampled.data(), input, input_samples);
+  if (mono) {
+    if (mono != resampled.data())
+      copy_n_items(resampled.data(), static_cast<std::size_t>(output_samples), mono);
+    return;
+  }
   constexpr float scale = 1.f / 32768.f;
   if (duplicate) {
     for (int i = 0; i < output_samples; ++i) {
@@ -15974,7 +15993,7 @@ int silk_Decode(silk_decoder* psDec, silk_DecControlStruct* decControl, int lost
   for (int n = 0; n < resampled_channels; ++n) {
     const int input_channel = n < decControl->nChannelsInternal ? n : 0;
     silk_resample_and_store_channel(*channel_state[n], samplesOut2_tmp, &samplesOut1_tmp[input_channel][1], nSamplesOutDec, samplesOut,
-                                    *nSamplesOut, decControl->nChannelsAPI, n, duplicate);
+                                    *nSamplesOut, decControl->nChannelsAPI, n, duplicate, decControl->mono_pcm);
   }
   if (lostFlag != 1)
     psDec->prev_decode_only_middle = decode_only_middle;
