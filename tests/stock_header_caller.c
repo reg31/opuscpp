@@ -60,6 +60,16 @@ static int check_stream(int rate, int channels, int application) {
     CHECK(opus_decode(decoder, NULL, 0, output, frame, 0) == frame);
   }
 
+  if (application == OPUS_APPLICATION_VOIP && rate <= 16000) {
+    const int samples = rate * 60 / 1000;
+    memset(input, 0, sizeof input);
+    CHECK(opus_encoder_ctl(encoder, OPUS_SET_VBR(1)) == OPUS_OK);
+    CHECK(opus_encoder_ctl(encoder, OPUS_RESET_STATE) == OPUS_OK);
+    CHECK(opus_encode(encoder, input, samples, packet, sizeof packet) > 0);
+    CHECK(opus_encoder_ctl(encoder, OPUS_SET_BITRATE(OPUS_AUTO)) == OPUS_OK);
+    CHECK(opus_encoder_ctl(encoder, OPUS_GET_BITRATE(&value)) == OPUS_OK && value == rate * channels + 60 * rate / samples);
+  }
+
   CHECK(strcmp(opus_strerror(OPUS_OK), "success") == 0);
   opus_encoder_destroy(encoder);
   opus_decoder_destroy(decoder);
