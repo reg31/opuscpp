@@ -23,6 +23,20 @@ c++ caller.o opus_codec.o -o caller_current
 ./caller_current
 ```
 
+## PCM16 playback
+
+[`pcm16_playback.cpp`](pcm16_playback.cpp) generates packets using the official
+encoder and decodes each stream with two opuscpp decoders. It checks PCM16 output
+against the float output with the official soft clipper applied to ordinary packets.
+The test covers all five sample rates, channel remapping, packets from 2.5 to 120 ms,
+loss concealment, FEC requests, resets and switching between PCM16 and float.
+Use the default C++ linkage here so both codecs can run in one executable.
+
+```sh
+c++ -std=c++23 -O2 -Isrc tests/pcm16_playback.cpp src/opus_codec.cpp "$OPUS_LIBRARY" -o pcm16_playback
+./pcm16_playback
+```
+
 ## Voice conditioning release regression
 
 [`voice_conditioning_release.cpp`](voice_conditioning_release.cpp) checks that provisional and normal cues use the same falling-score envelope, provisional state expires, rumble/DC protection still attacks promptly, and clean input recovers after contamination. Its 133 explicit checks remain active with `-DNDEBUG`; the previous coefficient selection fails 61 checks specific to the provisional fall. The harness includes the implementation and builds on its own:

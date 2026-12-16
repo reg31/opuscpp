@@ -209,6 +209,14 @@ Recovery requires one packet of delay. If packet `N` is missing and packet `N+1`
 `N+1` first with `decode_fec = 1` to recover `N`, then decode the same packet normally with
 `decode_fec = 0` to obtain `N+1`. If no redundant frame is present, the decoder returns packet-loss concealment output. Recovery metrics and the full packet/configuration coverage are in [`tests/metrics/README.md`](../tests/metrics/README.md).
 
+## PCM16 playback
+
+`opus_decode` soft-clips peaks above full scale before rounding to PCM16. The
+decoder tracks the end of each channel's waveform across packet boundaries.
+Ordinary `opus_decode_float` calls return the unshaped samples and clear that
+history. Loss concealment and FEC requests leave it unchanged. `OPUS_RESET_STATE`
+clears it.
+
 ## Supported decoder CTLs
 
 | CTL | Macro | Notes |

@@ -903,8 +903,13 @@ static int hybrid_celt_funding_reserve(int LM, int channels, int end, int nomina
 
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients = false, int funded_bytes = 0, int funded_frac = 0, bool caller_limited = false, bool quiet_speech = false, float high_band_gain = 1.f, int onset_cost_q3 = 0);
 static void celt_encoder_reset_state(CeltEncoderInternal* st);
+struct DirectPcm16 {
+  opus_int16* samples;
+  float* curve;
+};
+
 static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec,
-                               opus_int16* pcm16 = nullptr, bool accumulate = false);
+                               const DirectPcm16* output = nullptr, bool accumulate = false);
 static void celt_decoder_reset_state(CeltDecoderInternal* st);
 template <typename T>
 using numeric_blob_storage_t =
@@ -1469,11 +1474,14 @@ struct OpusDecoder {
   opus_int32 Fs;
   opus_uint8 channels, stream_channels, prev_redundancy;
   opus_int16 mode, prev_mode, bandwidth;
-  int frame_size, last_packet_duration;
+  opus_int16 frame_size;
+  int last_packet_duration;
   opus_uint32 rangeFinal;
+  float clip_curve[2];
 };
 static_assert(std::is_standard_layout_v<OpusDecoder>);
 static_assert(sizeof(OpusDecoder) <= 80);
+static_assert(opus_max_frame_samples_48k <= std::numeric_limits<opus_int16>::max());
 [[nodiscard]] static inline auto decoder_silk_state(OpusDecoder* st) noexcept -> silk_decoder* {
   return offset_ptr<silk_decoder>(st, align(sizeof(OpusDecoder)));
 }
@@ -1639,13 +1647,73 @@ static int opus_conceal_frames(OpusDecoder* st, opus_res* pcm, int frame_size) {
   }
   const int F20 = st->Fs / 50;
   for (int decoded = 0; decoded < frame_size;) {
-    const int ret = opus_decode_frame_slice(st, nullptr, 0, pcm + decoded * st->channels, std::min({frame_size - decoded, st->frame_size, F20}), 0);
+    const int ret = opus_decode_frame_slice(st, nullptr, 0, pcm + decoded * st->channels, std::min<int>({frame_size - decoded, st->frame_size, F20}), 0);
     if (ret < 0) {
       return ret;
     }
     decoded += ret;
   }
   return frame_size;
+}
+
+static void shape_pcm_peaks(float* interleaved, int frames, int channels, float* tail) noexcept {
+  for (int channel = 0; channel < channels; ++channel) {
+    const auto sample = [&](int frame) -> float& {
+      return interleaved[frame * channels + channel];
+    };
+    for (int i = 0; i < frames; ++i)
+      sample(i) = std::clamp(sample(i), -2.f, 2.f);
+    const auto bend = [&](int i, float scale) {
+      float& x = sample(i);
+      const volatile float change = scale * x * x;
+      x += change;
+    };
+    const float previous = std::exchange(tail[channel], 0.f);
+    for (int i = 0; i < frames && sample(i) * previous < 0.f; ++i)
+      bend(i, previous);
+
+    const float initial = sample(0);
+    for (int i = 0; i < frames;) {
+      if (!(std::abs(sample(i)) > 1.f)) {
+        ++i;
+        continue;
+      }
+      const float sign = std::copysign(1.f, sample(i));
+      int first = i;
+      while (first && sample(first - 1) * sign >= 0.f)
+        --first;
+      int apex = i;
+      while (++i < frames && sign * sample(i) >= 0.f) {
+        if (sign * sample(i) > sign * sample(apex))
+          apex = i;
+      }
+      const float peak = sign * sample(apex);
+      const float base = sign * ((1.f - peak) / (peak * peak));
+      const volatile float margin = base * 2.4e-7f;
+      const float curve = base + margin;
+      for (int j = first; j < i; ++j)
+        bend(j, curve);
+      if (!first && apex >= 2) {
+        float level = initial - sample(0);
+        const float step = level / apex;
+        for (int j = 0; j < apex; ++j) {
+          level -= step;
+          sample(j) = std::clamp(sample(j) + level, -1.f, 1.f);
+        }
+      }
+      if (i == frames)
+        tail[channel] = curve;
+    }
+  }
+}
+
+static bool try_quantize_pcm16(const float* x, opus_int16* pcm, std::size_t count) noexcept {
+  opus_uint32 peak = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    peak = std::max(peak, std::bit_cast<opus_uint32>(x[i]) & 0x7fffffffu);
+    pcm[i] = static_cast<opus_int16>(std::bit_cast<opus_uint32>(x[i] * 32768.f + 12582912.f));
+  }
+  return peak < std::bit_cast<opus_uint32>(32767.5f / 32768.f);
 }
 
 constexpr int opus_decode_fast_unavailable = -1000000;
@@ -1657,7 +1725,7 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
   const bool packet_celt = (toc & 0x80) != 0;
   bool direct = !decode_fec && len > 1 && packet_celt && st->Fs == 48000 &&
                 !(st->prev_mode > 0 && st->prev_mode != opus_mode_celt_only && !st->prev_redundancy);
-  if (pcm16 != nullptr && !direct) {
+  if (pcm16 != nullptr && (!direct || (toc & 3) != 0)) {
     return opus_decode_fast_unavailable;
   }
   const auto conceal_packet = [&](int samples) {
@@ -1707,7 +1775,7 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
   }
   st->mode = packet_mode;
   st->bandwidth = packet_bandwidth;
-  st->frame_size = packet_frame_size;
+  st->frame_size = static_cast<opus_int16>(packet_frame_size);
   st->stream_channels = packet_stream_channels;
   auto* celt_dec = decoder_celt_state(st);
   if (direct) {
@@ -1715,11 +1783,12 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
     celt_dec->stream_channels = packet_stream_channels;
     celt_dec->start = 0;
   }
+  const DirectPcm16 target{pcm16, st->clip_curve};
   int nb_samples = decode_fec ? frame_size - packet_frame_size : 0;
   for (int i = 0; i < (decode_fec ? 1 : frame_count); i++) {
     const int sample_offset = nb_samples * st->channels;
     const int ret = direct                  ? celt_decode_with_ec(celt_dec, data, frame_lengths[i], pcm != nullptr ? pcm + sample_offset : nullptr, packet_frame_size,
-                                                                  nullptr, pcm16 != nullptr ? pcm16 + sample_offset : nullptr)
+                                                                  nullptr, pcm16 ? &target : nullptr)
                     : frame_lengths[i] <= 1 ? opus_conceal_frames(st, pcm + sample_offset, packet_frame_size)
                                             : opus_decode_frame_slice(st, data, frame_lengths[i], pcm + sample_offset, frame_size - nb_samples, decode_fec);
     if (ret < 0) {
@@ -1739,21 +1808,33 @@ static int decode_native(OpusDecoder* st, const unsigned char* data, opus_int32 
   return nb_samples;
 }
 
+static int decode_pcm16_frames(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_int16* pcm, int frame_size, int decode_fec,
+                               bool could_use_grid, opus_res* output) {
+  const int ret = decode_native(st, data, len, output, frame_size, decode_fec);
+  if (ret > 0) {
+    const auto count = static_cast<std::size_t>(ret * st->channels);
+    if (data && len > 0 && !decode_fec) {
+      if (!st->clip_curve[0] && !st->clip_curve[1]) {
+        if (could_use_grid && !st->prev_redundancy) {
+          for (std::size_t i = 0; i < count; ++i)
+            pcm[i] = static_cast<opus_int16>(output[i] * 32768.f);
+          return ret;
+        }
+        if (try_quantize_pcm16(output, pcm, count))
+          return ret;
+      }
+      shape_pcm_peaks(output, ret, st->channels, st->clip_curve);
+    }
+    celt_float2int16_c(output, pcm, count);
+  }
+  return ret;
+}
+
 template <std::size_t Capacity>
 static int decode_pcm16_fallback(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_int16* pcm, int frame_size, int decode_fec,
                                  bool could_use_grid) {
   std::array<opus_res, Capacity> output;
-  const int ret = decode_native(st, data, len, output.data(), frame_size, decode_fec);
-  if (ret > 0) {
-    const auto count = static_cast<std::size_t>(ret * st->channels);
-    if (could_use_grid && !st->prev_redundancy) {
-      for (std::size_t i = 0; i < count; ++i)
-        pcm[i] = static_cast<opus_int16>(output[i] * 32768.f);
-    } else {
-      celt_float2int16_c(output.data(), pcm, count);
-    }
-  }
-  return ret;
+  return decode_pcm16_frames(st, data, len, pcm, frame_size, decode_fec, could_use_grid, output.data());
 }
 
 template <typename Sample>
@@ -1764,7 +1845,10 @@ static int decode_to_output(OpusDecoder* st, const unsigned char* data, opus_int
     return -1;
   }
   if constexpr (std::same_as<Sample, float>) {
-    return decode_native(st, data, len, pcm, frame_size, decode_fec);
+    const int result = decode_native(st, data, len, pcm, frame_size, decode_fec);
+    if (result > 0 && data && len > 0 && !decode_fec)
+      st->clip_curve[0] = st->clip_curve[1] = 0.f;
+    return result;
   } else {
     const int fast_ret = decode_native(st, data, len, nullptr, frame_size, decode_fec, pcm);
     if (fast_ret != opus_decode_fast_unavailable) {
@@ -11335,17 +11419,15 @@ static void celt_decoder_reset_state(CeltDecoderInternal* st) {
   st->skip_plc = 1;
 }
 
-template <bool Accumulate, typename Sample> static inline void deemphasis_output(Sample& out, celt_sig sample) noexcept {
-  if constexpr (std::same_as<Sample, opus_int16>) {
-    out = static_cast<opus_int16>(pcm_float2int(std::clamp(sample, -32768.f, 32767.f)));
-  } else if constexpr (Accumulate) {
+template <bool Accumulate> static inline void deemphasis_output(opus_res& out, celt_sig sample) noexcept {
+  if constexpr (Accumulate) {
     out += signal_to_float_pcm(sample);
   } else {
     out = signal_to_float_pcm(sample);
   }
 }
 
-template <typename Sample, bool Accumulate = false> static void deemphasis(celt_sig* const* in, Sample* pcm, int N, int C, int downsample, celt_sig* mem) {
+template <bool Accumulate = false> static void deemphasis(celt_sig* const* in, opus_res* pcm, int N, int C, int downsample, celt_sig* mem) {
 #if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
   if (C == 2
 #if defined(OPUSCPP_SIMD_NEON)
@@ -11357,37 +11439,7 @@ template <typename Sample, bool Accumulate = false> static void deemphasis(celt_
     const auto* right = in[1];
     int output = 0;
     int next_output = 0;
-    int j = 0;
-#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__)
-    if constexpr (std::is_same_v<Sample, opus_int16>) {
-      if (downsample == 1) {
-        auto previous = vld1_f32(mem);
-        const auto minimum = vdupq_n_f32(-32768.f);
-        const auto maximum = vdupq_n_f32(32767.f);
-        const auto magic_bits = vdupq_n_s32(0x4b400000);
-        const auto apply = [&](int k) {
-          const float32x2_t input{left[k], right[k]};
-          const auto sample = input + 1e-30f + previous;
-          previous = celt_preemphasis[0] * sample;
-          return sample;
-        };
-        for (; j + 1 < N; j += 2) {
-          const auto a = apply(j);
-          const auto b = apply(j + 1);
-          const auto stereo = vcombine_f32(a, b);
-          auto clamped = vbslq_f32(vcltq_f32(stereo, minimum), minimum, stereo);
-          clamped = vbslq_f32(vcgtq_f32(clamped, maximum), maximum, clamped);
-          const auto integer = vsubq_s32(vreinterpretq_s32_f32(clamped + 12582912.f), magic_bits);
-          vst1_s16(pcm + 2 * j, vmovn_s32(integer));
-        }
-        left_mem = vget_lane_f32(previous, 0);
-        right_mem = vget_lane_f32(previous, 1);
-        output = 2 * j;
-        next_output = j;
-      }
-    }
-#endif
-    for (; j < N; ++j) {
+    for (int j = 0; j < N; ++j) {
       const celt_sig left_sample = left[j] + 1e-30f + left_mem;
       const celt_sig right_sample = right[j] + 1e-30f + right_mem;
       left_mem = celt_preemphasis[0] * left_sample;
@@ -11422,9 +11474,101 @@ template <typename Sample, bool Accumulate = false> static void deemphasis(celt_
   }
 }
 
+static bool try_deemphasis_pcm16(celt_sig* const* in, opus_int16* pcm, int frames, int channels, celt_sig* mem) {
+  static_assert(celt_short_mdct_size % 4 == 0);
+  std::array<float, 2> next{};
+#if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
+  if (channels == 2) {
+    auto previous = _mm_setr_ps(mem[0], mem[1], 0.f, 0.f);
+    const auto scale = _mm_set1_ps(celt_preemphasis[0]);
+    const auto offset = _mm_set1_ps(1e-30f);
+    const auto sign = _mm_set1_ps(-0.f);
+    auto high = _mm_setzero_si128();
+    const auto pair = [&](__m128 samples) {
+      const auto first = _mm_add_ps(samples, previous);
+#if defined(__FMA__)
+      const auto step = _mm_movelh_ps(_mm_setzero_ps(), _mm_mul_ps(scale, first));
+      const auto stereo = _mm_add_ps(first, step);
+      previous = _mm_movehl_ps(_mm_setzero_ps(), _mm_mul_ps(scale, stereo));
+      return stereo;
+#else
+      const auto second = _mm_add_ps(_mm_movehl_ps(samples, samples), _mm_mul_ps(scale, first));
+      previous = _mm_mul_ps(scale, second);
+      return _mm_movelh_ps(first, second);
+#endif
+    };
+    for (int i = 0; i < frames; i += 4) {
+      const auto a = _mm_add_ps(_mm_loadu_ps(in[0] + i), offset);
+      const auto b = _mm_add_ps(_mm_loadu_ps(in[1] + i), offset);
+      const auto x = pair(_mm_unpacklo_ps(a, b));
+      const auto y = pair(_mm_unpackhi_ps(a, b));
+      const auto xp = _mm_castps_si128(_mm_andnot_ps(sign, x));
+      const auto yp = _mm_castps_si128(_mm_andnot_ps(sign, y));
+      high = _mm_max_epu32(high, _mm_max_epu32(xp, yp));
+      const auto samples = _mm_packs_epi32(_mm_cvtps_epi32(x), _mm_cvtps_epi32(y));
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(pcm + 2 * i), samples);
+    }
+    if (_mm_movemask_ps(_mm_cmpnle_ps(_mm_castsi128_ps(high), _mm_set1_ps(32768.f))))
+      return false;
+    next[0] = _mm_cvtss_f32(previous);
+    next[1] = _mm_cvtss_f32(_mm_shuffle_ps(previous, previous, _MM_SHUFFLE(1, 1, 1, 1)));
+  } else
+#elif defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
+  if (channels == 2) {
+    auto previous = vld1_f32(mem);
+    auto high = vdupq_n_f32(0.f);
+    const auto apply = [&](int i) {
+      const float32x2_t input{in[0][i], in[1][i]};
+      const auto sample = input + 1e-30f + previous;
+      previous = celt_preemphasis[0] * sample;
+      return sample;
+    };
+    for (int i = 0; i < frames; i += 2) {
+      const auto a = apply(i);
+      const auto b = apply(i + 1);
+      const auto stereo = vcombine_f32(a, b);
+      high = vmaxq_f32(high, vabsq_f32(stereo));
+      vst1_s16(pcm + 2 * i, vqmovn_s32(vcvtnq_s32_f32(stereo)));
+    }
+    if (!(vmaxvq_f32(high) <= 32768.f))
+      return false;
+    vst1_f32(next.data(), previous);
+  } else
+#endif
+  {
+    if (channels == 1) {
+      float value = mem[0];
+      for (int i = 0; i < frames; ++i) {
+        const float sample = in[0][i] + 1e-30f + value;
+        value = celt_preemphasis[0] * sample;
+        if (!(std::abs(sample) <= 32767.f)) [[unlikely]]
+          return false;
+        pcm[i] = static_cast<opus_int16>(pcm_float2int(sample));
+      }
+      mem[0] = zero_tiny_float_mem(value);
+      return true;
+    }
+    next[0] = mem[0];
+    next[1] = mem[1];
+    for (int i = 0; i < frames; ++i) {
+      const float left = in[0][i] + 1e-30f + next[0];
+      const float right = in[1][i] + 1e-30f + next[1];
+      next[0] = celt_preemphasis[0] * left;
+      next[1] = celt_preemphasis[0] * right;
+      if (!(std::abs(left) <= 32767.f && std::abs(right) <= 32767.f)) [[unlikely]]
+        return false;
+      pcm[2 * i] = static_cast<opus_int16>(pcm_float2int(left));
+      pcm[2 * i + 1] = static_cast<opus_int16>(pcm_float2int(right));
+    }
+  }
+  for (int c = 0; c < channels; ++c)
+    mem[c] = zero_tiny_float_mem(next[c]);
+  return true;
+}
+
 static void deemphasis_add(celt_sig* const* in, opus_res* pcm, opus_res* scratch, int N, int C, int downsample, celt_sig* mem, int samples) {
   if (FLT_EVAL_METHOD == 0 && samples != 0) {
-    deemphasis<opus_res, true>(in, pcm, N, C, downsample, mem);
+    deemphasis<true>(in, pcm, N, C, downsample, mem);
     return;
   }
   deemphasis(in, scratch, N, C, downsample, mem);
@@ -11798,7 +11942,7 @@ static void celt_decode_lost(CeltDecoderInternal* st, int N, int LM, const celt_
 #if defined(OPUSCPP_SIMD_AVX2) && (defined(__GNUC__) || defined(__clang__))
 [[gnu::aligned(128)]]
 #endif
-static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, opus_int16* pcm16, bool accumulate) {
+static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* data, int len, opus_res* pcm, int frame_size, ec_dec* dec, const DirectPcm16* output, bool accumulate) {
   ec_dec _dec;
   const int CC = st->channels;
   const int C = st->stream_channels;
@@ -11917,8 +12061,14 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
   }
   st->rng = dec->rng;
   const int ret = ec_tell(dec) > 8 * len ? -3 : frame_size;
-  if (pcm16 != nullptr && st->downsample == 1) {
-    deemphasis(out_syn.data(), pcm16, N, CC, st->downsample, st->preemph_memD);
+  if (output) {
+    const auto [pcm16, curve] = *output;
+    if (curve[0] || curve[1] || !try_deemphasis_pcm16(out_syn.data(), pcm16, N, CC, st->preemph_memD)) {
+      deemphasis(out_syn.data(), spectrum.data(), N, CC, 1, st->preemph_memD);
+      if (ret > 0)
+        shape_pcm_peaks(spectrum.data(), N, CC, curve);
+      celt_float2int16_c(spectrum.data(), pcm16, N * CC);
+    }
   } else if (accumulate) {
     deemphasis_add(out_syn.data(), pcm, spectrum.data(), N, CC, st->downsample, st->preemph_memD, ret < 0 ? 0 : frame_size * CC);
   } else {
