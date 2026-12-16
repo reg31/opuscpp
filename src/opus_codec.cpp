@@ -9628,6 +9628,54 @@ static void celt_shape_fold_tail(celt_norm* x, const celt_ener* energy, const ce
   }
 }
 
+static void celt_shape_hybrid_attack(celt_norm* X, const celt_ener* bandE, int start, int end, int codedBands, int blocks, bool boost) {
+  const auto block_power = [&](int band) {
+    std::array<float, 1 << celt_max_lm> power{};
+    for (int j = blocks * eband5ms[band]; j < blocks * eband5ms[band + 1]; j += blocks)
+      for (int k = 0; k < blocks; ++k)
+        power[k] += X[j + k] * X[j + k];
+    return power;
+  };
+  if (codedBands == start + 1 && bandE[end - 1] > 2.f * bandE[start]) {
+    const auto target = block_power(end - 1);
+    if (std::accumulate(target.begin(), target.begin() + blocks / 2, 0.f) > 2.f / 3.f) {
+      auto scale = block_power(start);
+      for (int k = 0; k < blocks; ++k)
+        scale[k] = std::sqrt(.5f + .5f * std::min(4.f, target[k] / (scale[k] + 1e-15f)));
+      const int begin = blocks * eband5ms[start], stop = blocks * eband5ms[start + 1];
+      for (int j = begin; j < stop; j += blocks)
+        for (int k = 0; k < blocks; ++k)
+          X[j + k] *= scale[k];
+      renormalise_vector(X + begin, stop - begin, 1.f);
+    }
+  } else if (boost && blocks >= 4 && codedBands > start + 1 && codedBands + 1 < end) {
+    const auto top = block_power(end - 1);
+    int pair = 1;
+    for (int k = 2; k < blocks; ++k)
+      if (top[k - 1] + top[k] > top[pair - 1] + top[pair])
+        pair = k;
+    const auto support = [&](int band) {
+      float left = 0.f, right = 0.f;
+      for (int j = blocks * eband5ms[band] + pair; j < blocks * eband5ms[band + 1]; j += blocks) {
+        left += X[j - 1] * X[j - 1];
+        right += X[j] * X[j];
+      }
+      return left + right;
+    };
+    const float share = 2.f / blocks;
+    if (pair > 1 && pair + 1 < blocks && top[pair - 1] + top[pair] > .999f && support(end - 2) > .999f &&
+        support(start) < share && support(start + 1) > 1.f - share) {
+      const int first = blocks * eband5ms[start], last = blocks * eband5ms[start + 1];
+      const float weight = 1.f + share;
+      for (int j = first; j < last; j += blocks) {
+        X[j + pair - 1] *= weight;
+        X[j + pair] *= weight;
+      }
+      renormalise_vector(X + first, last - first, 1.f);
+    }
+  }
+}
+
 static void celt_shape_fold_edge(celt_norm* X, int N, const celt_ener* bandE, int peak, const int* pulses, int LM) {
   for (int c : {0, celt_default_nb_ebands}) {
     const auto* e = bandE + c;
@@ -11460,28 +11508,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       }
     }
   }
-  if (hybrid && C == 1 && shortBlocks > 1 && codedBands == start + 1 && codedBands < end && tf_res[start] == 0 &&
-      bandE[end - 1] > 2.f * bandE[start]) {
-    const int blocks = shortBlocks;
-    const auto block_power = [&](int band) {
-      std::array<float, 1 << celt_max_lm> power{};
-      for (int j = blocks * eband5ms[band]; j < blocks * eband5ms[band + 1]; j += blocks)
-        for (int k = 0; k < blocks; ++k)
-          power[k] += X[j + k] * X[j + k];
-      return power;
-    };
-    const auto target = block_power(end - 1);
-    if (std::accumulate(target.begin(), target.begin() + blocks / 2, 0.f) > 2.f / 3.f) {
-      auto scale = block_power(start);
-      for (int k = 0; k < blocks; ++k)
-        scale[k] = std::sqrt(.5f + .5f * std::min(4.f, target[k] / (scale[k] + 1e-15f)));
-      const int begin = blocks * eband5ms[start], stop = blocks * eband5ms[start + 1];
-      for (int j = begin; j < stop; j += blocks)
-        for (int k = 0; k < blocks; ++k)
-          X[j + k] *= scale[k];
-      renormalise_vector(X + begin, stop - begin, 1.f);
-    }
-  }
+  if (hybrid && C == 1 && shortBlocks > 1 && codedBands < end && tf_res[start] == 0)
+    celt_shape_hybrid_attack(X, bandE, start, end, codedBands, shortBlocks, CC == 1 && !silence && oldBandE[end - 1] > bandLogE[end - 1]);
   if (C == 1 && start == 0 && !silence && !shortBlocks && codedBands + 2 < end && spread_decision != 3) {
     for (int i = std::max(codedBands, 1); i + 2 < end; ++i) {
       if (bandE[i] <= 8.f * std::max(bandE[i - 1], bandE[i + 1]) || bandE[i + 2] < .5f * bandE[i])
