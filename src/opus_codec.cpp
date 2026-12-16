@@ -2853,9 +2853,9 @@ static void gain_fade(opus_res* pcm, opus_val16 g1, opus_val16 g2, int frame_siz
 }
 
 static opus_int32 user_bitrate_to_bitrate(OpusEncoder* st, int frame_rate, int max_data_bytes) {
-  const opus_int32 user_bitrate = st->user_bitrate_bps == -1000 ? 60 * frame_rate + st->Fs * st->channels
-                                  : st->user_bitrate_bps == -1  ? 1500000
-                                                                : st->user_bitrate_bps;
+  const opus_int32 user_bitrate = st->user_bitrate_bps == OPUS_AUTO          ? bits_to_bitrate_for_frame_rate(60, frame_rate) + st->Fs * st->channels
+                                  : st->user_bitrate_bps == OPUS_BITRATE_MAX ? 1500000
+                                                                             : st->user_bitrate_bps;
   return std::min(user_bitrate, bits_to_bitrate_for_frame_rate(max_data_bytes * 8, frame_rate));
 }
 
