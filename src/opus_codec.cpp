@@ -5640,6 +5640,8 @@ static constexpr int celt_triangle_index(int fm, int half) noexcept {
   return upper ? 2 * half - i : i;
 }
 
+constexpr std::array<float, 9> fine_power_decision_bias{0.f, 0.084962502121925354f, 0.043106608092784882f, 0.021633801981806755f, 0.010827038437128067f, 0.0054147890768945217f, 0.0027075533289462328f, 0.001353796455077827f, 0.00067690073046833277f};
+
 struct mono_fold_plan {
   unsigned protect_mask = 0;
   unsigned changed_mask = 0;
@@ -5647,6 +5649,7 @@ struct mono_fold_plan {
   unsigned fold_mask = 0;
   int edge_width = 0;
   float upper_power = 0;
+  std::span<const celt_glog> energy_error{};
 };
 
 struct celt_lowband_plan {
@@ -6589,6 +6592,51 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
   return celt_rank_packed(iy, N);
 }
 
+static auto move_pvq_unit(int* packed, int n, int k, int donor, int receiver, opus_uint32 index) -> opus_uint32 {
+  packed[donor] -= 2;
+  packed[receiver] += 2;
+  const auto candidate = celt_rank_packed(packed, n);
+  packed[donor] += 2;
+  packed[receiver] -= 2;
+  const auto low_bits = std::max(0, static_cast<int>(std::bit_width(celt_pvq_v_entry(n, k) - 1)) - 8);
+  return ((candidate >> low_bits) == 0) == ((index >> low_bits) == 0) ? candidate : index;
+}
+
+static auto balance_pvq_pairs(const celt_norm* x, int* packed, int n, int blocks, opus_uint32 index) -> opus_uint32 {
+  const int width = n / blocks;
+  int from = -1, to = -1;
+  float best = 0.f;
+  for (int offset = 0; offset < n; offset += 2 * width) {
+    int first = -1, second = -1;
+    for (int i = offset; i < offset + 2 * width; ++i) {
+      if (packed[i] < 2)
+        continue;
+      if (packed[i] >= 4 || second >= 0)
+        return index;
+      if (first < 0)
+        first = i;
+      else
+        second = i;
+    }
+    if (second < 0 || (first < offset + width) != (second < offset + width))
+      return index;
+    const bool left = first < offset + width;
+    const int a = left ? offset : offset + width;
+    const int b = left ? offset + width : offset;
+    const int donor = x[first] < x[second] ? first : second;
+    const int receiver = static_cast<int>(std::max_element(x + b, x + b + width) - x);
+    const float occupied = std::sqrt(celt_inner_prod_c(x + a, x + a, width));
+    const float empty = std::sqrt(celt_inner_prod_c(x + b, x + b, width));
+    const float improvement = x[receiver] - x[donor] + (empty - (std::numbers::sqrt2_v<float> - 1.f) * occupied) / blocks;
+    if (improvement > best) {
+      best = improvement;
+      from = donor;
+      to = receiver;
+    }
+  }
+  return from < 0 ? index : move_pvq_unit(packed, n, blocks, from, to, index);
+}
+
 [[nodiscard]] static auto refine_pvq_onset(const celt_norm* target, int* packed, int n, int k, int width, float band, float upper_power, opus_uint32 index) -> opus_uint32 {
   constexpr int capacity = 32;
   if (n < width || n > capacity || 2 * k < n || !(upper_power > 0.f))
@@ -6657,11 +6705,7 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
   }
   if (donor < 0)
     return index;
-  packed[donor] -= 2;
-  packed[receiver] += 2;
-  const auto candidate = celt_rank_packed(packed, n);
-  const auto low_bits = std::max(0, static_cast<int>(std::bit_width(celt_pvq_v_entry(n, k) - 1)) - 8);
-  return ((candidate >> low_bits) == 0) == ((index >> low_bits) == 0) ? candidate : index;
+  return move_pvq_unit(packed, n, k, donor, receiver, index);
 }
 
 static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
@@ -6672,6 +6716,14 @@ static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
   auto index = op_pvq_search_c(X, K, N, B, iy.data(), ctx->refine_mono, ctx->mono_plan, ctx->i);
   if (ctx->mono_plan && ctx->mono_plan->edge_width && ctx->i >= hybrid_first_band && !ctx->tf_change)
     index = refine_pvq_onset(X, iy.data(), N, K, ctx->mono_plan->edge_width, ctx->bandE[ctx->i], ctx->mono_plan->upper_power, index);
+  else if (ctx->mono_plan && ctx->i >= hybrid_first_band && ctx->tf_change <= -2 && K == B && B >= 4 && N % B == 0 &&
+           !(ctx->mono_plan->protect_mask & (1u << ctx->i)) && ctx->i + 1 < std::ssize(ctx->mono_plan->energy_error) &&
+           ctx->mono_plan->energy_error[ctx->i] < -fine_power_decision_bias[1] && ctx->mono_plan->energy_error[ctx->i + 1] > 0.f) {
+    const auto balanced = balance_pvq_pairs(X, iy.data(), N, B, index);
+    if (balanced != index)
+      ctx->mono_plan->changed_mask |= 1u << ctx->i;
+    index = balanced;
+  }
   ec_enc_uint(ctx->ec, index, celt_pvq_v_entry(N, K));
 }
 
@@ -9578,6 +9630,39 @@ static int celt_fold_anchor(const int* pulses, int band, int LM) {
   return band;
 }
 
+static int refine_mono_fold(int band, int lm, const int* pulses, int* tf, const celt_norm* x, const celt_glog* energy,
+                            const celt_glog* coarse, const int* fine, int spread) {
+  const int start = eband5ms[band] << lm;
+  const int width = start - (eband5ms[band - 1] << lm);
+  const int length = eband5ms[band + 1] - eband5ms[band];
+  if (tf[band] || pulses[band - 1] < 7 * width || energy[band - 1] - energy[band] <= 2.f || energy[band] - energy[band + 1] <= 2.f)
+    return spread;
+  const auto diffuse = [](const float* a, int n) {
+    return std::none_of(a, a + n, [](float v) {
+      return std::abs(v) >= .5f;
+    });
+  };
+  if (!diffuse(x + start - width, width))
+    return spread;
+  const bool edge = !tf[band - 1] && tf[band + 1];
+  const int anchor = celt_fold_anchor(pulses, band, lm);
+  const float error = coarse[band] - energy[band];
+  const float correction = .5f - .5f / (1 << fine[band]);
+  if (anchor == band && spread == 3 && edge && error <= -.5f && diffuse(x + start, length << lm)) {
+    tf[band] = 1;
+  } else if (eband5ms[band] - eband5ms[anchor] >= 2 * length &&
+             error - correction > fine_power_decision_bias[1]) {
+    const float next = coarse[band + 1] - energy[band + 1];
+    if (spread == 2 && edge && fine[band + 1] && next >= 0.f && next < error - correction && diffuse(x + start, length << lm))
+      return 1;
+    if (spread == 3 && !edge && std::any_of(x + start, x + start + (1 << lm), [](float v) {
+          return v * v > .4f;
+        }))
+      return 1;
+  }
+  return spread;
+}
+
 static void celt_shape_fold_tail(celt_norm* x, const celt_ener* energy, const celt_glog* log_energy, const int* pulses, const int* tf, int coded, int end, int lm, int short_blocks, int spread) {
   const int blocks = 1 << lm;
   const auto power = [&](int b) {
@@ -10722,6 +10807,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         }
       }
     }
+    int fold_spread = input_spread;
+    if (C == 1 && !hybrid && !isTransient && !tf_select && LM >= 2 && energy_round == 1 && round0_coded >= hybrid_first_band && round0_coded + 1 < end)
+      fold_spread = refine_mono_fold(round0_coded, LM, pulses.data(), tf_res.data(), X, bandLogE, oldBandE, fine_quant.data(), input_spread);
     process_tf_changes<true>(start, end, isTransient, tf_res.data(), LM, tf_select, enc);
 
     const bool signal_spread = ec_tell(enc) + 4 <= total_bits;
@@ -10732,7 +10820,18 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       } else {
         spread_decision = paired_tone ? 2 : (shortBlocks != 0 ? std::min(2, input_spread) : input_spread);
       }
+      const bool charge_spread = spread_decision == 2 && fold_spread != input_spread;
+      if (charge_spread) {
+        ec_ctx plain{};
+        plain.nbits_total = enc->nbits_total;
+        plain.rng = (enc->rng >> 5) * (spread_icdf[1] - spread_icdf[2]);
+        refinement_cost_q3 -= static_cast<int>(ec_tell_frac(&plain));
+      }
+      if (fold_spread != input_spread)
+        spread_decision = fold_spread;
       ec_enc_icdf(enc, spread_decision, spread_icdf.data(), 5);
+      if (charge_spread)
+        refinement_cost_q3 += static_cast<int>(ec_tell_frac(enc));
     }
     opus_int32 total_boost;
     if (energy_round == 0) {
@@ -11546,6 +11645,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     unsigned protect_mask = 0;
     for (int pass = 0;; ++pass) {
       mono_fold_plan plan{protect_mask};
+      plan.energy_error = {error, static_cast<std::size_t>(end)};
       if (start == 0 && !shortBlocks && M > 1 && st->consec_transient >= 2) {
         plan.edge_width = M;
         for (int i = hybrid_first_band; i < end; ++i)
@@ -14868,8 +14968,6 @@ static float quant_coarse_energy_rd(int start, int end, const celt_glog* eBands,
   *delayedIntra = intra ? new_distortion : pred_coef[LM] * pred_coef[LM] * *delayedIntra + new_distortion;
   return intra ? 0.f : pred_coef[LM];
 }
-
-constexpr std::array<float, 9> fine_power_decision_bias{0.f, 0.084962502121925354f, 0.043106608092784882f, 0.021633801981806755f, 0.010827038437128067f, 0.0054147890768945217f, 0.0027075533289462328f, 0.001353796455077827f, 0.00067690073046833277f};
 
 template <bool Encode, bool Finalise>
 static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_glog* error, const int* fine_quant, const int* fine_priority, int bits_left, ec_ctx* coder, int C, hybrid_energy* tilt) {
