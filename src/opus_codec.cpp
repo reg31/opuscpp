@@ -11667,7 +11667,27 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   if (anti_collapse_rsv > 0) {
     ec_enc_bits(enc, st->consec_transient < 2 && !upper_exchange_atom_applied, 1);
   }
-  process_fine_energy<true, true>(start, end, oldBandE, error, fine_quant.data(), fine_priority.data(), nbCompressedBytes * 8 - ec_tell(enc), enc, C, tilt);
+  const int fine_left = nbCompressedBytes * 8 - ec_tell(enc);
+  if (fine_left > 0 && start == hybrid_first_band && C == 1 && CC == 1 && signal_bw_main && !silence && !tilt && !shortBlocks && spread_decision == 3) {
+    const auto moment = [&](int i) {
+      const auto* band = X + N + (eband5ms[i] << LM);
+      return celt_inner_prod_c(band, band + 1, ((eband5ms[i + 1] - eband5ms[i]) << LM) - 1);
+    };
+    const int i = codedBands;
+    if (i > start && i + 1 < end && energy_stage_old[i] > 0.f && bandLogE[i] > energy_stage_old[i] + 1.f) {
+      const float rise = moment(i);
+      if (rise > .5f) {
+        const float before = moment(i - 1);
+        const float after = moment(i + 1);
+        const float background = std::max(before, after);
+        if (before > .25f && after > .25f && rise > background) {
+          energy.target[i - start] = .375f * (background * background - rise * rise);
+          tilt = &energy;
+        }
+      }
+    }
+  }
+  process_fine_energy<true, true>(start, end, oldBandE, error, fine_quant.data(), fine_priority.data(), fine_left, enc, C, tilt);
 
   zero_n_items(energyError, static_cast<std::size_t>(nbEBands * CC));
   for (int c = 0; c < C; ++c) {
