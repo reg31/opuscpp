@@ -5663,7 +5663,7 @@ struct band_ctx {
   const celt_ener* bandE;
   opus_uint32 seed;
   opus_int16* decode_pulse_scratch;
-  bool refine_mono, nearest_rotation;
+  bool refine_mono, nearest_rotation, use_pulse_norms;
   mono_fold_plan* mono_plan;
   celt_lowband_plan lowband_plan;
 };
@@ -5982,7 +5982,7 @@ static constexpr auto celt_pvq_u_fast_rows_storage = [] {
   return celt_pvq_u_entry(dimensions, pulses) + celt_pvq_u_entry(dimensions, pulses + 1);
 }
 
-static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) noexcept -> opus_val32 {
+static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) noexcept -> opus_uint32 {
   opus_uint32 yy = 0;
   int position = 0;
   while (n > 4) {
@@ -6106,12 +6106,35 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
         out[position + 1] = quad.second;
         out[position + 2] = quad.third;
         out[position + 3] = quad.last;
-        return static_cast<opus_val32>(yy + first * first + quad.second * quad.second +
-                                       quad.third * quad.third + quad.last * quad.last);
+        return yy + first * first + quad.second * quad.second + quad.third * quad.third + quad.last * quad.last;
       }
       const int k0 = k;
-      while (row[k] > index)
-        --k;
+      static constexpr auto bucket = [](unsigned rank) {
+        const unsigned shift = std::bit_width(rank | 127U) - 7;
+        return (shift << 6) + (rank >> shift);
+      };
+      static constexpr auto bounds = [] consteval {
+        constexpr auto entries = celt_pvq_row(4);
+        constexpr unsigned limit = celt_pvq_fast_row_max_columns[4];
+        std::array<opus_uint8, bucket(entries[limit] - 1) + 1> table{};
+        unsigned j = 0;
+        for (unsigned i = 0; i < table.size(); ++i) {
+          while (bucket(entries[j + 1]) < i)
+            ++j;
+          table[i] = static_cast<opus_uint8>(j);
+        }
+        return table;
+      }();
+      static_assert([] {
+        constexpr auto entries = celt_pvq_row(4);
+        for (unsigned j = 0; j < celt_pvq_fast_row_max_columns[4]; ++j) {
+          if (bucket(entries[j]) >= bucket(entries[j + 1]))
+            return false;
+        }
+        return true;
+      }());
+      const int lower = bounds[bucket(index)];
+      k = lower + (row[lower + 1] <= index);
       index -= row[k];
       const int first = (k0 - k + sign) ^ sign;
       out[position++] = static_cast<opus_int16>(first);
@@ -6127,7 +6150,7 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
       out[position] = static_cast<opus_int16>(first);
       out[position + 1] = tail.second;
       out[position + 2] = tail.last;
-      return static_cast<opus_val32>(yy + first * first + tail.energy);
+      return yy + first * first + tail.energy;
     }
     static constexpr auto pulse_floor = [] consteval {
       constexpr auto boundaries = celt_pvq_row(3);
@@ -6155,16 +6178,13 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
   index -= p & sign0;
   const int k0 = k;
   k = (index + 1) >> 1;
-  if (k != 0) {
-    index -= 2 * k - 1;
-  }
   auto value = static_cast<opus_int16>((k0 - k + sign0) ^ sign0);
   out[position] = value;
   yy += static_cast<opus_uint32>(value * value);
-  const int sign1 = -static_cast<int>(index);
+  const int sign1 = static_cast<int>(index & 1) - 1;
   value = static_cast<opus_int16>((k + sign1) ^ sign1);
   out[position + 1] = value;
-  return static_cast<opus_val32>(yy + static_cast<opus_uint32>(value * value));
+  return yy + static_cast<opus_uint32>(value * value);
 }
 
 static void exp_rotation1(celt_norm* X, int len, int stride, opus_val16 c, opus_val16 s) {
@@ -6578,10 +6598,31 @@ static unsigned alg_unquant(band_ctx* ctx, celt_norm* X, int N, const unsigned c
   const int K = code.pulses;
   const auto width = static_cast<unsigned>((static_cast<std::uint64_t>(ctx->ec->rng) * code.multiplier) >> code.shift);
   const auto rank = ec_decode_uniform(ctx->ec, code.max_index, code.bits, code.high + 1, width);
-  const opus_val32 g = (1.f / std::sqrt(celt_pvq_unrank(N, K, rank, iy))) * gain;
-  for (int j = 0; j < N; ++j) {
-    X[j] = static_cast<opus_val32>(iy[j]) * g;
+  static constexpr auto scales = [] consteval {
+    std::array<float, 512> table{};
+    for (unsigned i = 1; i < table.size(); ++i) {
+      double value = i;
+      for (int step = 0; step < 12; ++step)
+        value = 0.5 * (value + i / value);
+      table[i] = 1.f / static_cast<float>(value);
+    }
+    return table;
+  }();
+  const auto energy = celt_pvq_unrank(N, K, rank, iy);
+  const float scale = ctx->use_pulse_norms && energy < scales.size() ? scales[energy] : 1.f / std::sqrt(static_cast<float>(energy));
+  const opus_val32 g = scale * gain;
+  int first = 0;
+  for (; first + 8 <= N; first += 8) {
+    for (int i = 0; i < 8; ++i)
+      X[first + i] = iy[first + i] * g;
   }
+  if (first + 4 <= N) {
+    for (int i = 0; i < 4; i++)
+      X[first + i] = iy[first + i] * g;
+    first += 4;
+  }
+  for (int j = first; j < N; ++j)
+    X[j] = iy[j] * g;
   if (2 * K < N && ctx->spread)
     exp_rotation(X, N, -1, B, K, ctx->spread, ctx->nearest_rotation);
   if (B == 1)
@@ -7438,7 +7479,9 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
   if (resynth)
     ctx.seed = *seed;
   ctx.spread = spread;
-  ctx.nearest_rotation = codedBands <= 15 || (FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST);
+  const bool nearest = codedBands > 15 && FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST;
+  ctx.nearest_rotation = codedBands <= 15 || nearest;
+  ctx.use_pulse_norms = !encode && nearest && std::fetestexcept(FE_INEXACT) != 0;
   ctx.disable_inv = disable_inv;
   ctx.resynth = resynth;
   ctx.refine_mono = encode && Y_ == nullptr;
@@ -15381,16 +15424,10 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
   const auto decode_excitation = [&](int index) noexcept {
     rand_seed = silk_next_rand_seed(rand_seed);
     const auto pulse = pulses[index];
-    auto compact = wrap_shift_left(pulse, 8);
-    if (compact > 0) {
-      compact -= 20;
-    } else if (compact < 0) {
-      compact += 20;
-    }
-    compact += offset_Q8;
-    if (rand_seed < 0) {
+    const int correction = pulse ? ((pulse >> 31) & 40) - 20 : 0;
+    auto compact = pulse * 256 + correction + offset_Q8;
+    if (rand_seed < 0)
       compact = -compact;
-    }
     if (store_state) {
       state.exc_low[index] = static_cast<opus_uint16>(compact);
       state.exc_high[index] = static_cast<opus_int8>(compact >> 16);
