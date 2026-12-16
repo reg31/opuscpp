@@ -411,8 +411,8 @@ static void ec_dec_init(ec_dec* _this, unsigned char* _buf, opus_uint32 _storage
   ec_dec_normalize_if_needed(_this);
 }
 
-template <unsigned Shift = 0> static unsigned ec_decode(ec_dec* _this, unsigned _ft) {
-  _this->ext = Shift > 0 ? _this->rng >> Shift : celt_udiv(_this->rng, _ft);
+static unsigned ec_decode(ec_dec* _this, unsigned _ft, unsigned width) {
+  _this->ext = width;
   const unsigned s = static_cast<unsigned>(_this->val / _this->ext) + 1U;
   return _ft - (s + ((_ft - s) & -(_ft < s)));
 }
@@ -5600,16 +5600,53 @@ static bool celt_side_only(const celt_norm* X, int N, int band, int LM) {
   return (stereo_itheta(X + first, X + N + first, 1, (eband5ms[band + 1] << LM) - first) >> 16) >= theta_endpoint;
 }
 
-static int compute_qn(int N, int b, int offset, int pulse_cap, int stereo) {
+struct celt_split_grid {
+  opus_uint32 multiplier;
+  opus_uint8 encoded, shift;
+  opus_uint16 start;
+};
+
+static constexpr auto celt_split_grids = [] consteval {
+  std::array<celt_split_grid, celt_qn_table.size()> grids{};
+  opus_uint16 next = 1;
+  for (std::size_t i = 0; i < grids.size(); ++i) {
+    const opus_uint16 qn = celt_qn_table[i] ? celt_qn_table[i] : celt_max_theta_intervals;
+    auto& grid = grids[i];
+    grid.encoded = static_cast<opus_uint8>(qn - 1);
+    const auto total = (qn / 2U + 1) * (qn / 2U + 1);
+    grid.shift = static_cast<opus_uint8>(31 + std::bit_width(total - 1));
+    grid.multiplier = static_cast<opus_uint32>(((std::uint64_t{1} << grid.shift) + total - 1) / total);
+    if (qn > 1 && (qn <= 76 || qn == celt_max_theta_intervals)) {
+      if (i && grids[i - 1].encoded == grid.encoded) {
+        grid.start = grids[i - 1].start;
+      } else {
+        grid.start = next;
+        next += qn + 1;
+      }
+    }
+  }
+  return grids;
+}();
+
+static celt_split_grid compute_qn(int N, int b, int offset, int pulse_cap, int stereo) {
   int N2 = 2 * N - 1;
   if (stereo && N == 2) {
     N2--;
   }
-  auto qb = (b + N2 * offset) / N2;
+  static constexpr auto reciprocals = [] consteval {
+    constexpr unsigned scale = 1U << 31;
+    constexpr unsigned limit = 2 * celt_max_band_samples - 1;
+    static_assert((8U << 3) * limit * limit < scale);
+    std::array<opus_uint32, limit + 1> table{};
+    for (unsigned j = 1; j <= limit; ++j)
+      table[j] = (scale + j - 1) / j;
+    return table;
+  }();
+  const auto numerator = static_cast<std::uint64_t>(std::max(0, b + N2 * offset));
+  auto qb = static_cast<int>((numerator * reciprocals[N2]) >> 31);
   qb = std::min(qb, b - pulse_cap - (4 << 3));
   qb = std::min(8 << 3, qb);
-  const auto encoded_qn = celt_qn_table[static_cast<std::size_t>(std::max(0, qb))];
-  return encoded_qn == 0 ? celt_max_theta_intervals : encoded_qn;
+  return celt_split_grids[static_cast<std::size_t>(std::max(0, qb))];
 }
 
 static constexpr int celt_triangle_stride = 16;
@@ -5708,36 +5745,26 @@ static constexpr auto celt_split_value(int i, int qn) noexcept -> celt_split_ang
   return {static_cast<opus_int16>(angle), static_cast<opus_int16>(gains[0]), static_cast<opus_int16>(gains[1]), static_cast<opus_int16>(balance)};
 }
 
-static constexpr int celt_split_limit = 32;
-static constexpr int celt_split_offset(int qn) noexcept {
-  return (qn / 2) * (qn / 2);
-}
-static constexpr int celt_split_small = celt_split_offset(celt_split_limit + 2);
 static constexpr auto celt_split_angles = [] consteval {
-  std::array<celt_split_angle, celt_split_small + celt_max_theta_intervals + 1> values{};
+  std::array<celt_split_angle, celt_split_grids.back().start + celt_max_theta_intervals + 1> values{};
   values[0] = celt_split_value(0, 1);
-  for (int qn = 2; qn <= celt_split_limit; qn += 2)
-    for (int i = 0; i <= qn; ++i)
-      values[celt_split_offset(qn) + i] = celt_split_value(i, qn);
-  for (int i = 0; i <= celt_max_theta_intervals; ++i)
-    values[celt_split_small + i] = celt_split_value(i, celt_max_theta_intervals);
+  for (const auto grid : celt_split_grids) {
+    if (grid.start) {
+      for (int i = 0; i <= (grid.encoded + 1); ++i)
+        values[grid.start + i] = celt_split_value(i, (grid.encoded + 1));
+    }
+  }
   return values;
 }();
 
-static auto celt_split_lookup(int i, int qn) noexcept -> celt_split_angle {
-  if (qn == celt_max_theta_intervals)
-    return celt_split_angles[celt_split_small + i];
-  if (qn <= celt_split_limit && qn % 2 == 0)
-    return celt_split_angles[celt_split_offset(qn) + i];
-  return celt_split_value(i, qn);
+static auto celt_split_lookup(int i, celt_split_grid grid) noexcept -> celt_split_angle {
+  if (grid.start)
+    return celt_split_angles[grid.start + i];
+  return celt_split_value(i, (grid.encoded + 1));
 }
 
 [[nodiscard]] static int celt_theta_delta(int N, opus_int16 balance) {
   return (16384 + static_cast<opus_int16>((N - 1) << 7) * balance) >> 15;
-}
-
-[[nodiscard]] static int celt_theta_delta(int N, const std::array<int, 2>& gains) {
-  return celt_theta_delta(N, static_cast<opus_int16>(bitexact_log2tan(gains[1], gains[0])));
 }
 
 constexpr std::array<unsigned char, 24> LOG2_FRAC_TABLE =
@@ -5815,7 +5842,8 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
   };
   const int pulse_cap = logN400[i] + LM * (1 << 3);
   const int offset = (pulse_cap >> 1) - (stereo && N == 2 ? 16 : 4);
-  const int qn = stereo && i >= ctx->intensity ? 1 : compute_qn(N, *b, offset, pulse_cap, stereo);
+  const auto grid = stereo && i >= ctx->intensity ? celt_split_grids.front() : compute_qn(N, *b, offset, pulse_cap, stereo);
+  const int qn = (grid.encoded + 1);
   int itheta = encode ? stereo_itheta(X, Y, stereo, N) >> 16 : 0;
   int inv = 0;
   const opus_int32 tell = ec_tell_frac(ec);
@@ -5830,7 +5858,7 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
           const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + i];
           const int available = *b - (qn < static_cast<int>(LOG2_FRAC_TABLE.size()) ? LOG2_FRAC_TABLE[qn] : 8 * static_cast<int>(std::bit_width(static_cast<unsigned>(qn))));
           const auto pulses = [&](int theta) {
-            const int d = celt_theta_delta(N, celt_theta_gains(celt_quantized_theta_runtime(theta, qn)));
+            const int d = celt_theta_delta(N, celt_split_lookup(theta, grid).balance);
             const int mid = (available - d + (d >> (4 - LM))) / 2;
             return celt_pulses_for_index(celt_pulse_index(cache, mid));
           };
@@ -5838,7 +5866,7 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
             --itheta;
         }
         if (!stereo && (ctx->avoid_split_noise || (ctx->avoid_pre_echo_split && B0 == 2)) && itheta > 0 && itheta < qn) {
-          const int delta = celt_theta_delta(N, celt_theta_gains(celt_quantized_theta_runtime(itheta, qn)));
+          const int delta = celt_theta_delta(N, celt_split_lookup(itheta, grid).balance);
           if (delta > *b) {
             itheta = qn;
           } else if (delta < -*b && ctx->avoid_split_noise) {
@@ -5865,9 +5893,9 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
         opus_val32 best_error = std::numeric_limits<opus_val32>::infinity();
         itheta = down;
         for (int up = 0; up < 2; ++up) {
-          const auto gains = celt_theta_gains(celt_quantized_theta_runtime(down + up, qn));
-          const opus_val32 sum = static_cast<opus_val32>(gains[0]) * gains[0] + static_cast<opus_val32>(gains[1]) * gains[1];
-          const opus_val32 difference = static_cast<opus_val32>(gains[0]) * gains[0] - static_cast<opus_val32>(gains[1]) * gains[1];
+          const auto gains = celt_split_lookup(down + up, grid);
+          const opus_val32 sum = static_cast<opus_val32>(gains.mid) * gains.mid + static_cast<opus_val32>(gains.side) * gains.side;
+          const opus_val32 difference = static_cast<opus_val32>(gains.mid) * gains.mid - static_cast<opus_val32>(gains.side) * gains.side;
           const opus_val32 error = celt_gram_angle(ctx->rdo_left * ctx->rdo_left * sum, ctx->rdo_right * ctx->rdo_right * sum, ctx->rdo_left * ctx->rdo_right * difference) - ctx->rdo_angle;
           if (error * error < best_error) {
             best_error = error * error;
@@ -5879,7 +5907,7 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
     if (stereo && N > 2) {
       const int p0 = 3, x0 = qn / 2, base = p0 * (x0 + 1), ft = base + x0;
       if (!encode) {
-        const int fs = ec_decode(ec, ft);
+        const int fs = ec_decode(ec, ft, ec->rng / ft);
         itheta = fs < base ? fs / p0 : x0 + 1 + (fs - base);
       }
       const int fl = itheta <= x0 ? p0 * itheta : (itheta - 1 - x0) + base;
@@ -5889,14 +5917,15 @@ static split_ctx compute_theta(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N,
     } else {
       const int half = qn >> 1, ft = (half + 1) * (half + 1);
       if (!encode) {
-        const int fm = ec_decode(ec, ft);
+        const auto width = static_cast<unsigned>((static_cast<std::uint64_t>(ec->rng) * grid.multiplier) >> grid.shift);
+        const int fm = ec_decode(ec, ft, width);
         itheta = celt_triangle_index(fm, half);
       }
       const int fs = itheta <= half ? itheta + 1 : qn + 1 - itheta;
       const int fl = itheta <= half ? itheta * fs >> 1 : ft - (fs * (fs + 1) >> 1);
       code_range(fl, fl + fs, ft);
     }
-    entry = celt_split_lookup(itheta, qn);
+    entry = celt_split_lookup(itheta, grid);
     itheta = entry.angle;
     if (encode && stereo) {
       if (itheta == 0) {
@@ -12462,7 +12491,7 @@ static void ec_laplace_encode(ec_enc* enc, int* value, unsigned fs, int decay) {
 
 static int ec_laplace_decode(ec_dec* dec, unsigned fs, int decay) {
   int val = 0;
-  const unsigned fm = ec_decode<15>(dec, 1U << 15);
+  const unsigned fm = ec_decode(dec, 1U << 15, dec->rng >> 15);
   unsigned fl = 0;
   if (fm >= fs) {
     fs = ec_laplace_scan(fl, val, fs, decay, [fm](unsigned low, unsigned freq, int) {
