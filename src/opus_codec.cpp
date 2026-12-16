@@ -20610,6 +20610,37 @@ static bool silk_side_onset_improves(const silk_stereo_onset& link, int n, const
   return delta;
 }
 
+[[nodiscard]] OPUSCPP_COLD_NOINLINE static auto silk_refine_decay(const silk_encoder_state& channel, int final_gain, const silk_encoder_control_FLP& control,
+                                                                  const silk_nsq_preparation& prepared, const opus_int16* samples, const opus_int16* nominal,
+                                                                  const opus_int8* pulses, ec_enc& coder, const ec_enc& snapshot, const silk_entropy_context& entry,
+                                                                  std::span<opus_uint8> scratch, int limit) noexcept -> int {
+  const int n = channel.subfr_length;
+  int excitation = 0;
+  opus_int64 before = 0, tail = 0, power = 0;
+  for (int j = 3 * n; j < 4 * n; ++j) {
+    excitation += std::abs(pulses[j]);
+    before += samples[j - n] * samples[j - n];
+    tail += samples[j] * samples[j];
+    power += nominal[j] * nominal[j];
+  }
+  if (excitation == 0 || excitation * channel.predictLPCOrder >= n || tail >= before || power <= 2 * tail)
+    return 0;
+  auto trial = channel.indices;
+  --trial.GainsIndices[2];
+  auto previous = static_cast<opus_int8>(control.lastGainIndexPrev);
+  opus_int32 gains[4];
+  silk_gains_dequant(gains, trial.GainsIndices, &previous, 0, 4);
+  if (previous + 1 != final_gain)
+    return 0;
+  silk_decoder_replay receiver(channel, control, channel.sNSQ, trial, prepared, gains);
+  const auto* decoded = receiver.reconstruct(pulses);
+  for (int pos : {2 * n, 3 * n}) {
+    if (silk_squared_error(samples + pos, decoded + pos, n) >= silk_squared_error(samples + pos, nominal + pos, n))
+      return 0;
+  }
+  return silk_write_refinement(trial, pulses, coder, snapshot, entry, scratch, limit, true).second;
+}
+
 [[nodiscard]] OPUSCPP_COLD_NOINLINE static auto silk_refine_release(silk_encoder_state& channel, int final_gain, int seed_copy, const silk_encoder_control_FLP& sEncCtrl,
                                                                     const silk_nsq_preparation& prepared, const opus_int16* samples, silk_nsq_state& nsq_working, silk_nsq_history& best, opus_int8* pulses,
                                                                     ec_enc& coder, const ec_enc& snapshot, const silk_entropy_context& entry, std::span<opus_uint8> scratch, int limit) noexcept -> int {
@@ -20944,6 +20975,9 @@ static int silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channe
       (refine && mono && channel.indices.signalType == 2 && gains[0] > sEncCtrl.lastGainIndexPrev && gains[1] > 4 && gains[2] < 4))
     refinement_cost_q3 = silk_refine_onset(channel, sEncCtrl, prepared, nsq_samples.data(), nsq_working.xq + channel.ltp_mem_length - channel.frame_length,
                                            frame_pulses.data(), *psRangeEnc, sRangeEnc_copy, entry_context, ec_buf_copy, maxBits, link);
+  else if (unvoiced && mono && gains[2] > 12 && gains[3] > 4)
+    refinement_cost_q3 = silk_refine_decay(channel, psEnc->sShape.LastGainIndex, sEncCtrl, prepared, nsq_samples.data(), nsq_working.xq + channel.ltp_mem_length - channel.frame_length,
+                                           frame_pulses.data(), *psRangeEnc, sRangeEnc_copy, entry_context, ec_buf_copy, maxBits);
   else if (unvoiced && mono && gains[1] > 4 && gains[1] < 12 && gains[2] == 0 && gains[3] == 0)
     refinement_cost_q3 = silk_refine_release(psEnc->sCmn, psEnc->sShape.LastGainIndex, seed_copy, sEncCtrl, prepared, nsq_samples.data(), nsq_working, sNSQ_best, frame_pulses.data(), *psRangeEnc, sRangeEnc_copy, entry_context, ec_buf_copy, maxBits);
   if (sealed != nullptr)
