@@ -20468,7 +20468,7 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
 }
 
 [[nodiscard]] static auto silk_write_refinement(const SideInfoIndices& ix, const opus_int8* pulses, ec_enc& coder,
-                                                const ec_enc& snapshot, const silk_entropy_context& entry, std::span<opus_uint8> scratch, int limit) noexcept -> std::pair<bool, int> {
+                                                const ec_enc& snapshot, const silk_entropy_context& entry, std::span<opus_uint8> scratch, int limit, bool preserve_bits = false) noexcept -> std::pair<bool, int> {
   if (coder.error)
     return {};
   auto trial = snapshot;
@@ -20481,7 +20481,8 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
   silk_encode_indices_and_pulses(&context, ix, &trial, 0, pulses, false);
   const int bits = ec_tell(&trial);
   const int delta = static_cast<int>(ec_tell_frac(&trial)) - static_cast<int>(ec_tell_frac(&coder));
-  if (trial.error || trial.end_offs || std::abs(delta) >= 8 || bits > limit || (bits + 7) / 8 != (ec_tell(&coder) + 7) / 8)
+  const int previous = ec_tell(&coder);
+  if (trial.error || trial.end_offs || std::abs(delta) >= 8 || bits > limit || (preserve_bits ? bits != previous : (bits + 7) / 8 != (previous + 7) / 8))
     return {};
   if (trial.offs > start)
     std::memcpy(coder.buf + start, scratch.data() + start, trial.offs - start);
@@ -20556,7 +20557,7 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
   }
   if (!voiced && 100 * leading_gain < frame_error)
     return 0;
-  return silk_write_refinement(ix, pulses, coder, snapshot, entry, scratch, limit).second;
+  return silk_write_refinement(ix, pulses, coder, snapshot, entry, scratch, limit, common.nChannelsInternal > 1).second;
 }
 
 [[nodiscard]] OPUSCPP_COLD_NOINLINE static auto silk_refine_release(silk_encoder_state& channel, int final_gain, int seed_copy, const silk_encoder_control_FLP& sEncCtrl,
@@ -20879,14 +20880,15 @@ static int silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channe
   const auto& channel = psEnc->sCmn;
   const auto& gains = channel.indices.GainsIndices;
   int refinement_cost_q3 = 0;
-  const bool refine = channel.nFramesPerPacket == 1 && channel.nChannelsInternal == 1 && channel.nb_subfr == 4 &&
+  const bool refine = channel.nFramesPerPacket == 1 && channel.nb_subfr == 4 &&
                       !channel.first_frame_after_reset && !channel.dtx_omitted && !lbrr_deferred_generate && !condCoding && !channel.sLP.mode;
+  const bool mono = channel.nChannelsInternal == 1;
   const bool unvoiced = refine && channel.indices.signalType == 1;
   if ((unvoiced && gains[0] >= sEncCtrl.lastGainIndexPrev + 16 && (gains[0] & 7) >= 2 && gains[1] >= 4 && gains[1] <= 8) ||
-      (refine && channel.indices.signalType == 2 && gains[0] > sEncCtrl.lastGainIndexPrev && gains[1] > 4 && gains[2] < 4))
+      (refine && mono && channel.indices.signalType == 2 && gains[0] > sEncCtrl.lastGainIndexPrev && gains[1] > 4 && gains[2] < 4))
     refinement_cost_q3 = silk_refine_onset(channel, sEncCtrl, prepared, nsq_samples.data(), nsq_working.xq + channel.ltp_mem_length - channel.frame_length,
                                            frame_pulses.data(), *psRangeEnc, sRangeEnc_copy, entry_context, ec_buf_copy, maxBits);
-  else if (unvoiced && gains[1] > 4 && gains[1] < 12 && gains[2] == 0 && gains[3] == 0)
+  else if (unvoiced && mono && gains[1] > 4 && gains[1] < 12 && gains[2] == 0 && gains[3] == 0)
     refinement_cost_q3 = silk_refine_release(psEnc->sCmn, psEnc->sShape.LastGainIndex, seed_copy, sEncCtrl, prepared, nsq_samples.data(), nsq_working, sNSQ_best, frame_pulses.data(), *psRangeEnc, sRangeEnc_copy, entry_context, ec_buf_copy, maxBits);
   if (sealed != nullptr)
     capture_sealed_silk_frame(*sealed, psEnc->sCmn.nFramesEncoded, psEnc->sCmn.indices, frame_pulses.data(), *psRangeEnc);
@@ -21253,9 +21255,9 @@ static int silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, c
                                  !prefillFlag && !encControl->useCBR
                              ? &psEnc->lbrr->channels[1]
                              : nullptr;
-          refinement_cost_q3 = silk_encode_frame_FLP(&state_Fxx[n], lbrr, psRangeEnc, condCoding, maxBits, useCBR,
-                                                     lbrr_gain_reduction(n, encControl->packet_cbr ? 2 : 0),
-                                                     n == 0 || (n == 1 && side_worth_protecting), input_buffers[n].data(), sealed);
+          refinement_cost_q3 += silk_encode_frame_FLP(&state_Fxx[n], lbrr, psRangeEnc, condCoding, maxBits, useCBR,
+                                                      lbrr_gain_reduction(n, encControl->packet_cbr ? 2 : 0),
+                                                      n == 0 || (n == 1 && side_worth_protecting), input_buffers[n].data(), sealed);
         }
         state_Fxx[n].sCmn.nFramesEncoded++;
       }
