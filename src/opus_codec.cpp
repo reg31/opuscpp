@@ -5645,6 +5645,8 @@ struct mono_fold_plan {
   unsigned changed_mask = 0;
   unsigned needed_mask = 0;
   unsigned fold_mask = 0;
+  int edge_width = 0;
+  float upper_power = 0;
 };
 
 struct celt_lowband_plan {
@@ -6347,6 +6349,28 @@ static void exp_rotation(celt_norm* X, int len, int dir, int stride, int K, int 
   }
 }
 
+static auto celt_rank_packed(const int* iy, int N) -> opus_uint32 {
+  const auto rank = [&]<bool by_pulses>() {
+    const int last = iy[N - 1];
+    int k = last >> 1;
+    opus_uint32 index = k ? last & 1 : 0;
+    for (int j = N - 2; j >= 0; --j) {
+      const int packed = iy[j];
+      const int before = k;
+      k += packed >> 1;
+      const unsigned negative = (packed > 1) & (packed & 1);
+      if constexpr (by_pulses) {
+        index += celt_pvq_row(before)[N - j] + celt_pvq_row(k + 1)[N - j] * negative;
+      } else {
+        const auto* row = celt_pvq_row(N - j);
+        index += row[before] + row[k + 1] * negative;
+      }
+    }
+    return index;
+  };
+  return N < static_cast<int>(celt_pvq_table_row_count) ? rank.template operator()<false>() : rank.template operator()<true>();
+}
+
 static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool refine_mono, mono_fold_plan* plan, int band) -> opus_uint32 {
   std::array<celt_norm, celt_max_band_samples> y;
   opus_val32 xy = 0;
@@ -6562,25 +6586,82 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
       }
     }
   }
-  const auto rank = [&]<bool by_pulses>() {
-    const int last = iy[N - 1];
-    int k = last >> 1;
-    opus_uint32 index = k ? last & 1 : 0;
-    for (int j = N - 2; j >= 0; --j) {
-      const int packed = iy[j];
-      const int before = k;
-      k += packed >> 1;
-      const unsigned negative = (packed > 1) & (packed & 1);
-      if constexpr (by_pulses) {
-        index += celt_pvq_row(before)[N - j] + celt_pvq_row(k + 1)[N - j] * negative;
-      } else {
-        const auto* row = celt_pvq_row(N - j);
-        index += row[before] + row[k + 1] * negative;
+  return celt_rank_packed(iy, N);
+}
+
+[[nodiscard]] static auto refine_pvq_onset(const celt_norm* target, int* packed, int n, int k, int width, float band, float upper_power, opus_uint32 index) -> opus_uint32 {
+  constexpr int capacity = 32;
+  if (n < width || n > capacity || 2 * k < n || !(upper_power > 0.f))
+    return index;
+  const auto sign = [&](int i) {
+    return 1 - 2 * ((packed[i] ^ i) & 1);
+  };
+  std::array<int, capacity> y;
+  double power = 0, dot = 0, filtered = 0, sum = 0;
+  int norm = 0, edge = 0, running = 0;
+  for (int i = 0; i < n + width - 1; ++i) {
+    if (i < n) {
+      const double x = target[i];
+      const int count = packed[i] >> 1;
+      y[i] = sign(i) * count;
+      sum += sign(i) * x;
+      running += y[i];
+      power += x * x;
+      norm += count * count;
+      dot += x * count;
+    }
+    if (i >= width) {
+      sum -= sign(i - width) * target[i - width];
+      running -= y[i - width];
+    }
+    filtered += sum * sum;
+    edge += running * running;
+  }
+  if (!(filtered < power * width && power * edge > filtered * norm))
+    return index;
+  const auto aim = std::sqrt(filtered / power);
+  const auto excess = std::sqrt(static_cast<double>(edge) / norm) - aim;
+  if (excess * excess * power * band * band < .018 * width * upper_power)
+    return index;
+  const auto correlation = dot / std::sqrt(power * norm);
+  std::array<int, capacity> gradient;
+  for (int i = 0; i < n; ++i) {
+    int value = 0;
+    for (int j = std::max(0, i - width + 1); j < std::min(n, i + width); ++j)
+      value += (width - std::abs(i - j)) * y[j];
+    gradient[i] = sign(i) * value;
+  }
+  int donor = -1, receiver = -1;
+  const double weight = 1. / (width * width);
+  double best = excess * excess * weight;
+  for (int i = 0; i < n; ++i) {
+    if (packed[i] < 2)
+      continue;
+    for (int j = 0; j < n; ++j) {
+      if (i == j)
+        continue;
+      const int energy = norm + 2 * (1 + (packed[j] >> 1) - (packed[i] >> 1));
+      const double loss = 2 * (correlation - (dot + target[j] - target[i]) / std::sqrt(power * energy));
+      if (loss > best || loss > .5 * (1 - correlation))
+        continue;
+      const int cross = sign(i) * sign(j) * std::max(0, width - std::abs(i - j));
+      const int moved = edge + 2 * (width + gradient[j] - gradient[i] - cross);
+      const double delta = std::sqrt(static_cast<double>(moved) / energy) - aim;
+      const double cost = loss + delta * delta * weight;
+      if (cost < best && std::abs(delta) < excess) {
+        best = cost;
+        donor = i;
+        receiver = j;
       }
     }
+  }
+  if (donor < 0)
     return index;
-  };
-  return N < static_cast<int>(celt_pvq_table_row_count) ? rank.template operator()<false>() : rank.template operator()<true>();
+  packed[donor] -= 2;
+  packed[receiver] += 2;
+  const auto candidate = celt_rank_packed(packed, n);
+  const auto low_bits = std::max(0, static_cast<int>(std::bit_width(celt_pvq_v_entry(n, k) - 1)) - 8);
+  return ((candidate >> low_bits) == 0) == ((index >> low_bits) == 0) ? candidate : index;
 }
 
 static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
@@ -6588,7 +6669,9 @@ static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
   if (rotate)
     exp_rotation(X, N, 1, B, K, ctx->spread, ctx->nearest_rotation);
   std::array<int, celt_max_band_samples> iy;
-  const auto index = op_pvq_search_c(X, K, N, B, iy.data(), ctx->refine_mono, ctx->mono_plan, ctx->i);
+  auto index = op_pvq_search_c(X, K, N, B, iy.data(), ctx->refine_mono, ctx->mono_plan, ctx->i);
+  if (ctx->mono_plan && ctx->mono_plan->edge_width && ctx->i >= hybrid_first_band && !ctx->tf_change)
+    index = refine_pvq_onset(X, iy.data(), N, K, ctx->mono_plan->edge_width, ctx->bandE[ctx->i], ctx->mono_plan->upper_power, index);
   ec_enc_uint(ctx->ec, index, celt_pvq_v_entry(N, K));
 }
 
@@ -11378,6 +11461,11 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     unsigned protect_mask = 0;
     for (int pass = 0;; ++pass) {
       mono_fold_plan plan{protect_mask};
+      if (start == 0 && !shortBlocks && M > 1 && st->consec_transient >= 2) {
+        plan.edge_width = M;
+        for (int i = hybrid_first_band; i < end; ++i)
+          plan.upper_power += bandE[i] * bandE[i];
+      }
       quantise_bands(nullptr, &plan);
       if (plan.needed_mask == 0 || pass == 2)
         break;
