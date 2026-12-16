@@ -9573,6 +9573,56 @@ static int celt_fold_anchor(const int* pulses, int band, int LM) {
   return band;
 }
 
+static void celt_shape_fold_tail(celt_norm* x, const celt_ener* energy, const celt_glog* log_energy, const int* pulses, const int* tf, int coded, int end, int lm, int short_blocks, int spread) {
+  const int blocks = 1 << lm;
+  const auto power = [&](int b) {
+    return energy[b] * std::exp2(std::min(32.f, log_energy[b] + eMeans[b]));
+  };
+  unsigned shaped = 0;
+  for (int b = coded + 1; b + 1 < end; ++b) {
+    if (!(energy[b] > 4.f * (energy[b - 1] + energy[b + 1])) || (!short_blocks && spread == 3 && tf[b] >= 0))
+      continue;
+    const int anchor = celt_fold_anchor(pulses, b, lm);
+    if (!anchor)
+      continue;
+    const auto range = celt_lookup_fold_range(0, b, anchor);
+    const int width = eband5ms[b + 1] - eband5ms[b];
+    const int j = range.end_band - 1;
+    if (j >= coded || (shaped & (1u << j)) || eband5ms[j] < range.begin || eband5ms[j + 1] != range.begin + width || !(energy[b] > 8.f * energy[j]) || !celt_band_has_pulse(lm, j, pulses[j]))
+      continue;
+    const int n = (eband5ms[j + 1] - eband5ms[j]) * blocks;
+    if (n <= 8)
+      continue;
+    auto* donor = x + eband5ms[j] * blocks;
+    const auto* target = x + eband5ms[b + 1] * blocks - n;
+    const float norm = celt_inner_prod_c(target, target, n);
+    if (n > blocks && energy[b] > 16.f * energy[j] && width * celt_inner_prod_c(target + n - blocks, target + n - blocks, blocks) < 1.f / 64) {
+      const float scale = .5f / std::sqrt(norm + 1.e-15f);
+      for (int i = 0; i < n; ++i) {
+        const float v = std::fabs(donor[i]) * (i < n - blocks ? 1.f : 1.f / 32);
+        donor[i] = std::copysign(v + scale * std::fabs(target[i]), donor[i]);
+      }
+      shaped |= 1u << j;
+      renormalise_vector(donor, n, 1.f);
+    }
+    if (short_blocks)
+      continue;
+    if (!(energy[b] * std::sqrt(norm) > 8.f * energy[j]))
+      continue;
+    const float dp = celt_inner_prod_c(donor, target, n);
+    const float side = std::sqrt(std::max(0.f, norm - dp * dp));
+    const float weight = .01f * std::sqrt(float(n) / (width * blocks)) * power(b);
+    const float base = power(j);
+    if (!(side * weight > .02f * base))
+      continue;
+    const float keep = std::max(base, weight * (.5f * side - dp));
+    shaped |= 1u << j;
+    for (int i = 0; i < n; ++i)
+      donor[i] = keep * donor[i] + weight * target[i];
+    renormalise_vector(donor, n, 1.f);
+  }
+}
+
 static void celt_shape_fold_edge(celt_norm* X, int N, const celt_ener* bandE, int peak, const int* pulses, int LM) {
   for (int c : {0, celt_default_nb_ebands}) {
     const auto* e = bandE + c;
@@ -11449,6 +11499,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       break;
     }
   }
+  if (C == 1 && !start && !previous_intensity && M > 1 && !silence && codedBands > 0 && codedBands + 2 < end)
+    celt_shape_fold_tail(X, bandE, oldBandE, pulses.data(), tf_res.data(), codedBands, end, LM, shortBlocks, spread_decision);
   const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
     quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
                     intensity_split.coded, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, enc, LM, codedBands, nullptr,
