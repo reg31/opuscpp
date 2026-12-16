@@ -42,6 +42,16 @@ python tests/scripts/check_repair_screen.py path/to/results.json \
 
 Set the gain floor from the task and measurement precision. For intentional geometry changes, pass the expected packet indices with `--geometry CASE=17,18`. The checker expects a `rows` array with a case name, `delta.delta` containing all signed metric deltas, and `sizes` and `geometry` listing the changed packet indices. Signed deltas are positive for an improvement. The checker uses the paired scorer's `1e-9` floor for numerical roundoff. Record `exact: true` only after verifying byte identity for an unchanged control. The harness supplies the compatibility evidence and must record every changed packet length, including coded and transmitted sizes.
 
+### Stereo attacks
+
+Build `perceptual_memory_validation` against each codec revision with the same toolchain and official reference. Run the [onset check](scripts/check_stereo_onset.py) with the replacement v2 drum fixture.
+
+```sh
+python tests/scripts/check_stereo_onset.py path/to/baseline path/to/candidate path/to/9885a46f9b52-mus_drums_stereo.wav
+```
+
+The first half-second and the full six seconds must each preserve stereo width and the CELT proxy at both 24 and 25 kbps. A better overall score can hide a wider stereo error. The check also compares packet counts and mean packet sizes. Use the separate wire check above to verify individual packet lengths.
+
 ## 4. Repair the regression before widening the run
 
 If the focused screen fails, save the original reproducer and make the new loss a guard for the next attempt. Compare baseline, candidate and one control that isolates the first divergence. Match the packet ledger to isolate rate, inspect the first changed frame to isolate a local decision, and trace subsequent frames to identify carried state. Modify the responsible stage and rerun the original and new cases together. If the gain depends on the failing tradeoff, hold the patch and state what would have to change to make it viable.
