@@ -20336,9 +20336,9 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
 }
 
 [[nodiscard]] OPUSCPP_COLD_NOINLINE static auto silk_refine_onset(const silk_encoder_state& common, const silk_encoder_control_FLP& control,
-                                            const silk_nsq_preparation& prepared, const opus_int16* samples, const opus_int16* nominal,
-                                            const opus_int8* pulses, ec_enc& coder, const ec_enc& snapshot, const silk_entropy_context& entry,
-                                            std::span<opus_uint8> scratch, int limit) noexcept -> int {
+                                                                  const silk_nsq_preparation& prepared, const opus_int16* samples, const opus_int16* nominal,
+                                                                  const opus_int8* pulses, ec_enc& coder, const ec_enc& snapshot, const silk_entropy_context& entry,
+                                                                  std::span<opus_uint8> scratch, int limit) noexcept -> int {
   const int n = common.subfr_length;
   auto ix = common.indices;
   const bool voiced = ix.signalType == 2;
@@ -20404,8 +20404,8 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
 }
 
 [[nodiscard]] OPUSCPP_COLD_NOINLINE static auto silk_refine_release(silk_encoder_state& channel, int final_gain, int seed_copy, const silk_encoder_control_FLP& sEncCtrl,
-                                              const silk_nsq_preparation& prepared, const opus_int16* samples, silk_nsq_state& nsq_working, silk_nsq_history& best, opus_int8* pulses,
-                                              ec_enc& coder, const ec_enc& snapshot, const silk_entropy_context& entry, std::span<opus_uint8> scratch, int limit) noexcept -> int {
+                                                                    const silk_nsq_preparation& prepared, const opus_int16* samples, silk_nsq_state& nsq_working, silk_nsq_history& best, opus_int8* pulses,
+                                                                    ec_enc& coder, const ec_enc& snapshot, const silk_entropy_context& entry, std::span<opus_uint8> scratch, int limit) noexcept -> int {
   const int n = channel.subfr_length;
   if (!std::all_of(samples + 2 * n, samples + 4 * n, [](opus_int16 v) {
         return v == 0;
