@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -19,7 +20,7 @@ struct Totals {
   int worst{};
 };
 
-int run(int rate, int channels, int stream_channels, int app, int ticks, Totals& totals) {
+int run(int rate, int channels, int stream_channels, int app, int ticks, Totals& totals, bool switch_rates = false) {
   const int count = rate * ticks / 400;
   const int n = channels * count;
   int error = 0;
@@ -49,6 +50,11 @@ int run(int rate, int channels, int stream_channels, int app, int ticks, Totals&
         pcm[i * stream_channels + c] = static_cast<opus_int16>(std::clamp(32768.0 * wave, -32768.0, 32767.0));
       }
     }
+    if (switch_rates && f % 5 == 0) {
+      const int bitrate = (f % 10 == 0 ? 13000 : 98000) * stream_channels;
+      if (reference::opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(bitrate)))
+        return 9;
+    }
     const int bytes = reference::opus_encode(encoder.get(), pcm.data(), count, buffer.data(), static_cast<int>(buffer.size()));
     if (bytes <= 0 || opus_packet_get_nb_samples(buffer.data(), bytes, rate) != count)
       return 3;
@@ -71,8 +77,13 @@ int run(int rate, int channels, int stream_channels, int app, int ticks, Totals&
       ++totals.switched;
       continue;
     }
+    auto* input = packet;
+    if (switch_rates && !loss && !fec && f % 5 == 3 && static_cast<unsigned>(length) <= n * sizeof(opus_int16)) {
+      std::memcpy(output.data(), packet, length);
+      input = reinterpret_cast<const unsigned char*>(output.data());
+    }
     output[n] = 123;
-    if (opus_decode(integer.get(), packet, length, output.data(), count, fec) != count || output[n] != 123)
+    if (opus_decode(integer.get(), input, length, output.data(), count, fec) != count || output[n] != 123)
       return 7;
     opus_uint32 ir = 0, fr = 0;
     if (opus_decoder_ctl(integer.get(), OPUS_GET_FINAL_RANGE(&ir)) || opus_decoder_ctl(floating.get(), OPUS_GET_FINAL_RANGE(&fr)) || ir != fr)
@@ -116,6 +127,13 @@ int main() {
               return err;
             }
           }
+  for (int rate : {8000, 12000, 16000, 24000, 48000})
+    for (int input : {1, 2})
+      for (int ticks : {4, 8, 16, 24})
+        if (int err = run(rate, 1, input, OPUS_APPLICATION_VOIP, ticks, totals, true)) {
+          std::fprintf(stderr, "rate transition error=%d rate=%d input=%d ticks=%d\n", err, rate, input, ticks);
+          return err;
+        }
   std::printf("packets=%d samples=%lld clipped=%d carried=%d multiframe=%d plc=%d fec=%d reset=%d float=%d mismatches=%lld worst=%d\n",
               totals.packets, totals.samples, totals.clipped, totals.continued, totals.multi, totals.concealed, totals.fec, totals.resets, totals.switched,
               totals.mismatches, totals.worst);
