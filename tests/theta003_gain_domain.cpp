@@ -8,14 +8,42 @@
 int main() try {
   if (std::fesetround(FE_TONEAREST) != 0)
     throw std::runtime_error("round");
+  for (const auto grid : celt_split_grids) {
+    const unsigned half = (grid.encoded + 1U) / 2U;
+    const unsigned total = (half + 1) * (half + 1);
+    constexpr auto top = 1U << 31;
+    for (unsigned pivot : {top / 256, top / 2, top}) {
+      const auto base = pivot - pivot % total;
+      for (unsigned range : {base - 1, base, std::min(top, base + 1), pivot}) {
+        if (((std::uint64_t{range} * grid.multiplier) >> grid.shift) != range / total)
+          throw std::runtime_error("split range mismatch");
+      }
+    }
+  }
+  const auto zero = celt_split_angles[0];
+  if (zero.mid != 32767 || zero.side || zero.angle || zero.balance)
+    throw std::runtime_error("default split mismatch");
+  for (int n = 1; n <= celt_max_band_samples; ++n) {
+    for (int stereo : {0, 1}) {
+      const int divisor = 2 * n - 1 - (stereo && n == 2);
+      for (int numerator = -1; numerator <= 64 * divisor + 1; ++numerator) {
+        const int budget = numerator + 32 * divisor;
+        const int q = std::clamp(numerator / divisor, 0, 64);
+        const int expected = celt_qn_table[q] ? celt_qn_table[q] : celt_max_theta_intervals;
+        if (compute_qn(n, budget, -32, 0, stereo).encoded + 1 != expected)
+          throw std::runtime_error("split resolution mismatch");
+      }
+    }
+  }
   int symbols = 0, splits = 0;
   for (int q = 2; q <= celt_max_theta_intervals; q += 2) {
+    const auto grid = std::ranges::find(celt_split_grids, q - 1, &celt_split_grid::encoded);
     int symbol = 0;
     const int half = q / 2;
     const int total = (half + 1) * (half + 1);
     for (int i = 0; i <= q; ++i) {
       ++splits;
-      const auto split = celt_split_lookup(i, q);
+      const auto split = grid == celt_split_grids.end() ? celt_split_value(i, q) : celt_split_lookup(i, *grid);
       const int angle = i * 16384 / q;
       const auto gains = celt_theta_gains(angle);
       const int balance = i == 0 || i == q ? 0 : bitexact_log2tan(gains[1], gains[0]);
@@ -32,7 +60,7 @@ int main() try {
   }
   constexpr int N = 12, LM = 1, band = 15, initial_budget = 167;
   const int cap = logN400[band] + LM * 8;
-  const int qn = compute_qn(N, initial_budget, (cap >> 1) - 4, cap, 1);
+  const int qn = compute_qn(N, initial_budget, (cap >> 1) - 4, cap, 1).encoded + 1;
   if (qn != 4)
     throw std::runtime_error("retained5ms-tail qn/domain mismatch");
   const std::array<std::array<float, 2>, 7> directions{{{1.f, 0.f}, {0.8f, 0.6f}, {0.6f, 0.8f}, {0.f, 1.f}, {-0.6f, 0.8f}, {-0.8f, 0.6f}, {-1.f, 0.f}}};
