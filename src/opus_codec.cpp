@@ -8750,6 +8750,11 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
       offsets[band] -= steps;
       offsets[0] += steps;
     }
+    if (saturated_peaks >= 2 && offsets[0] == max_steps && offsets[1] > 0 && offsets[1] + 1 < max_steps && source_energy[1] > source_energy[0]) {
+      const int share = (offsets[0] - offsets[1]) / 2;
+      offsets[0] -= share;
+      offsets[1] += share;
+    }
   }
   *tot_boost_ = tot_boost;
   return maxDepth;
