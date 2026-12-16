@@ -225,6 +225,11 @@ clears it.
 | `OPUS_GET_FINAL_RANGE_REQUEST` | `OPUS_GET_FINAL_RANGE(&x)` | Final entropy range for validation/debug. |
 | `OPUS_RESET_STATE` | `OPUS_RESET_STATE` | Resets decoder state. |
 
+The retired opuscpp playback postfilter controls remain available to existing
+`opus_codec.h` callers. `OPUSCPP_SET_DECODE_POSTFILTER(x)` accepts levels 0–3
+without changing the audio, and `OPUSCPP_GET_DECODE_POSTFILTER(&x)` reports 0.
+The [compatibility test](../tests/postfilter_bypass.cpp) covers both PCM formats.
+
 ## Unsupported API areas
 
 Unsupported requests return `OPUS_UNIMPLEMENTED` or `OPUS_BAD_ARG` depending on the call. Notable unsupported areas:
