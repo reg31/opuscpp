@@ -686,7 +686,8 @@ struct hybrid_energy {
 };
 
 struct SILKInfo {
-  int offset, bitrateBps, actualSilkBps, signalType;
+  int offset, bitrateBps, actualSilkBps;
+  opus_int16 signalType, speech_activity_Q8;
   voice_smoothing smoothing, previous;
   float peak;
 };
@@ -4876,7 +4877,8 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   }
   if (st->mode == opus_mode_hybrid) {
     celt_enc->silk_info = {st->silk_mode.offset, allocator_bitrate_bps,
-                           bits_to_bitrate_for_frame_rate((static_cast<int>(nBytes) - funding.silk_bytes) * 8, frame_rate), st->silk_mode.signalType,
+                           bits_to_bitrate_for_frame_rate((static_cast<int>(nBytes) - funding.silk_bytes) * 8, frame_rate), static_cast<opus_int16>(st->silk_mode.signalType),
+                           static_cast<opus_int16>(silk_encoder_channel_states(silk_enc)[0].sCmn.speech_activity_Q8),
                            smoothing, st->prev_mode == opus_mode_hybrid && !st->voice_denoise ? celt_enc->silk_info.smoothing : voice_smoothing{}, st->peak_signal_energy};
   }
   if (redundancy && celt_to_silk) {
@@ -9950,6 +9952,35 @@ static auto hybrid_fine_tilt(const SILKInfo& info, int samples) noexcept {
   return tilt;
 }
 
+static void limit_hybrid_pre_echo(hybrid_bands& target, const celt_norm* spectrum, const celt_glog* level, const celt_glog* previous,
+                                  const celt_glog* error, const int* fine, const int* tf, int coded, int end, int lm, int activity) {
+  int peak = hybrid_first_band;
+  for (int i = hybrid_first_band; i < end; ++i) {
+    if (!(previous[i] < 0.f && level[i] > 0.f && level[i] - previous[i] >= 1.f))
+      return;
+    if (level[i] - previous[i] > level[peak] - previous[peak])
+      peak = i;
+  }
+  constexpr float bias = .5f * fine_power_decision_bias[1];
+  if (peak < coded || fine[peak] != 1 || tf[peak] < 0 || error[peak] < bias || error[peak] >= .125f)
+    return;
+  float late = 0.f;
+  for (int i = hybrid_first_band; i < end; ++i) {
+    const auto* band = spectrum + (eband5ms[i] << lm);
+    const int width = (eband5ms[i + 1] - eband5ms[i]) << lm;
+    const float first = celt_inner_prod_c(band, band + 1, width - 1);
+    if (!(first > 0.f))
+      return;
+    if (i == peak)
+      late = 2.f * first - celt_inner_prod_c(band, band + 2, width - 2);
+  }
+  const float early = 1.f - 1.5f * std::numbers::sqrt3_v<float> / std::numbers::pi_v<float> * late;
+  if (early > 0.f && early < 1.f) {
+    const float confidence = std::min(1.f, (.125f - error[peak]) / bias) * (255 - activity) * (1.f / 255.f);
+    target[peak - hybrid_first_band] = std::max(-.5f, .5f * confidence * std::log2(early));
+  }
+}
+
 static void celt_limit_folded_attack(const celt_norm* X, celt_glog* logE, int first, int end, int LM, bool hybrid) {
   const int blocks = 1 << LM;
   const int n = blocks * celt_short_mdct_size;
@@ -11574,7 +11605,10 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     const auto& info = st->silk_info;
     const bool active = info.peak > .0004f && (info.smoothing.amount > 0.f || info.previous.amount > 0.f);
     const bool folded = !active && flat_residual && codedBands == start + 1 && high_band_gain > 0.f && high_band_gain < 1.f;
-    if (active || folded || energy.offset != hybrid_bands{}) {
+    if (!active && !folded && !shortBlocks && spread_decision == 3 && codedBands < end && info.speech_activity_Q8 < 255)
+      limit_hybrid_pre_echo(energy.target, X, bandLogE, energy_stage_old.data(), error, fine_quant.data(), tf_res.data(), codedBands, end, LM,
+                            info.speech_activity_Q8);
+    if (active || folded || energy.target != hybrid_bands{} || energy.offset != hybrid_bands{}) {
       tilt = &energy;
       if (active)
         energy.target = hybrid_fine_tilt(info, N);
