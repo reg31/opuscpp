@@ -1329,6 +1329,8 @@ using silk_stereo_pred_indices = std::array<std::array<opus_int8, 3>, 2>;
 struct stereo_enc_state {
   std::array<opus_int16, 2> pred_prev_Q13, sMid, sSide;
   std::array<opus_int32, 4> mid_side_amp_Q0;
+  opus_int32 high_level;
+  int settled_ms;
   opus_int16 smth_width_Q14, width_prev_Q14, silent_side_len;
   std::array<silk_stereo_pred_indices, 3> predIx;
   std::array<opus_uint8, 3> mid_only_flags;
@@ -2598,7 +2600,7 @@ static void silk_PLC_Reset(silk_decoder_state* psDec) {
   psDec->sPLC.subfr_length = 20;
   psDec->sPLC.nb_subfr = 2;
 }
-static void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, bool allow_low_activity_collapse, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected = false);
+static void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, bool allow_low_activity_collapse, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected = false, int capacity_bits = 0);
 constexpr int silk_ltp_order = 5;
 constexpr int silk_ltp_matrix_values = silk_ltp_order * (silk_ltp_order + 1) / 2;
 constexpr int silk_ltp_row_offset(int row) noexcept {
@@ -2676,7 +2678,8 @@ struct silk_encoder {
   stereo_enc_state sStereo;
   silk_lbrr_state* lbrr;
   opus_int32 nBitsExceeded;
-  int nChannelsAPI, nChannelsInternal, nPrevChannelsInternal, timeSinceSwitchAllowed_ms, allowBandwidthSwitch, prev_decode_only_middle;
+  opus_uint8 nChannelsAPI, nChannelsInternal, nPrevChannelsInternal;
+  int timeSinceSwitchAllowed_ms, allowBandwidthSwitch, prev_decode_only_middle;
 };
 
 [[nodiscard]] static inline auto silk_encoder_channel_states(silk_encoder* encoder) noexcept -> silk_encoder_state_FLP* {
@@ -18922,7 +18925,30 @@ static void silk_stereo_quant_pred(std::span<opus_int32, 2> pred_Q13, silk_stere
   silk_stereo_dequant_pred(ix, pred_Q13.data());
 }
 
-void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, bool allow_low_activity_collapse, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected) {
+static bool silk_steady_side(stereo_enc_state& state, const std::array<opus_int32, 4>& level, int duration) noexcept {
+  const auto broad = [](const auto& data) {
+    const auto [quiet, loud] = std::minmax_element(data.begin(), data.end());
+    return *quiet > *loud / 8;
+  };
+  constexpr int window_ms = 400;
+  const int high = level[2] + level[3];
+  const int difference = high - state.high_level;
+  if (!broad(level) || !broad(state.mid_side_amp_Q0)) {
+    state.settled_ms = 0;
+    state.high_level = high;
+    return false;
+  }
+  if (std::abs(difference) > state.high_level / 6) {
+    state.high_level = high;
+    state.settled_ms = 0;
+  } else {
+    state.high_level += difference >> 4;
+  }
+  state.settled_ms = std::min(window_ms, state.settled_ms + duration);
+  return state.settled_ms == window_ms;
+}
+
+void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, bool allow_low_activity_collapse, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected, int capacity_bits) {
   if (!projected) {
     for (int n = 0; n < frame_length; n++) {
       const opus_int32 left = x1[n], right = x2[n];
@@ -18950,7 +18976,8 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
                                                 std::span<opus_int32, 2>{current_amp_Q0.data() + 2 * band, 2}, frame_length, smooth_coef_Q16);
   }
   const opus_int32 frac_Q16 = silk_stereo_frac_q16(state->mid_side_amp_Q0);
-  total_rate_bps = std::max(total_rate_bps - (is10msFrame ? 1200 : 600), 1);
+  const int overhead = is10msFrame ? 1200 : 600;
+  total_rate_bps = std::max(total_rate_bps - overhead, 1);
   const opus_int32 min_mid_rate_bps = 2000 + fs_kHz * 600;
   const opus_int32 frac_3_Q16 = 3 * frac_Q16;
   const opus_int32 mid_rate_bps = silk_DIV32_varQ(total_rate_bps, (13 << 16) + frac_3_Q16, 16 + 3);
@@ -18968,10 +18995,30 @@ void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x
       return false;
     return silk_mul_wb(silk_stereo_frac_q16(current_amp_Q0), state->smth_width_Q14) < threshold;
   };
-  const bool collapse_width = !toMono && preserve_stereo != silk_preserve_stereo_force &&
-                              ((allow_low_activity_collapse && prev_speech_act_Q8 < 32 && total_rate_bps > 20000 && total_rate_bps < 28000) ||
-                               8 * total_rate_bps < (was_mid_only ? 13 : 12) * min_mid_rate_bps ||
-                               residual_is_small());
+  const bool quiet = allow_low_activity_collapse && prev_speech_act_Q8 < 32 && total_rate_bps > 20000 && total_rate_bps < 28000;
+  const int duration = is10msFrame ? 10 : 20;
+  const bool steady = silk_steady_side(*state, current_amp_Q0, duration);
+  const bool limited = 8 * total_rate_bps < (was_mid_only ? 13 : 12) * min_mid_rate_bps;
+  const bool automatic = !toMono && preserve_stereo != silk_preserve_stereo_force;
+  constexpr int stereo_header_bits = 8 + 2 * (2 + 3) + 2;
+  const int stereo_min_bits = stereo_header_bits + duration * (2 * min_mid_rate_bps) / 1000;
+  const bool retain_side = automatic && quiet && steady && state->smth_width_Q14 >= fixed_q<14>(.875) && capacity_bits >= stereo_min_bits;
+  const bool collapse_width = automatic && ((quiet && !retain_side) || limited || residual_is_small());
+  if (collapse_width || toMono) {
+    state->settled_ms = 0;
+  } else if (retain_side) {
+    state->smth_width_Q14 = static_cast<opus_int16>(std::max<opus_int32>(width_Q14, state->smth_width_Q14));
+    const auto& level = state->mid_side_amp_Q0;
+    const double low = level[0] + level[1], high = level[2] + level[3];
+    const double imbalance = std::abs(low * low - high * high) / (low * low + high * high);
+    const int samples = silk_SQRT_APPROX(static_cast<int>(frame_length / (1. + imbalance)));
+    for (int k = 0; k < 2; ++k) {
+      const auto residual = current_amp_Q0[k * 2 + 1], amplitude = current_amp_Q0[k * 2];
+      const auto uncertainty = static_cast<int>((8192LL * residual) / (static_cast<opus_int64>(samples) * amplitude));
+      const int mag = std::abs(pred_Q13[k]);
+      pred_Q13[k] = (pred_Q13[k] < 0 ? -1 : 1) * std::max(0, mag - uncertainty);
+    }
+  }
   width_Q14 = toMono ? 0 : !collapse_width && state->smth_width_Q14 > fixed_q<14>(0.95) ? 1 << 14
                                                                                         : state->smth_width_Q14;
   pred_Q13[0] = silk_mul_i16_shift<14>(width_Q14, pred_Q13[0]);
@@ -21459,14 +21506,15 @@ static int silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, c
     zero_object(psEnc->sStereo.pred_prev_Q13);
     zero_object(psEnc->sStereo.sSide);
     psEnc->sStereo.mid_side_amp_Q0 = {};
+    psEnc->sStereo.high_level = psEnc->sStereo.settled_ms = 0;
     psEnc->sStereo.width_prev_Q14 = 0;
     psEnc->sStereo.smth_width_Q14 = 1 << 14;
     if (psEnc->nChannelsAPI == 2) {
       state_Fxx[1].sCmn.resampler_state = state_Fxx[0].sCmn.resampler_state;
     }
   }
-  psEnc->nChannelsAPI = encControl->nChannelsAPI;
-  psEnc->nChannelsInternal = encControl->nChannelsInternal;
+  psEnc->nChannelsAPI = static_cast<opus_uint8>(encControl->nChannelsAPI);
+  psEnc->nChannelsInternal = static_cast<opus_uint8>(encControl->nChannelsInternal);
   const bool stereo_input = encControl->nChannelsAPI == 2;
   const bool stereo_coding = encControl->nChannelsInternal == 2;
   const int nBlocksOf10ms = 100 * nSamplesIn / encControl->API_sampleRate;
@@ -21619,9 +21667,10 @@ static int silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, c
         previous = psEnc->sStereo.pred_prev_Q13;
         const bool settled = settled_width &&
                              !state0.first_frame_after_reset && !state_Fxx[1].sCmn.first_frame_after_reset;
+        const auto available = encControl->packet_cbr || prefillFlag ? 0 : (encControl->maxBits - ec_tell(psRangeEnc)) / (state0.nFramesPerPacket - frame_index);
         silk_stereo_LR_to_MS(&psEnc->sStereo, &input_buffers[0].data()[2], &input_buffers[1].data()[2], psEnc->sStereo.predIx[frame_index],
                              &psEnc->sStereo.mid_only_flags[frame_index], MStargetRates_bps, TargetRate_bps, state0.speech_activity_Q8,
-                             allow_low_activity_collapse, encControl->toMono, encControl->preserveStereo, state0.fs_kHz, state0.frame_length, projected);
+                             allow_low_activity_collapse, encControl->toMono, encControl->preserveStereo, state0.fs_kHz, state0.frame_length, projected, available);
         if (psEnc->sStereo.mid_only_flags[frame_index] == 0) {
           if (psEnc->prev_decode_only_middle == 1) {
             silk_reset_coding_state(&state_Fxx[1]);
@@ -21727,7 +21776,7 @@ static int silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, c
     }
     break;
   }
-  psEnc->nPrevChannelsInternal = encControl->nChannelsInternal;
+  psEnc->nPrevChannelsInternal = static_cast<opus_uint8>(encControl->nChannelsInternal);
   encControl->allowBandwidthSwitch = psEnc->allowBandwidthSwitch;
   encControl->inWBmodeWithoutVariableLP = state_Fxx[0].sCmn.fs_kHz == 16 && state_Fxx[0].sCmn.sLP.mode == 0;
   encControl->internalSampleRate = state_Fxx[0].sCmn.fs_kHz * 1000;
