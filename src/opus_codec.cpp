@@ -11591,7 +11591,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       if (rising) {
         const int offset = M * eband5ms[start];
         const int width = M * (eband5ms[start + 1] - eband5ms[start]);
-        const auto moment = [&](const celt_norm* x) { return celt_inner_prod_c(x + offset, x + offset + 2, width - 2); };
+        const auto moment = [&](const celt_norm* x) {
+          return celt_inner_prod_c(x + offset, x + offset + 2, width - 2);
+        };
         std::copy_n(X + offset, width, X + N + offset);
         std::array<unsigned char, 64> bits{};
         std::array<unsigned char, nbEBands> masks;
