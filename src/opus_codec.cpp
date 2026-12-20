@@ -687,7 +687,8 @@ struct hybrid_energy {
 
 struct SILKInfo {
   int offset, bitrateBps, actualSilkBps;
-  opus_int16 signalType, speech_activity_Q8;
+  opus_int16 signalType;
+  opus_uint8 speech_activity_Q8, attack_weight;
   voice_smoothing smoothing, previous;
   float peak;
 };
@@ -4878,7 +4879,8 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   if (st->mode == opus_mode_hybrid) {
     celt_enc->silk_info = {st->silk_mode.offset, allocator_bitrate_bps,
                            bits_to_bitrate_for_frame_rate((static_cast<int>(nBytes) - funding.silk_bytes) * 8, frame_rate), static_cast<opus_int16>(st->silk_mode.signalType),
-                           static_cast<opus_int16>(silk_encoder_channel_states(silk_enc)[0].sCmn.speech_activity_Q8),
+                           static_cast<opus_uint8>(silk_encoder_channel_states(silk_enc)[0].sCmn.speech_activity_Q8),
+                           static_cast<opus_uint8>(std::min(255.f, std::max(0.f, metrics.mono_diff_ratio) * 1020.f)),
                            smoothing, st->prev_mode == opus_mode_hybrid && !st->voice_denoise ? celt_enc->silk_info.smoothing : voice_smoothing{}, st->peak_signal_energy};
   }
   if (redundancy && celt_to_silk) {
@@ -11574,6 +11576,46 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         energy_round = -1;
       continue;
     }
+    if (hybrid && C == 1 && CC == 1 && !isTransient && LM >= 2 && st->consec_transient == 1 &&
+        codedBands > start && tf_res[start] < 0 && st->silk_info.attack_weight) {
+      const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * nbEBands + start];
+      const int quota = pulses[start] + balance / std::min(3, codedBands - start);
+      const int fine_bits = std::accumulate(fine_quant.begin() + start, fine_quant.begin() + end, 0);
+      const int remaining = (nbCompressedBytes * 8 - fine_bits) * 8 - anti_collapse_rsv - static_cast<int>(ec_tell_frac(enc));
+      bool rising = quota > cache[cache[0]] + 12 && quota <= remaining;
+      for (int i = start; rising && i < end; ++i) {
+        const auto* x = X + (eband5ms[i] << LM);
+        const int n = (eband5ms[i + 1] - eband5ms[i]) << LM;
+        rising = bandLogE[i] - energy_stage_old[i] > 1.f && celt_inner_prod_c(x, x + 1, n - 1) > 0.f;
+      }
+      if (rising) {
+        const int offset = M * eband5ms[start];
+        const int width = M * (eband5ms[start + 1] - eband5ms[start]);
+        const auto moment = [&](const celt_norm* x) { return celt_inner_prod_c(x + offset, x + offset + 2, width - 2); };
+        std::copy_n(X + offset, width, X + N + offset);
+        std::array<unsigned char, 64> bits{};
+        std::array<unsigned char, nbEBands> masks;
+        ec_ctx probe;
+        opus_uint32 seed = st->rng;
+        mono_fold_plan plan;
+        const auto project = [&](bool encode) {
+          quant_all_bands(encode, start, start + 1, X + N, nullptr, masks.data(), bandE, pulses.data(), 0, spread_decision, 0, 0,
+                          tf_res.data(), remaining + ec_tell_frac(&probe), balance, &probe, LM, codedBands, &seed, 0, nullptr,
+                          encode ? &plan : nullptr);
+        };
+        ec_enc_init(&probe, bits.data(), bits.size());
+        project(true);
+        ec_enc_done(&probe);
+        if (!probe.error) {
+          ec_dec_init(&probe, bits.data(), bits.size());
+          project(false);
+          if (!probe.error && st->silk_info.attack_weight * (moment(X + N) - moment(X)) > .25f * 255) {
+            tf_select = 1;
+            energy_needs_refinement = true;
+          }
+        }
+      }
+    }
     if (!energy_needs_refinement)
       break;
     round0_coded = codedBands;
@@ -11608,6 +11650,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     if (!active && !folded && !shortBlocks && spread_decision == 3 && codedBands < end && info.speech_activity_Q8 < 255)
       limit_hybrid_pre_echo(energy.target, X, bandLogE, energy_stage_old.data(), error, fine_quant.data(), tf_res.data(), codedBands, end, LM,
                             info.speech_activity_Q8);
+    if (tf_select && !shortBlocks && !active && !folded && fine_quant[start] && error[start] > 0.f)
+      energy.target[0] = .5f / (1 << fine_quant[start]);
     if (active || folded || energy.target != hybrid_bands{} || energy.offset != hybrid_bands{}) {
       tilt = &energy;
       if (active)
