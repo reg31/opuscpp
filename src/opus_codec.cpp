@@ -6977,6 +6977,140 @@ static unsigned quant_band(band_ctx* ctx, celt_norm* X, int N, int b, int B, cel
   return cm;
 }
 
+static void celt_signed_pulses(std::span<int, 8> pulses) {
+  for (int& z : pulses)
+    z = (z & 1) ? -(z >> 1) : z >> 1;
+}
+
+static opus_uint32 celt_rank_donor(const int* iy) {
+  constexpr int N = 8;
+  opus_uint32 index = 0;
+  int k = 0;
+  for (int j = N - 1; j >= 0; --j) {
+    if (j < N - 1)
+      index += celt_pvq_u_entry(N - j, k);
+    k += std::abs(iy[j]);
+    if (iy[j] < 0)
+      index += celt_pvq_u_entry(N - j, k + (j < N - 1));
+  }
+  return index;
+}
+
+static bool celt_balance_stereo_pulses(band_ctx& ctx, float* mid, float* side, int lm, int bits, const split_ctx& split) {
+  constexpr int n = 8;
+  const int band = ctx.i;
+  const auto* strong = ctx.bandE;
+  const auto* weak = strong + celt_default_nb_ebands;
+  const float sign = weak[band] > strong[band] ? 1.f : -1.f;
+  if (sign > 0.f)
+    std::swap(strong, weak);
+  const float level = sign > 0.f ? ctx.rdo_right : ctx.rdo_left;
+  if (level < 1.f - std::numeric_limits<float>::epsilon() || !(weak[band] > 0.f && strong[band] > 4.f * weak[band]) || *std::max_element(strong, strong + ctx.intensity) > strong[band])
+    return false;
+  const auto other = std::max_element(weak, weak + ctx.intensity) - weak;
+  if (strong[other] * 2 >= strong[band] || weak[other] <= 2 * weak[band])
+    return false;
+
+  const auto* cache = cache_bits50.data() + cache_index50[(lm + 1) * celt_default_nb_ebands + band];
+  const auto [mb, sb] = split.budget(bits);
+  const int first = mb < sb;
+  const int block = std::max(mb, sb), limit = cache[cache[0]] + 12;
+  if (block > limit)
+    return false;
+  const int q = celt_pulse_index(cache, block);
+  if (q < n)
+    return false;
+  const int rest = quant_rebalance_budget(std::min(mb, sb), block, cache[q] + 1, true);
+  if (rest > limit)
+    return false;
+  const int r = celt_pulse_index(cache, rest);
+  if (r < n || cache[q] + cache[r] + 2 > ctx.remaining_bits)
+    return false;
+
+  float hi[n], lo[n];
+  for (int j = 0; j < n; ++j) {
+    hi[j] = .70710678f * (mid[j] + sign * side[j]);
+    lo[j] = .70710678f * (mid[j] - sign * side[j]);
+  }
+  std::array<int, n> pulses[2];
+  float gains[]{split.mid, sign * split.side};
+  opus_uint32 ranks[2], sizes[2];
+  for (int a : {0, 1}) {
+    const int k = celt_pulses_for_index(a == first ? q : r);
+    sizes[a] = celt_pvq_v_entry(n, k);
+    ranks[a] = op_pvq_search_c(a ? side : mid, k, n, 1, pulses[a].data(), true, nullptr, band);
+    celt_signed_pulses(pulses[a]);
+    int norm = 0;
+    for (int v : pulses[a])
+      norm += v * v;
+    gains[a] /= std::sqrt(static_cast<float>(norm));
+  }
+  float x = 0, y = 0;
+  int cross = 0;
+  for (int i = 0; i < n; ++i) {
+    const float a = gains[0] * pulses[0][i], b = gains[1] * pulses[1][i];
+    x += (a + b) * hi[i];
+    y += (a - b) * lo[i];
+    cross += pulses[0][i] * pulses[1][i];
+  }
+  if (cross == 0) {
+    const float length = std::sqrt(split.mid * split.mid + split.side * split.side);
+    const float high_error = length - x, low_error = length - y;
+    if (high_error > n * low_error && 2.f * high_error * strong[band] * strong[band] > length * weak[band] * weak[band]) {
+      const float ratio = (sign > 0.f ? ctx.rdo_left : ctx.rdo_right) * strong[band] / (level * weak[band]);
+      const float level_error = .5f * length * (ratio - 1.f) * (ratio - 1.f);
+      const auto move = [&](int a, auto&& visit) {
+        auto& p = pulses[a];
+        const auto& partner = pulses[1 - a];
+        for (int d = 0; d < n; ++d) {
+          if (std::abs(p[d]) != 1)
+            continue;
+          if (a == first && (partner[d] || 2 * std::abs(hi[d]) * length >= std::abs(gains[a])))
+            continue;
+          for (int j = 0; j < n; ++j)
+            if (!p[j])
+              for (int target : {1, -1}) {
+                const int change = target * partner[j] - p[d] * partner[d];
+                if (!change)
+                  continue;
+                const float h = gains[a] * (target * hi[j] - p[d] * hi[d]);
+                const float l = gains[a] * (target * lo[j] - p[d] * lo[d]) * (a ? -1.f : 1.f);
+                const int donor = std::exchange(p[d], 0);
+                p[j] = target;
+                visit(change, h, l);
+                p[j] = 0;
+                p[d] = donor;
+              }
+        }
+      };
+      float best = 0.f;
+      move(first, [&](int cost, float h, float l) {
+        move(1 - first, [&](int delta, float dh, float dl) {
+          if (cost + delta || 2.f * (h + dh) <= high_error || level_error + ratio * (low_error - l - dl) > 1.5f * high_error)
+            return;
+          const float gain = (h + dh) * strong[band] + ratio * (l + dl) * weak[band];
+          if (gain <= best)
+            return;
+          opus_uint32 trial[2];
+          for (int a : {0, 1}) {
+            trial[a] = celt_rank_donor(pulses[a].data());
+            const int shift = std::max(0, static_cast<int>(std::bit_width(sizes[a] - 1)) - 8);
+            if (((ranks[a] >> shift) == 0) != ((trial[a] >> shift) == 0))
+              return;
+          }
+          best = gain;
+          ranks[0] = trial[0];
+          ranks[1] = trial[1];
+        });
+      });
+    }
+  }
+  for (int a : {first, 1 - first})
+    ec_enc_uint(ctx.ec, ranks[a], sizes[a]);
+  ctx.remaining_bits -= cache[q] + cache[r] + 2;
+  return true;
+}
+
 static unsigned quant_band_stereo(band_ctx* ctx, celt_norm* X, celt_norm* Y, int N, int b, int B, celt_norm* lowband, int LM, celt_norm* lowband_out, celt_norm* lowband_scratch, int fill) {
   ctx->refine_mono = ctx->encode && ctx->i < ctx->intensity;
   unsigned cm = 0;
@@ -6994,6 +7128,8 @@ static unsigned quant_band_stereo(band_ctx* ctx, celt_norm* X, celt_norm* Y, int
   }
   const auto split = compute_theta(ctx, X, Y, N, &b, B, B, LM, 1, &fill);
   const auto mid = split.mid, side = split.side;
+  if (ctx->rdo && N == 8 && !ctx->tf_change && ctx->i < hybrid_first_band && mid > 0.f && side > 0.f && celt_balance_stereo_pulses(*ctx, X, Y, LM, b, split))
+    return 0;
   if (N == 2) {
     const int sbits = split.itheta != 0 && split.itheta != 16384 ? 1 << 3 : 0;
     const int c = split.itheta > 8192;
@@ -7072,25 +7208,6 @@ static void compute_channel_weights(celt_ener Ex, celt_ener Ey, opus_val16* w) {
   Ey += minE / 3.f;
   w[0] = Ex;
   w[1] = Ey;
-}
-
-static void celt_signed_pulses(std::span<int, 8> pulses) {
-  for (int& z : pulses)
-    z = (z & 1) ? -(z >> 1) : z >> 1;
-}
-
-static opus_uint32 celt_rank_donor(const int* iy) {
-  constexpr int N = 8;
-  opus_uint32 index = 0;
-  int k = 0;
-  for (int j = N - 1; j >= 0; --j) {
-    if (j < N - 1)
-      index += celt_pvq_u_entry(N - j, k);
-    k += std::abs(iy[j]);
-    if (iy[j] < 0)
-      index += celt_pvq_u_entry(N - j, k + (j < N - 1));
-  }
-  return index;
 }
 
 struct celt_donor_candidate {
