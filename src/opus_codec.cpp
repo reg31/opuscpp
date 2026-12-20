@@ -2682,11 +2682,171 @@ struct silk_sample_history {
 };
 static_assert(sizeof(silk_sample_history) == 1476);
 
+#if defined(OPUSCPP_HAS_SIMD)
+struct silk_warp_cache {
+  struct pattern {
+    std::array<opus_int16, 16> impulses{};
+    int stride, length;
+    float factor;
+    bool operator==(const pattern&) const = default;
+  } key;
+  float values[25];
+  int flags;
+
+  static bool locate(pattern& id, const float* p, int count) noexcept {
+    auto write = id.impulses.begin();
+    const auto dither = std::bit_cast<opus_uint32>(1.e-6f);
+    for (int i = 0; i < count; i += 8) {
+#if defined(OPUSCPP_SIMD_AVX2)
+      const auto bits = _mm256_castps_si256(_mm256_loadu_ps(p + i));
+      if (_mm256_testz_si256(bits, bits))
+        continue;
+#else
+      const auto a = vreinterpretq_u32_f32(vld1q_f32(p + i));
+      const auto b = vreinterpretq_u32_f32(vld1q_f32(p + i + 4));
+      if (vmaxvq_u32(vorrq_u32(a, b)) == 0)
+        continue;
+#endif
+      for (int j = i; j < i + 8; ++j) {
+        const auto u = std::bit_cast<opus_uint32>(p[j]);
+        if (u == 0)
+          continue;
+        if ((u & 0x7fffffffU) != dither || write == id.impulses.end())
+          return false;
+        *write++ = static_cast<opus_int16>((u >> 31) ? -1 - j : 1 + j);
+      }
+    }
+    return true;
+  }
+};
+
+struct silk_silent_cycle {
+  struct controls {
+    std::array<opus_int16, 16> lpc;
+    int lambda, offset, warping, low, tilt, order, length, gain;
+    bool operator==(const controls&) const = default;
+  } key;
+  std::array<opus_int16, std::size(silk_nsq_history{}.sLTP_shp_Q14)> shape;
+  std::array<opus_int16, 16> lpc;
+  std::array<opus_int16, 24> feedback;
+  int low, diff;
+  opus_uint8 outcome[2][4], turn;
+
+  static bool zero(const opus_int16* data, int count) noexcept {
+    if (count % 16)
+      return false;
+#if defined(OPUSCPP_SIMD_AVX2)
+    auto bits = _mm256_setzero_si256();
+    for (int i = 0; i < count; i += 16)
+      bits = _mm256_or_si256(bits, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i)));
+    return _mm256_testz_si256(bits, bits);
+#else
+    auto a = vdupq_n_u16(0), b = a;
+    for (int i = 0; i < count; i += 16) {
+      a = vorrq_u16(a, vreinterpretq_u16_s16(vld1q_s16(data + i)));
+      b = vorrq_u16(b, vreinterpretq_u16_s16(vld1q_s16(data + i + 8)));
+    }
+    return vmaxvq_u16(vorrq_u16(a, b)) == 0;
+#endif
+  }
+
+  template <std::size_t N>
+  static void restore(opus_int32* dst, const std::array<opus_int16, N>& src) noexcept {
+    static_assert(N % 8 == 0);
+    for (std::size_t i = 0; i < N; i += 8) {
+#if defined(OPUSCPP_SIMD_AVX2)
+      const auto half = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src.data() + i));
+      _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_cvtepi16_epi32(half));
+#else
+      const auto half = vld1q_s16(src.data() + i);
+      vst1q_s32(dst + i, vmovl_s16(vget_low_s16(half)));
+      vst1q_s32(dst + i + 4, vmovl_high_s16(half));
+#endif
+    }
+  }
+
+  struct comparison {
+#if defined(OPUSCPP_SIMD_AVX2)
+    __m256i wide{}, changed{};
+    bool matches() const noexcept {
+      return _mm256_testz_si256(changed, changed);
+    }
+    bool fits() const noexcept {
+      return _mm256_testz_si256(wide, wide);
+    }
+#else
+    int32x4_t wide{}, changed{};
+    bool matches() const noexcept {
+      return vmaxvq_u32(vreinterpretq_u32_s32(changed)) == 0;
+    }
+    bool fits() const noexcept {
+      return vmaxvq_u32(vreinterpretq_u32_s32(wide)) == 0;
+    }
+#endif
+
+    template <std::size_t N>
+    void exchange(std::array<opus_int16, N>& saved, const opus_int32* from, const opus_int32* next) noexcept {
+      static_assert(N % 8 == 0);
+      for (std::size_t i = 0; i < N; i += 8) {
+#if defined(OPUSCPP_SIMD_AVX2)
+        const auto old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(saved.data() + i));
+        const auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(from + i));
+        const auto b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(next + i));
+        const auto half = _mm_packs_epi32(_mm256_castsi256_si128(a), _mm256_extracti128_si256(a, 1));
+        wide = _mm256_or_si256(wide, _mm256_xor_si256(a, _mm256_cvtepi16_epi32(half)));
+        changed = _mm256_or_si256(changed, _mm256_xor_si256(b, _mm256_cvtepi16_epi32(old)));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(saved.data() + i), half);
+#else
+        const auto old = vld1q_s16(saved.data() + i);
+        const auto a = vld1q_s32(from + i), b = vld1q_s32(from + i + 4);
+        const auto narrow = vcombine_s16(vmovn_s32(a), vmovn_s32(b));
+        wide = vorrq_s32(wide, veorq_s32(a, vmovl_s16(vget_low_s16(narrow))));
+        wide = vorrq_s32(wide, veorq_s32(b, vmovl_high_s16(narrow)));
+        changed = vorrq_s32(changed, veorq_s32(vld1q_s32(next + i), vmovl_s16(vget_low_s16(old))));
+        changed = vorrq_s32(changed, veorq_s32(vld1q_s32(next + i + 4), vmovl_high_s16(old)));
+        vst1q_s16(saved.data() + i, narrow);
+#endif
+      }
+    }
+  };
+
+  void load(silk_nsq_state& dst) const noexcept {
+    std::fill_n(dst.xq, shape.size(), 0);
+    restore(dst.sLTP_shp_Q14, shape);
+    restore(dst.sLPC_Q14, lpc);
+    restore(dst.sAR2_Q14, feedback);
+    dst.sLF_AR_shp_Q14 = low;
+    dst.sDiff_shp_Q14 = diff;
+  }
+
+  bool rotate(const silk_nsq_history& before, const silk_nsq_state& next) noexcept {
+    comparison check{};
+    check.exchange(shape, before.sLTP_shp_Q14, next.sLTP_shp_Q14);
+    check.exchange(lpc, before.sLPC_Q14, next.sLPC_Q14);
+    check.exchange(feedback, before.sAR2_Q14, next.sAR2_Q14);
+    const bool same = next.sLF_AR_shp_Q14 == low && next.sDiff_shp_Q14 == diff && check.matches();
+    low = before.sLF_AR_shp_Q14;
+    diff = before.sDiff_shp_Q14;
+    turn = check.fits() ? static_cast<opus_uint8>((turn & 1) + 1) : 0;
+    return same;
+  }
+};
+#endif
+
 struct silk_encoder_state_FLP {
   silk_encoder_state sCmn;
   silk_shape_state_FLP sShape;
   float LTPCorr;
   silk_sample_history x_buf;
+#if defined(OPUSCPP_HAS_SIMD)
+  silk_silent_cycle cycle;
+  struct {
+    std::array<opus_int16, 16> input, decoded, prediction;
+    std::array<opus_int8, 17> indices;
+    int activity, survivors, subframes;
+  } flat;
+  silk_warp_cache warp;
+#endif
 };
 
 struct silk_encoder_control_FLP {
@@ -18711,7 +18871,7 @@ static void silk_quant_LTP_gains(opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4
     if (rate_dist_Q7 <= min_rate_dist_Q7) {
       min_rate_dist_Q7 = rate_dist_Q7;
       *periodicity_index = static_cast<opus_uint8>(k);
-      copy_n_items(temp_idx, static_cast<std::size_t>(nb_subfr), cbk_index);
+      std::copy_n(temp_idx, nb_subfr, cbk_index);
       best_sum_log_gain_Q7 = sum_log_gain_tmp_Q7;
     }
   }
@@ -18904,11 +19064,11 @@ static void silk_process_NLSFs(State* psEncC, opus_int16 PredCoef_Q12[2][16], op
   }
   SideInfoIndices& indices = psEncC->indices;
   const int predictLPCOrder = psEncC->predictLPCOrder;
-  opus_int16 pNLSF0_temp_Q15[16];
   opus_int16 pNLSFW_QW[16], pNLSFW0_temp_QW[16];
   silk_NLSF_VQ_weights_laroia(pNLSFW_QW, pNLSF_Q15, predictLPCOrder);
   const auto doInterpolate = psEncC->Complexity >= 4 && indices.NLSFInterpCoef_Q2 < 4;
   if (doInterpolate) {
+    opus_int16 pNLSF0_temp_Q15[16]{};
     silk_interpolate(pNLSF0_temp_Q15, prev_NLSFq_Q15, pNLSF_Q15, indices.NLSFInterpCoef_Q2, predictLPCOrder);
     silk_NLSF_VQ_weights_laroia(pNLSFW0_temp_QW, pNLSF0_temp_Q15, predictLPCOrder);
     const auto i_sqr_Q15 = wrap_shift_left(indices.NLSFInterpCoef_Q2 * indices.NLSFInterpCoef_Q2, 11);
@@ -20546,6 +20706,11 @@ static void silk_setup_resamplers(silk_encoder_state_FLP* psEnc, int fs_kHz) {
 static void silk_reset_coding_state(silk_encoder_state_FLP* psEnc) {
   zero_object(psEnc->sShape);
   zero_object(psEnc->sCmn.sNSQ);
+#if defined(OPUSCPP_HAS_SIMD)
+  psEnc->cycle.turn = 0;
+  psEnc->flat.survivors = 0;
+  psEnc->warp.key.factor = 0.f;
+#endif
   zero_object(psEnc->sCmn.prev_NLSFq_Q15);
   zero_object(psEnc->sCmn.sLP.In_LP_State);
   psEnc->sCmn.prevLag = psEnc->sCmn.sNSQ.lagPrev = 100;
@@ -21496,7 +21661,29 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
   const bool select_coded_interpolation = silk_find_LPC_FLP<false>(&psEnc->sCmn, NLSF_Q15, LPC_in_pre, minInvGain);
   const int order = psEnc->sCmn.predictLPCOrder;
   opus_int16 PredCoef_Q12[2][16];
-  silk_process_NLSFs(&psEnc->sCmn, PredCoef_Q12, NLSF_Q15, psEnc->sCmn.prev_NLSFq_Q15.data());
+#if defined(OPUSCPP_HAS_SIMD)
+  auto& saved = psEnc->flat;
+  auto& current = psEnc->sCmn;
+  if (current.indices.signalType == 0 && current.indices.NLSFInterpCoef_Q2 == 4 &&
+      current.predictLPCOrder == 16 && current.psNLSF_CB == &silk_NLSF_CB_WB && current.NLSF_MSVQ_Survivors > 0) {
+    if (saved.survivors == current.NLSF_MSVQ_Survivors && saved.activity == current.speech_activity_Q8 && saved.subframes == current.nb_subfr &&
+        std::memcmp(saved.input.data(), NLSF_Q15, sizeof(saved.input)) == 0) {
+      std::copy_n(saved.decoded.data(), 16, NLSF_Q15);
+      std::copy_n(saved.prediction.data(), 16, PredCoef_Q12[1]);
+      std::copy_n(saved.indices.data(), 17, current.indices.NLSFIndices);
+    } else {
+      std::copy_n(NLSF_Q15, 16, saved.input.data());
+      silk_process_NLSFs(&current, PredCoef_Q12, NLSF_Q15, current.prev_NLSFq_Q15.data());
+      saved.activity = current.speech_activity_Q8;
+      saved.survivors = current.NLSF_MSVQ_Survivors;
+      saved.subframes = current.nb_subfr;
+      std::copy_n(NLSF_Q15, 16, saved.decoded.data());
+      std::copy_n(PredCoef_Q12[1], 16, saved.prediction.data());
+      std::copy_n(current.indices.NLSFIndices, 17, saved.indices.data());
+    }
+  } else
+#endif
+    silk_process_NLSFs(&psEnc->sCmn, PredCoef_Q12, NLSF_Q15, psEnc->sCmn.prev_NLSFq_Q15.data());
   silk_Q_to_FLP<12>(psEncCtrl->PredCoef[1], PredCoef_Q12[1], order);
   auto* const residual = pitch_scratch.first<2 * (silk_max_subfr_length + silk_nlsf_max_order)>().data();
   auto selected_energy = silk_LPC_residual_energies_FLP(residual, psEncCtrl->PredCoef[1], LPC_in_pre, psEnc->sCmn.subfr_length, order);
@@ -21736,6 +21923,20 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
   if (voiced) {
     HarmShapeGain *= silk_sqrt_reference(psEnc->LTPCorr);
   }
+  const bool warped = psEnc->sCmn.warping_Q16 > 0;
+#if defined(OPUSCPP_HAS_SIMD)
+  const auto& config = psEnc->sCmn;
+  auto& cache = psEnc->warp;
+  silk_warp_cache::pattern pattern{{}, config.subfr_length, config.shapeWinLength, warping};
+  const int total = 3 * pattern.stride + pattern.length;
+  const bool sparse = warped && config.indices.signalType == 0 && config.nb_subfr == 4 && config.shapingLPCOrder == 24 &&
+                      total % 8 == 0 && silk_warp_cache::locate(pattern, x - config.la_shape, total) &&
+                      std::fegetround() == FE_TONEAREST && std::fetestexcept(FE_INEXACT);
+  if (sparse && pattern == cache.key && std::fetestexcept(cache.flags) == cache.flags) {
+    for (auto& row : auto_corr)
+      std::copy_n(cache.values, 25, row);
+  } else
+#endif
   {
     const int flat_part = psEnc->sCmn.fs_kHz * 3;
     std::array<const float*, 4> window_input;
@@ -21743,13 +21944,23 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
       window_input[k] = x - psEnc->sCmn.la_shape + (k % psEnc->sCmn.nb_subfr) * psEnc->sCmn.subfr_length;
     silk_prepare_analysis_windows_FLP<4>({x_windowed[0], x_windowed[1], x_windowed[2], x_windowed[3]}, window_input,
                                          (psEnc->sCmn.shapeWinLength - flat_part) / 2, flat_part);
-  }
-  const bool warped = psEnc->sCmn.warping_Q16 > 0;
-  if (warped) {
-    silk_warped_autocorrelation_FLP(auto_corr, x_windowed, warping, psEnc->sCmn.shapeWinLength, psEnc->sCmn.shapingLPCOrder);
-  } else {
-    for (int k = 0; k < psEnc->sCmn.nb_subfr; k++)
-      silk_autocorrelation_FLP(auto_corr[k], x_windowed[k], psEnc->sCmn.shapeWinLength, psEnc->sCmn.shapingLPCOrder + 1);
+    if (warped) {
+      silk_warped_autocorrelation_FLP(auto_corr, x_windowed, warping, psEnc->sCmn.shapeWinLength, psEnc->sCmn.shapingLPCOrder);
+    } else {
+      for (int k = 0; k < psEnc->sCmn.nb_subfr; k++)
+        silk_autocorrelation_FLP(auto_corr[k], x_windowed[k], psEnc->sCmn.shapeWinLength, psEnc->sCmn.shapingLPCOrder + 1);
+    }
+
+#if defined(OPUSCPP_HAS_SIMD)
+    if (sparse &&
+        std::memcmp(auto_corr[0], auto_corr[1], sizeof(auto_corr[0])) == 0 &&
+        std::memcmp(auto_corr[0], auto_corr[2], sizeof(auto_corr[0])) == 0 &&
+        std::memcmp(auto_corr[0], auto_corr[3], sizeof(auto_corr[0])) == 0) {
+      cache.key = pattern;
+      cache.flags = std::fetestexcept(FE_ALL_EXCEPT);
+      std::copy_n(auto_corr[0], 25, cache.values);
+    }
+#endif
   }
   for (int k = 0; k < psEnc->sCmn.nb_subfr; k++) {
     const std::span<float> ar{&psEncCtrl->AR[k * 24], static_cast<std::size_t>(psEnc->sCmn.shapingLPCOrder)};
@@ -22143,6 +22354,49 @@ static bool silk_side_onset_improves(const silk_stereo_onset& link, int n, const
   return 0;
 }
 
+#if defined(OPUSCPP_HAS_SIMD)
+static bool silk_try_silent_cycle(silk_encoder_state_FLP& state, silk_nsq_state& work, SideInfoIndices& indices,
+                                  const opus_int16* samples, opus_int8* pulses, const silk_nsq_preparation& model, const opus_int32* gains,
+                                  const int* lag, int lambda) {
+  const auto& ch = state.sCmn;
+  auto& cycle = state.cycle;
+  const auto& previous = ch.sNSQ;
+  if (indices.Seed >= 4 || indices.NLSFInterpCoef_Q2 != 4 || ch.nStatesDelayedDecision != 4 ||
+      ch.nb_subfr != 4 || ch.shapingLPCOrder != 24 || previous.lagPrev || lag[3] ||
+      !cycle.zero(samples, ch.frame_length) || !cycle.zero(model.shaping.data(), 96))
+    return false;
+  for (int k = 0; k < 4; ++k)
+    if (gains[k] != previous.prev_gain_Q16 || model.tilt[k] != model.tilt[0] || model.low_frequency[k] != model.low_frequency[0])
+      return false;
+  silk_silent_cycle::controls input{{}, lambda, indices.quantOffsetType, ch.warping_Q16, model.low_frequency[0], model.tilt[0], ch.predictLPCOrder, ch.frame_length, previous.prev_gain_Q16};
+  std::copy_n(model.prediction[1], ch.predictLPCOrder, input.lpc.begin());
+  const auto seed = indices.Seed;
+  const auto row = cycle.turn & 1;
+  const bool same = cycle.turn && cycle.key == input;
+  const auto winner = same ? cycle.outcome[row][seed] : 0;
+  if (winner) {
+    indices.Seed = static_cast<opus_uint8>(winner - 1);
+    std::fill_n(pulses, ch.frame_length, 0);
+    cycle.load(work);
+  } else {
+    silk_NSQ(&ch, &work, &indices, samples, pulses, model, gains, lag, lambda, silk_nsq_role::ordinary);
+    if (!cycle.zero(previous.xq, silk_max_ltp_mem_length) || !cycle.zero(work.xq, silk_max_ltp_mem_length)) {
+      cycle.turn = 0;
+      return true;
+    }
+  }
+  if (!cycle.rotate(previous, work) || !same) {
+    cycle.key = input;
+    std::memset(cycle.outcome, 0, sizeof(cycle.outcome));
+  } else if (!winner && std::all_of(pulses, pulses + ch.frame_length, [](opus_int8 x) {
+               return x == 0;
+             })) {
+    cycle.outcome[row][seed] = static_cast<opus_uint8>(indices.Seed + 1);
+  }
+  return true;
+}
+#endif
+
 static int silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_state* lbrr, ec_enc* psRangeEnc, int condCoding, int maxBits, int useCBR, int lbrr_gain_reduction, bool protect_quiet_lbrr, opus_int16* input_buffer, silk_lbrr_channel_state* sealed, silk_stereo_onset& link) {
   silk_encoder_control_FLP sEncCtrl;
   const auto lbrr_pre_frame_nlsf = psEnc->sCmn.prev_NLSFq_Q15;
@@ -22252,12 +22506,22 @@ static int silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channe
   const auto lower_tuple = std::as_writable_bytes(std::span{x_buffer});
   static_assert(decltype(lower_tuple)::extent >= sizeof(SideInfoIndices) + silk_max_frame_length);
   const int bits_margin = useCBR ? 5 : maxBits / 4;
-  const auto replay = [&](SideInfoIndices& indices, opus_int8* pulses, const opus_int32* gains, silk_nsq_role nsq_role) {
+  const auto replay = [&](SideInfoIndices& indices, opus_int8* pulses, const opus_int32* gains, silk_nsq_role nsq_role, [[maybe_unused]] bool first = false) {
     silk_nsq_transfer(nsq_working, psEnc->sCmn.sNSQ);
-    silk_NSQ(&psEnc->sCmn, &nsq_working, &indices, nsq_samples.data(), pulses, prepared, gains, sEncCtrl.pitchL, float2int(sEncCtrl.Lambda * 1024.0f), nsq_role);
+    const int lambda = float2int(sEncCtrl.Lambda * 1024.0f);
+#if defined(OPUSCPP_HAS_SIMD)
+    if (first && indices.signalType == 0 && silk_try_silent_cycle(*psEnc, nsq_working, indices, nsq_samples.data(), pulses, prepared, gains, sEncCtrl.pitchL, lambda))
+      return;
+    psEnc->cycle.turn = 0;
+#endif
+    silk_NSQ(&psEnc->sCmn, &nsq_working, &indices, nsq_samples.data(), pulses, prepared, gains, sEncCtrl.pitchL, lambda, nsq_role);
   };
   for (int iter = 0;; ++iter) {
     opus_int32 nBits;
+#if defined(OPUSCPP_HAS_SIMD)
+    if (iter > 0)
+      psEnc->cycle.turn = 0;
+#endif
     if (gainsID == lower.id) {
       nBits = lower.bits;
     } else if (gainsID == upper.id) {
@@ -22269,7 +22533,7 @@ static int silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channe
         psEnc->sCmn.ec_prevLagIndex = entry_context.ec_prevLagIndex;
         psEnc->sCmn.ec_prevSignalType = entry_context.ec_prevSignalType;
       }
-      replay(psEnc->sCmn.indices, frame_pulses.data(), pGains_Q16, iter > 0 && lower.id < 0 ? silk_nsq_role::cap_retry : silk_nsq_role::ordinary);
+      replay(psEnc->sCmn.indices, frame_pulses.data(), pGains_Q16, iter > 0 && lower.id < 0 ? silk_nsq_role::cap_retry : silk_nsq_role::ordinary, iter == 0);
       silk_encode_indices_and_pulses(&psEnc->sCmn, psEnc->sCmn.indices, psRangeEnc, condCoding, frame_pulses.data(), false);
       nBits = ec_tell(psRangeEnc);
       if (iter == max_iterations && lower.id < 0 && nBits > maxBits) {
