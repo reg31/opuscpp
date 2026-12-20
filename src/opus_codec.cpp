@@ -815,6 +815,7 @@ struct CeltEncoderInternal {
   bool lowrate_refinement, content_vbr;
   opus_uint8 coarse_rd_succ_lm = 0, coarse_rd_succ_end = 0, coarse_rd_succ_c = 0;
   opus_uint8 wide_noise = 0, flat_tail = 0, previous_end = 0, prefilter_tap = 0, tone_hold = 0;
+  bool hybrid_edge = false;
   opus_val32 delayedIntra, prefilter_gain;
   SILKInfo silk_info;
   hybrid_bands fine_offset;
@@ -6407,8 +6408,10 @@ static auto celt_rank_packed(const int* iy, int N) -> opus_uint32 {
   return N < static_cast<int>(celt_pvq_table_row_count) ? rank.template operator()<false>() : rank.template operator()<true>();
 }
 
-static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool refine_mono, mono_fold_plan* plan, int band) -> opus_uint32 {
-  std::array<celt_norm, celt_max_band_samples> y;
+template <bool Pair = false>
+static auto op_pvq_search_c(celt_norm* X, int K, int size, int B, int* iy, bool refine_mono, mono_fold_plan* plan, int band) -> opus_uint32 {
+  const int N = Pair ? 2 : size;
+  std::array<celt_norm, Pair ? 2 : celt_max_band_samples> y;
   opus_val32 xy = 0;
   opus_val16 yy = 0;
   int pulsesLeft = K;
@@ -6416,8 +6419,7 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
     opus_val32 sum = 0;
     for (int j = 0; j < N; ++j) {
       iy[j] = X[j] < 0;
-      X[j] = std::abs(X[j]);
-      sum += X[j];
+      sum += std::abs(X[j]);
     }
     if (!(sum > 1e-15f && sum < 64)) {
       X[0] = (1.f);
@@ -6426,9 +6428,10 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
     }
     const opus_val16 rcp = (K + 0.8f) * (1.f / sum);
     for (int j = 0; j < N; ++j) {
+      X[j] = std::abs(X[j]);
       const int pulse_int = static_cast<int>(rcp * X[j]);
       const auto pulse = static_cast<celt_norm>(pulse_int);
-      iy[j] = (pulse_int << 1) | (iy[j] & 1);
+      iy[j] = (pulse_int << 1) | iy[j];
       yy += static_cast<opus_val32>(pulse) * static_cast<opus_val32>(pulse);
       xy += static_cast<opus_val32>(X[j]) * static_cast<opus_val32>(pulse);
       y[j] = 2 * pulse;
@@ -6511,7 +6514,7 @@ static auto op_pvq_search_c(celt_norm* X, int K, int N, int B, int* iy, bool ref
     y[best_id] += 2;
     iy[best_id] += 2;
   }
-  if (refine_mono) {
+  if (!Pair && refine_mono) {
     const bool protect_blocks = plan == nullptr || (plan->protect_mask & (1U << band)) != 0;
     const int block_size = B <= 1 ? N : celt_udiv(N, B);
     const int blocks = B <= 1 ? 1 : B;
@@ -6746,7 +6749,8 @@ static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
   if (rotate)
     exp_rotation(X, N, 1, B, K, ctx->spread, ctx->nearest_rotation);
   std::array<int, celt_max_band_samples> iy;
-  auto index = op_pvq_search_c(X, K, N, B, iy.data(), ctx->refine_mono, ctx->mono_plan, ctx->i);
+  auto index = N == 2 && !ctx->refine_mono ? op_pvq_search_c<true>(X, K, 2, B, iy.data(), false, nullptr, ctx->i)
+                                           : op_pvq_search_c(X, K, N, B, iy.data(), ctx->refine_mono, ctx->mono_plan, ctx->i);
   if (ctx->mono_plan && ctx->mono_plan->edge_width && ctx->i >= hybrid_first_band && !ctx->tf_change)
     index = refine_pvq_onset(X, iy.data(), N, K, ctx->mono_plan->edge_width, ctx->bandE[ctx->i], ctx->mono_plan->upper_power, index);
   else if (ctx->mono_plan && ctx->i >= hybrid_first_band && ctx->tf_change <= -2 && K == B && B >= 4 && N % B == 0 &&
@@ -9954,6 +9958,66 @@ static auto hybrid_fine_tilt(const SILKInfo& info, int samples) noexcept {
   return tilt;
 }
 
+static float hybrid_onset_power(const celt_norm* band, int width, int m) noexcept {
+  float sum = 0.f, power = 0.f;
+  for (int i = 0; i < width + m; ++i) {
+    sum = (i < width ? band[i] : 0.f) - sum;
+    if (i > m)
+      sum += band[i - m - 1];
+    power += sum * sum;
+  }
+  return power;
+}
+
+enum class hybrid_attack {
+  unchanged,
+  center,
+  edge
+};
+
+static auto hybrid_attack_shape(const CeltEncoderInternal& st, celt_norm* x, const celt_ener* bandE,
+                                int* pulses, int* tf, int lm, int coded, int spread, int remaining,
+                                int balance, int fine, float error) -> hybrid_attack {
+  const int start = st.start;
+  const int m = 1 << lm;
+  const int offset = m * eband5ms[start];
+  const int width = m * (eband5ms[start + 1] - eband5ms[start]);
+  const auto* source = x + offset;
+  auto* probe_band = x + m * celt_short_mdct_size;
+  auto* reconstructed = probe_band + offset;
+  std::copy_n(source, width, reconstructed);
+  std::array<unsigned char, 64> bits{};
+  std::array<unsigned char, celt_default_nb_ebands> masks;
+  ec_ctx probe;
+  opus_uint32 seed = st.rng;
+  mono_fold_plan plan;
+  const auto project = [&](bool encode) {
+    quant_all_bands(encode, start, start + 1, probe_band, nullptr, masks.data(), bandE, pulses, 0, spread, 0, 0, tf,
+                    remaining + ec_tell_frac(&probe), balance, &probe, lm, coded, &seed, 0, nullptr, encode ? &plan : nullptr);
+  };
+  ec_enc_init(&probe, bits.data(), bits.size());
+  project(true);
+  ec_enc_done(&probe);
+  if (probe.error)
+    return hybrid_attack::unchanged;
+  ec_dec_init(&probe, bits.data(), bits.size());
+  project(false);
+  if (probe.error)
+    return hybrid_attack::unchanged;
+  const int weight = st.silk_info.attack_weight;
+  const auto moment = [width](const celt_norm* band) {
+    return celt_inner_prod_c(band, band + 2, width - 2);
+  };
+  const float measured = moment(source);
+  const float decoded = moment(reconstructed);
+  if (weight * (decoded - measured) > .25f * 255)
+    return hybrid_attack::center;
+  if (measured > 0.f && -weight * decoded > measured * 255 && fine && error + celt_coarse_fine_power_rounding[fine] >= 1.f &&
+      error < .5f + .5f / (1 << fine) && hybrid_onset_power(source, width, m) > 2.f * hybrid_onset_power(reconstructed, width, m))
+    return hybrid_attack::edge;
+  return hybrid_attack::unchanged;
+}
+
 static void limit_hybrid_pre_echo(hybrid_bands& target, const celt_norm* spectrum, const celt_glog* level, const celt_glog* previous,
                                   const celt_glog* error, const int* fine, const int* tf, int coded, int end, int lm, int activity) {
   int peak = hybrid_first_band;
@@ -10473,6 +10537,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                               (hybrid || !st->vbr || st->constrained_vbr);
   const bool paired_tone = shared_stereo && can_track_tone && celt_folded_stereo_tone(X, bandE, N, LM, start, end, st->lastCodedBands);
   st->tone_hold = paired_tone ? 2 : static_cast<opus_uint8>(std::max(0, st->tone_hold - 1));
+  bool recover_edge = false;
   float energy_prediction = 0;
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
     attack.paired_band = -1;
@@ -11589,32 +11654,12 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         rising = bandLogE[i] - energy_stage_old[i] > 1.f && celt_inner_prod_c(x, x + 1, n - 1) > 0.f;
       }
       if (rising) {
-        const int offset = M * eband5ms[start];
-        const int width = M * (eband5ms[start + 1] - eband5ms[start]);
-        const auto moment = [&](const celt_norm* x) {
-          return celt_inner_prod_c(x + offset, x + offset + 2, width - 2);
-        };
-        std::copy_n(X + offset, width, X + N + offset);
-        std::array<unsigned char, 64> bits{};
-        std::array<unsigned char, nbEBands> masks;
-        ec_ctx probe;
-        opus_uint32 seed = st->rng;
-        mono_fold_plan plan;
-        const auto project = [&](bool encode) {
-          quant_all_bands(encode, start, start + 1, X + N, nullptr, masks.data(), bandE, pulses.data(), 0, spread_decision, 0, 0,
-                          tf_res.data(), remaining + ec_tell_frac(&probe), balance, &probe, LM, codedBands, &seed, 0, nullptr,
-                          encode ? &plan : nullptr);
-        };
-        ec_enc_init(&probe, bits.data(), bits.size());
-        project(true);
-        ec_enc_done(&probe);
-        if (!probe.error) {
-          ec_dec_init(&probe, bits.data(), bits.size());
-          project(false);
-          if (!probe.error && st->silk_info.attack_weight * (moment(X + N) - moment(X)) > .25f * 255) {
-            tf_select = 1;
-            energy_needs_refinement = true;
-          }
+        const auto attack = hybrid_attack_shape(*st, X, bandE, pulses.data(), tf_res.data(), LM, codedBands, spread_decision,
+                                                remaining, balance, fine_quant[start], error[start]);
+        if (attack != hybrid_attack::unchanged) {
+          recover_edge = attack == hybrid_attack::edge;
+          tf_select = 1;
+          energy_needs_refinement = true;
         }
       }
     }
@@ -11652,7 +11697,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     if (!active && !folded && !shortBlocks && spread_decision == 3 && codedBands < end && info.speech_activity_Q8 < 255)
       limit_hybrid_pre_echo(energy.target, X, bandLogE, energy_stage_old.data(), error, fine_quant.data(), tf_res.data(), codedBands, end, LM,
                             info.speech_activity_Q8);
-    if (tf_select && !shortBlocks && !active && !folded && fine_quant[start] && error[start] > 0.f)
+    const bool rising_edge = st->hybrid_edge && bandLogE[start] > energy_stage_old[start] + 1.f;
+    if (((tf_select && error[start] > 0.f) || rising_edge) && !shortBlocks && !active && !folded && fine_quant[start])
       energy.target[0] = .5f / (1 << fine_quant[start]);
     if (active || folded || energy.target != hybrid_bands{} || energy.offset != hybrid_bands{}) {
       tilt = &energy;
@@ -11674,6 +11720,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   } else {
     energy.offset.fill(0.f);
   }
+  st->hybrid_edge = recover_edge;
   process_fine_energy<true, false>(start, end, oldBandE, error, fine_quant.data(), nullptr, static_cast<opus_int32>(enc->storage * 8) - ec_tell(enc), enc, C, tilt);
 
   constexpr int upper_width = 8 * (eband5ms[nbEBands] - eband5ms[nbEBands - 1]);
