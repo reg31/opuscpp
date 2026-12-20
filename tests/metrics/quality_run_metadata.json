@@ -1,7 +1,7 @@
 {
-  "source_commit": "5ef1f3502319af05d4995fd3fb9773abc89bc0f9",
-  "source_blob": "90b3bea02b517a64790642592f0feaf5b9116392",
-  "source_sha256": "da734edda4947c544b20aa58a51db8cbebb8a2da8b11a8c98d497be03671b7dd",
+  "source_commit": "a9c31270f64cfb7ddf077dc682720eaff1505a40",
+  "source_blob": "f7c1b2245f6ee7a067e09792a102b9a3eda23199",
+  "source_sha256": "9ca84837d4ff7569be0c9f1a833d93b856fce7584cd711ddfa0de76568f4b5f9",
   "header_sha256": "cb26cf9ac307eb538e07bb085379ebbeb96c769b4a6d553cb4efe4afa63235f2",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -26,15 +26,15 @@
     "snr_db": 13,
     "segmental_snr_db": 6,
     "rms_error": 13,
-    "mean_abs_error": 7,
+    "mean_abs_error": 6,
     "pesq_style": 6,
-    "visqol_style": 23,
-    "logband_corr": 28,
-    "logband_error": 22,
-    "celt_quality": 39,
-    "celt_masked_error": 39,
-    "celt_highband_error": 81,
-    "stereo_width_error": 15
+    "visqol_style": 21,
+    "logband_corr": 26,
+    "logband_error": 20,
+    "celt_quality": 38,
+    "celt_masked_error": 38,
+    "celt_highband_error": 74,
+    "stereo_width_error": 13
   },
   "publication_negatives": {
     "snr_db": 3,
@@ -42,17 +42,17 @@
     "rms_error": 3,
     "mean_abs_error": 3,
     "pesq_style": 4,
-    "visqol_style": 14,
-    "logband_corr": 20,
-    "logband_error": 13,
+    "visqol_style": 13,
+    "logband_corr": 19,
+    "logband_error": 12,
     "celt_quality": 26,
     "celt_masked_error": 26,
-    "celt_highband_error": 89,
-    "stereo_width_error": 8
+    "celt_highband_error": 88,
+    "stereo_width_error": 7
   },
   "quality_driver_sha256": "26502ffd81741bf6ab32104bfe9c9a6e77527c73b7e6297cbcc5dd6fc54cf588",
-  "quality_binary_sha256": "0d0ba18fd4c7aa8f853f9f2a6e81d893f462cdde46f4e2e93d4295b0ef033067",
-  "input_manifest_sha256": "e0df7dfd50a3edca7b5cffb65a5bf41e2dccb4ad0df9003849dc31f7bad2c616",
+  "quality_binary_sha256": "ca78cae40913dc66d756527224d79b72d3615e7c8dc7a129a4c95276d939bd64",
+  "input_manifest_sha256": "89e820d82aabf5d77447772c3a21926bf7ea3163dbaf4d0bc041df0f61d990fa",
   "published_encoder_complexity": 10,
   "complexities": [
     9,
@@ -933,18 +933,18 @@
   },
   "nominal_s17_scope": "Historical scalar checkpoint with its own source and archive",
   "comparison_to_previous_published_run": {
-    "reference_source_commit": "d3507d41c7dc4eb5d4bc7c0876dd2d71bd93e132",
+    "reference_source_commit": "5ef1f3502319af05d4995fd3fb9773abc89bc0f9",
     "comparison_basis": "Both sources used the same replacement-benchmark-v2 inputs and the same pinned official build. The 971 distinct executions each contribute 12 fields.",
-    "prior_below_official_as_published": 493,
-    "prior_below_official_aligned": 493,
-    "current_below_official": 379,
+    "prior_below_official_as_published": 379,
+    "prior_below_official_aligned": 379,
+    "current_below_official": 360,
     "reference_corrections": [],
     "distinct_executions": 971,
     "field_count": 12,
     "summary": {
-      "current_values": 1733,
-      "improved_fields": 1223,
-      "closed_deficits": 114
+      "current_values": 253,
+      "improved_fields": 179,
+      "closed_deficits": 19
     },
     "widened_existing_deficits": []
   }

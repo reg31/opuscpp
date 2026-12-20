@@ -28,6 +28,12 @@ The current Windows AVX2 benchmark measures opuscpp ahead of pinned official Opu
 17/17 encoding cases and 17/17 decoding cases. [Full benchmark
 results](../tests/metrics/README.md).
 
+On the A9 Pro, the NEON encoder cut CPU time on a 16 kbps plucked-stereo clip by 22.8%
+against the previous build and 7.5% against official Opus. These are the median savings
+across 24 paired trials. Both builds of opuscpp produced identical packets and kept both
+channels. Official Opus downmixed the opposite-phase channels to mono. [Device
+timings](../tests/metrics/speed_run_metadata.json).
+
 Separate A9 Pro tests measured 4.13% / 4.66% / 4.05% less encoding CPU time for the NEON
 paired forward pitch FFT and 0.96% / 1.04% / 1.14% less for the 5–7-lag correlation tail
 at 16, 24 and 48 kbps, respectively. Both variants matched the ARM baseline on packet

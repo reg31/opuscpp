@@ -1,7 +1,7 @@
 {
-  "source_commit": "5ef1f3502319af05d4995fd3fb9773abc89bc0f9",
-  "source_blob": "90b3bea02b517a64790642592f0feaf5b9116392",
-  "source_sha256": "da734edda4947c544b20aa58a51db8cbebb8a2da8b11a8c98d497be03671b7dd",
+  "source_commit": "a9c31270f64cfb7ddf077dc682720eaff1505a40",
+  "source_blob": "f7c1b2245f6ee7a067e09792a102b9a3eda23199",
+  "source_sha256": "9ca84837d4ff7569be0c9f1a833d93b856fce7584cd711ddfa0de76568f4b5f9",
   "header_sha256": "cb26cf9ac307eb538e07bb085379ebbeb96c769b4a6d553cb4efe4afa63235f2",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
@@ -228,7 +228,7 @@
     },
     "native_off_waveform": {
       "status": "MEASURED",
-      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261216-5ef1f350\\official\\libopus.a",
+      "reference_library": "C:\\Users\\regis\\Documents\\codex project\\opuscpp\\build\\refresh-20261220-a9c31270\\official\\libopus.a",
       "configured_official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
       "scope": "Independent fresh 48kHz Float32 Native/OFF decoder defaults per case, continuous same packets, decode_fec=0, raw frame support without lookahead crop; numeric errors exclude reported nonfinite pairs.",
       "acceptance_threshold": null,
@@ -2403,6 +2403,10 @@
     },
     "voice_denoise_state": {
       "stdout": "Low-rate and small-packet silence/re-entry: 6 cases passed\nBroadband model exercised in 84 configurations\nDenoiser state, bounds and roundtrip: 90 cases passed; state=76 bytes\n",
+      "exit": 0
+    },
+    "silk_silent_cycle": {
+      "stdout": "channels=2 rate=16000 learned=11 spectra=226\nchannels=1 rate=24000 learned=112 spectra=230\n",
       "exit": 0
     },
     "dtx_vs_official": {

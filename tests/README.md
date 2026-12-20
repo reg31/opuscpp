@@ -200,6 +200,15 @@ Coverage: 96 generated encode-interoperability cases.
 
 ## Focused test commands
 
+On AVX2 and NEON, [SILK silence reuse](silk_silent_cycle.cpp) checks that reusing
+analysis results and pulse histories preserves packets, final ranges and quantizer
+state across silence, changes in frame duration, FEC and resets.
+
+```sh
+c++ -std=c++23 -O2 -DNDEBUG -Isrc tests/silk_silent_cycle.cpp -o build/silk_silent_cycle
+./build/silk_silent_cycle
+```
+
 Focused internal transient-budget command:
 
 ```sh
@@ -226,15 +235,15 @@ Both builds use `-O2 -DNDEBUG` with x86 SIMD enabled. Measurements use Windows M
 
 | Bitrate | Encode speed vs official | Decode speed vs official | opuscpp encode real-time | Official encode real-time | opuscpp decode real-time | Official decode real-time |
 |---:|---:|---:|---:|---:|---:|---:|
-| 16&nbsp;kbps | 1.170x | 2.575x | 414x | 354x | 3277x | 1272x |
-| 24&nbsp;kbps | 1.242x | 1.880x | 403x | 324x | 2156x | 1147x |
-| 32&nbsp;kbps | 1.223x | 1.866x | 403x | 329x | 2116x | 1134x |
-| 48&nbsp;kbps | 1.220x | 1.775x | 367x | 301x | 1716x | 967x |
-| 64&nbsp;kbps | 1.278x | 1.714x | 339x | 265x | 1446x | 844x |
-| 96&nbsp;kbps | 1.343x | 1.721x | 287x | 214x | 1138x | 661x |
-| 128&nbsp;kbps | 1.372x | 1.720x | 267x | 194x | 1007x | 586x |
-| 192&nbsp;kbps | 1.353x | 1.762x | 240x | 177x | 882x | 501x |
-| 256&nbsp;kbps | 1.349x | 1.826x | 230x | 170x | 824x | 451x |
+| 16&nbsp;kbps | 1.328x | 2.674x | 307x | 231x | 2329x | 871x |
+| 24&nbsp;kbps | 1.380x | 1.871x | 302x | 219x | 1467x | 784x |
+| 32&nbsp;kbps | 1.372x | 1.847x | 300x | 218x | 1447x | 783x |
+| 48&nbsp;kbps | 1.363x | 1.756x | 275x | 202x | 1175x | 669x |
+| 64&nbsp;kbps | 1.466x | 1.657x | 249x | 170x | 951x | 574x |
+| 96&nbsp;kbps | 1.440x | 1.699x | 209x | 145x | 756x | 445x |
+| 128&nbsp;kbps | 1.510x | 1.751x | 198x | 131x | 679x | 387x |
+| 192&nbsp;kbps | 1.500x | 1.767x | 177x | 118x | 590x | 334x |
+| 256&nbsp;kbps | 1.849x | 2.086x | 211x | 114x | 648x | 310x |
 
 ## Quality metrics vs official Opus
 
@@ -277,7 +286,7 @@ Coverage includes the broad ladder, stereo/content holdouts, four mono speech re
 | Set | Comparisons | Negative PESQ-style | Negative ViSQOL-style | Negative CELT proxy |
 |---:|---:|---:|---:|---:|
 | Broad ladder | 99 | 3 | 4 | 4 |
-| Stereo/content holdouts | 30 | 1 | 5 | 6 |
+| Stereo/content holdouts | 30 | 1 | 4 | 6 |
 | Mono speech recordings | 36 | 0 | 0 | 1 |
 | Retained tonal stress | 9 | 0 | 0 | 0 |
 
@@ -300,15 +309,15 @@ Optional denoiser state: 76 bytes; state/bounds/reset coverage: 90 configuration
 
 | Bitrate | PESQ-style gain | ViSQOL-style gain | Encode overhead |
 |---:|---:|---:|---:|
-| 16&nbsp;kbps | +0.2042 | +0.1219 | -3.7% |
-| 24&nbsp;kbps | +0.2162 | +0.1293 | 0.5% |
-| 32&nbsp;kbps | +0.2123 | +0.1223 | -21.4% |
-| 48&nbsp;kbps | +0.2746 | +0.1590 | 19.3% |
-| 64&nbsp;kbps | +0.2613 | +0.1755 | 11.2% |
-| 96&nbsp;kbps | +0.2772 | +0.1933 | 15.5% |
-| 128&nbsp;kbps | +0.2795 | +0.1944 | 16.3% |
-| 192&nbsp;kbps | +0.2825 | +0.1970 | -1.8% |
-| 256&nbsp;kbps | +0.2832 | +0.1971 | 6.9% |
+| 16&nbsp;kbps | +0.2042 | +0.1219 | 5.8% |
+| 24&nbsp;kbps | +0.2162 | +0.1293 | 4.2% |
+| 32&nbsp;kbps | +0.2123 | +0.1223 | 2.3% |
+| 48&nbsp;kbps | +0.2746 | +0.1590 | 0.3% |
+| 64&nbsp;kbps | +0.2613 | +0.1755 | 3.6% |
+| 96&nbsp;kbps | +0.2772 | +0.1933 | 5.0% |
+| 128&nbsp;kbps | +0.2795 | +0.1944 | 6.9% |
+| 192&nbsp;kbps | +0.2825 | +0.1970 | 4.6% |
+| 256&nbsp;kbps | +0.2832 | +0.1971 | 5.3% |
 
 Sources: `metrics/voice_denoise_quality_voip.csv`, `metrics/voice_denoise_timing.csv`, `metrics/voice_denoise_boundary.csv`, and `metrics/voice_denoise_provenance.json`.
 
@@ -325,10 +334,10 @@ Memory uses 256 instances across three processes with FEC and denoising disabled
 
 | State | opuscpp | official Opus | Difference |
 |---:|---:|---:|---:|
-| Encoder mono | 21,696 B | 31,824 B | -31.8% |
-| Encoder stereo | 32,448 B | 49,072 B | -33.9% |
-| Decoder mono | 10,672 B | 18,352 B | -41.8% |
-| Decoder stereo | 18,112 B | 27,408 B | -33.9% |
+| Encoder mono | 22,832 B | 31,696 B | -28.0% |
+| Encoder stereo | 34,624 B | 48,880 B | -29.2% |
+| Decoder mono | 10,784 B | 18,368 B | -41.3% |
+| Decoder stereo | 18,320 B | 27,392 B | -33.1% |
 
 Source CSV:
 
@@ -338,5 +347,5 @@ Source CSV:
 
 | Build | Text | Data | Total measured image (text+data+bss) |
 |---:|---:|---:|---:|
-| Host MinGW GCC `-O2` | 590,044 B | 0 B | 605,180 B |
-| Android arm64 Clang `-O2` | 541,676 B | 344 B | 559,196 B |
+| Host MinGW GCC `-O2` | 632,652 B | 0 B | 647,788 B |
+| Android arm64 Clang `-O2` | 582,148 B | 344 B | 599,668 B |

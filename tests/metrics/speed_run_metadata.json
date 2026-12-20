@@ -1,12 +1,12 @@
 {
-  "source_commit": "5ef1f3502319af05d4995fd3fb9773abc89bc0f9",
-  "source_blob": "90b3bea02b517a64790642592f0feaf5b9116392",
-  "source_sha256": "da734edda4947c544b20aa58a51db8cbebb8a2da8b11a8c98d497be03671b7dd",
+  "source_commit": "a9c31270f64cfb7ddf077dc682720eaff1505a40",
+  "source_blob": "f7c1b2245f6ee7a067e09792a102b9a3eda23199",
+  "source_sha256": "9ca84837d4ff7569be0c9f1a833d93b856fce7584cd711ddfa0de76568f4b5f9",
   "header_sha256": "cb26cf9ac307eb538e07bb085379ebbeb96c769b4a6d553cb4efe4afa63235f2",
   "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
   "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
   "harness_sha256": "7c934cb1b7bfd959d5ffb51a01e62cad1b20bc90ab750c6608983343271268eb",
-  "binary_sha256": "da9ca36efad9847942eb677102b3f5c10acebd842c68bf3bad3ee3de3930255f",
+  "binary_sha256": "50edbf3da3df777e3694e1a36565e0c4f40ac0ab53a89845d72265dd8861c524",
   "application": "AUDIO",
   "channels": 2,
   "complexity": 10,
@@ -22,48 +22,48 @@
     "scope": "FEC60 at 24 kbps, same frozen Windows executable, inputs, affinity and priority",
     "reason": "Preplanned repeats of the two FEC60 cases examined for the prior encoding slowdown",
     "selection": "Headline medians retain the first complete suite. Focused repeats are reported separately.",
-    "source_commit": "5ef1f3502319af05d4995fd3fb9773abc89bc0f9",
-    "harness_sha256": "b0f50777a001d70d812029830b53fd1afe7e177b7a58bdf2eed5cfbe9c1e9c24",
+    "source_commit": "a9c31270f64cfb7ddf077dc682720eaff1505a40",
+    "harness_sha256": "91e1b33c7814ff8f74cd222fb7a00f085e8fecec4dbe2de1b09d94c21d2fbba0",
     "official_archive_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
     "cohorts": {
       "hazel": {
         "runs": [
           {
             "bitrate": "24000",
-            "encode_speedx": "1.109421",
-            "current_encode_ms": "86.659400",
-            "official_encode_ms": "96.141800",
+            "encode_speedx": "1.286195",
+            "current_encode_ms": "77.435400",
+            "official_encode_ms": "99.597000",
             "opuscpp_effective_kbps": "22.275000",
             "official_effective_kbps": "19.952976",
-            "decode_speedx": "2.037786",
-            "current_decode_ms": "4.583700",
-            "official_decode_ms": "9.340600"
+            "decode_speedx": "2.119702",
+            "current_decode_ms": "4.508700",
+            "official_decode_ms": "9.557100"
           },
           {
             "bitrate": "24000",
-            "encode_speedx": "1.091871",
-            "current_encode_ms": "88.004800",
-            "official_encode_ms": "96.089900",
+            "encode_speedx": "1.283718",
+            "current_encode_ms": "76.620500",
+            "official_encode_ms": "98.359100",
             "opuscpp_effective_kbps": "22.275000",
             "official_effective_kbps": "19.952976",
-            "decode_speedx": "2.018497",
-            "current_decode_ms": "4.606100",
-            "official_decode_ms": "9.297400"
+            "decode_speedx": "2.133538",
+            "current_decode_ms": "4.496100",
+            "official_decode_ms": "9.592600"
           },
           {
             "bitrate": "24000",
-            "encode_speedx": "1.101830",
-            "current_encode_ms": "86.931500",
-            "official_encode_ms": "95.783700",
+            "encode_speedx": "1.295620",
+            "current_encode_ms": "76.334200",
+            "official_encode_ms": "98.900100",
             "opuscpp_effective_kbps": "22.275000",
             "official_effective_kbps": "19.952976",
-            "decode_speedx": "2.026351",
-            "current_decode_ms": "4.618400",
-            "official_decode_ms": "9.358500"
+            "decode_speedx": "2.148210",
+            "current_decode_ms": "4.462600",
+            "official_decode_ms": "9.586600"
           }
         ],
-        "mean_encode_ratio": 1.1010406666666668,
-        "mean_decode_ratio": 2.0275446666666666,
+        "mean_encode_ratio": 1.288511,
+        "mean_decode_ratio": 2.1338166666666667,
         "encode_wins": 3,
         "decode_wins": 3
       },
@@ -71,40 +71,40 @@
         "runs": [
           {
             "bitrate": "24000",
-            "encode_speedx": "1.082653",
-            "current_encode_ms": "76.993800",
-            "official_encode_ms": "83.357600",
+            "encode_speedx": "1.322459",
+            "current_encode_ms": "64.803500",
+            "official_encode_ms": "85.700000",
             "opuscpp_effective_kbps": "21.191837",
             "official_effective_kbps": "19.123129",
-            "decode_speedx": "2.070073",
-            "current_decode_ms": "3.937300",
-            "official_decode_ms": "8.150500"
+            "decode_speedx": "2.136535",
+            "current_decode_ms": "3.875200",
+            "official_decode_ms": "8.279500"
           },
           {
             "bitrate": "24000",
-            "encode_speedx": "1.089876",
-            "current_encode_ms": "76.484500",
-            "official_encode_ms": "83.358600",
+            "encode_speedx": "1.305761",
+            "current_encode_ms": "66.189300",
+            "official_encode_ms": "86.427400",
             "opuscpp_effective_kbps": "21.191837",
             "official_effective_kbps": "19.123129",
-            "decode_speedx": "2.061103",
-            "current_decode_ms": "3.936000",
-            "official_decode_ms": "8.112500"
+            "decode_speedx": "2.127084",
+            "current_decode_ms": "3.892700",
+            "official_decode_ms": "8.280100"
           },
           {
             "bitrate": "24000",
-            "encode_speedx": "1.106161",
-            "current_encode_ms": "76.025100",
-            "official_encode_ms": "84.096000",
+            "encode_speedx": "1.322999",
+            "current_encode_ms": "65.402100",
+            "official_encode_ms": "86.526900",
             "opuscpp_effective_kbps": "21.191837",
             "official_effective_kbps": "19.123129",
-            "decode_speedx": "2.056008",
-            "current_decode_ms": "3.942300",
-            "official_decode_ms": "8.105400"
+            "decode_speedx": "2.225233",
+            "current_decode_ms": "3.827600",
+            "official_decode_ms": "8.517300"
           }
         ],
-        "mean_encode_ratio": 1.0928966666666666,
-        "mean_decode_ratio": 2.0623946666666666,
+        "mean_encode_ratio": 1.317073,
+        "mean_decode_ratio": 2.1629506666666667,
         "encode_wins": 3,
         "decode_wins": 3
       }
@@ -118,149 +118,166 @@
       {
         "rate_bps": 16000,
         "lane": "encode",
-        "paired_ratio_median": 1.1678018833279056,
-        "published_ratio_of_medians": 1.169968,
+        "paired_ratio_median": 1.2988969235505696,
+        "published_ratio_of_medians": 1.327608,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 16000,
         "lane": "decode",
-        "paired_ratio_median": 2.6139595684165915,
-        "published_ratio_of_medians": 2.575078,
+        "paired_ratio_median": 2.555354440521053,
+        "published_ratio_of_medians": 2.674129,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 24000,
         "lane": "encode",
-        "paired_ratio_median": 1.2477935441496422,
-        "published_ratio_of_medians": 1.242298,
+        "paired_ratio_median": 1.3648301207094402,
+        "published_ratio_of_medians": 1.38001,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 24000,
         "lane": "decode",
-        "paired_ratio_median": 1.8764330476536712,
-        "published_ratio_of_medians": 1.879881,
+        "paired_ratio_median": 1.8563674627522013,
+        "published_ratio_of_medians": 1.871193,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 32000,
         "lane": "encode",
-        "paired_ratio_median": 1.2257831536742916,
-        "published_ratio_of_medians": 1.222598,
+        "paired_ratio_median": 1.3574151512204609,
+        "published_ratio_of_medians": 1.371501,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 32000,
         "lane": "decode",
-        "paired_ratio_median": 1.865701456530682,
-        "published_ratio_of_medians": 1.865603,
+        "paired_ratio_median": 1.865400254099655,
+        "published_ratio_of_medians": 1.846903,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 48000,
         "lane": "encode",
-        "paired_ratio_median": 1.224876131476488,
-        "published_ratio_of_medians": 1.220257,
-        "wins": 8,
+        "paired_ratio_median": 1.3614477062630264,
+        "published_ratio_of_medians": 1.363419,
+        "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 48000,
         "lane": "decode",
-        "paired_ratio_median": 1.7761269801206356,
-        "published_ratio_of_medians": 1.775243,
+        "paired_ratio_median": 1.7498858246969964,
+        "published_ratio_of_medians": 1.756058,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 64000,
         "lane": "encode",
-        "paired_ratio_median": 1.2699184965761765,
-        "published_ratio_of_medians": 1.277902,
+        "paired_ratio_median": 1.4028211777353787,
+        "published_ratio_of_medians": 1.466116,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 64000,
         "lane": "decode",
-        "paired_ratio_median": 1.7139486059589322,
-        "published_ratio_of_medians": 1.713949,
+        "paired_ratio_median": 1.6981795677920262,
+        "published_ratio_of_medians": 1.65749,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 96000,
         "lane": "encode",
-        "paired_ratio_median": 1.3312086908452905,
-        "published_ratio_of_medians": 1.342956,
+        "paired_ratio_median": 1.4717594923960116,
+        "published_ratio_of_medians": 1.439656,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 96000,
         "lane": "decode",
-        "paired_ratio_median": 1.7053921136084103,
-        "published_ratio_of_medians": 1.721065,
+        "paired_ratio_median": 1.65020181547807,
+        "published_ratio_of_medians": 1.699493,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 128000,
         "lane": "encode",
-        "paired_ratio_median": 1.3645380844069381,
-        "published_ratio_of_medians": 1.372277,
+        "paired_ratio_median": 1.5099220340993718,
+        "published_ratio_of_medians": 1.509919,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 128000,
         "lane": "decode",
-        "paired_ratio_median": 1.7167106111110175,
-        "published_ratio_of_medians": 1.719695,
+        "paired_ratio_median": 1.7358642343721618,
+        "published_ratio_of_medians": 1.751416,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 192000,
         "lane": "encode",
-        "paired_ratio_median": 1.356952107525502,
-        "published_ratio_of_medians": 1.353127,
+        "paired_ratio_median": 1.4694675422531247,
+        "published_ratio_of_medians": 1.500337,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 192000,
         "lane": "decode",
-        "paired_ratio_median": 1.7636280416219607,
-        "published_ratio_of_medians": 1.761884,
+        "paired_ratio_median": 1.7426308972446816,
+        "published_ratio_of_medians": 1.766803,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 256000,
         "lane": "encode",
-        "paired_ratio_median": 1.341935161173655,
-        "published_ratio_of_medians": 1.349221,
+        "paired_ratio_median": 1.4905395990695074,
+        "published_ratio_of_medians": 1.848909,
         "wins": 9,
         "pairs": 9
       },
       {
         "rate_bps": 256000,
         "lane": "decode",
-        "paired_ratio_median": 1.8319239339542994,
-        "published_ratio_of_medians": 1.826348,
+        "paired_ratio_median": 1.884522277517301,
+        "published_ratio_of_medians": 2.085614,
         "wins": 9,
         "pairs": 9
       }
     ],
-    "outliers": []
+    "outliers": [
+      {
+        "rate_bps": 256000,
+        "lane": "encode",
+        "paired_ratio_median": 1.4905395990695074,
+        "published_ratio_of_medians": 1.848909,
+        "wins": 9,
+        "pairs": 9
+      },
+      {
+        "rate_bps": 256000,
+        "lane": "decode",
+        "paired_ratio_median": 1.884522277517301,
+        "published_ratio_of_medians": 2.085614,
+        "wins": 9,
+        "pairs": 9
+      }
+    ]
   },
   "hazel_fec60_a9_recheck": {
     "measured_commit": "ab595c2719c539cded823740fb37d94f5f37b2b5",
@@ -1288,5 +1305,1004 @@
         ]
       }
     }
+  },
+  "plucked_stereo_recheck": {
+    "device": "A9 Pro arm64",
+    "source_commit": "a9c31270f64cfb7ddf077dc682720eaff1505a40",
+    "parent_commit": "c792a14df92b8facb9c27db0b3f86c7eaffd8c3a",
+    "official_commit": "51bd2e649f4516d103ab9a7f22a768595621e847",
+    "checked_utc": "2026-12-20T21:39:50.117661+00:00",
+    "scope": "Focused whole-encoder check. Separate from the 17 Windows timing rows.",
+    "input": "d036a1c3037a-plucked_antiphase.wav",
+    "input_sha256": "38289e68318b8026d56022de56dab264bbc9a9a7fc39dbf9c13b742b964b4af5",
+    "sample_rate_hz": 48000,
+    "application": "AUDIO",
+    "channels": 2,
+    "frame_ms": 20,
+    "frames_per_trial": 250,
+    "requested_bps": 16000,
+    "vbr": true,
+    "channel_behavior": "The source channels are in opposite phase. The pinned encoder chooses mono. Both opuscpp versions retain stereo, so the channel workloads and output rates differ.",
+    "total_payload_bytes": {
+      "parent": 11646,
+      "current": 11646,
+      "official": 4568
+    },
+    "coded_stereo_frames": {
+      "parent": 250,
+      "current": 250,
+      "official": 0
+    },
+    "exactness": {
+      "matched_parent_packets_per_trial": 250,
+      "windows_jobs": 971,
+      "android_jobs": 971,
+      "packets_per_platform": 265657,
+      "mismatched_jobs_android": 0,
+      "mismatched_jobs_windows": 0,
+      "transition_check": "channels=2 rate=16000 learned=11 spectra=226\nchannels=1 rate=24000 learned=112 spectra=230",
+      "android_stress": [
+        "360 streams 17280 packets 12830400 samples 1208033 bytes exact, range and FP status equal",
+        "96 streams 23040 packets 35942400 samples 1724379 bytes exact, range and FP status equal"
+      ]
+    },
+    "method": "Each trial interleaves three encoders in groups of at most 24 packets. Order rotates through all six permutations. Faster is the median percent reduction in thread CPU time across paired trials. Time excludes output checks.",
+    "units": [
+      "cpu_id",
+      "trial",
+      "parent_cpu_ns",
+      "parent_wall_ns",
+      "current_cpu_ns",
+      "current_wall_ns",
+      "official_cpu_ns",
+      "official_wall_ns"
+    ],
+    "current_flags": "NDK 30 Clang arm64-v8a O2 C ABI NEON",
+    "matched_toolchain": {
+      "official_flags": "NDK 30 arm64-v8a O2 NEON",
+      "official_sha256": "2485b0f9f0f00cdf569cb7397965e822f797a54a4ec4a3748db544457d5f5c1d",
+      "summary": {
+        "trials": 24,
+        "parent": {
+          "median_cpu_saving_pct": 22.775305365408897,
+          "median_wall_saving_pct": 22.767377528036764,
+          "cpu_wins": 24
+        },
+        "official": {
+          "median_cpu_saving_pct": 7.4570867009159265,
+          "median_wall_saving_pct": 7.415628331402252,
+          "cpu_wins": 24
+        }
+      },
+      "by_cpu": {
+        "3": {
+          "trials": 12,
+          "parent": {
+            "median_cpu_saving_pct": 22.70366155214058,
+            "median_wall_saving_pct": 22.689028576029397,
+            "cpu_wins": 12
+          },
+          "official": {
+            "median_cpu_saving_pct": 6.196010137340186,
+            "median_wall_saving_pct": 6.159664200716747,
+            "cpu_wins": 12
+          }
+        },
+        "7": {
+          "trials": 12,
+          "parent": {
+            "median_cpu_saving_pct": 22.82675509877955,
+            "median_wall_saving_pct": 22.817658521463947,
+            "cpu_wins": 12
+          },
+          "official": {
+            "median_cpu_saving_pct": 8.610970362070175,
+            "median_wall_saving_pct": 8.64820501488593,
+            "cpu_wins": 12
+          }
+        }
+      },
+      "raw": [
+        [
+          7,
+          0,
+          161060846,
+          161166999,
+          124636229,
+          124781309,
+          136054924,
+          136122771
+        ],
+        [
+          7,
+          1,
+          161443228,
+          161535154,
+          124562002,
+          124676308,
+          136252155,
+          136348078
+        ],
+        [
+          7,
+          2,
+          161267849,
+          161408770,
+          124209154,
+          124293768,
+          135958925,
+          136019384
+        ],
+        [
+          7,
+          3,
+          161253540,
+          161386458,
+          124462460,
+          124562153,
+          136121538,
+          136176385
+        ],
+        [
+          7,
+          4,
+          161444078,
+          161479536,
+          124335232,
+          124377078,
+          136343616,
+          136492077
+        ],
+        [
+          7,
+          5,
+          160918846,
+          160973999,
+          124317462,
+          124418615,
+          136226538,
+          136330616
+        ],
+        [
+          7,
+          6,
+          161145691,
+          161303386,
+          124504153,
+          124588307,
+          135985462,
+          136030384
+        ],
+        [
+          7,
+          7,
+          161297386,
+          161401537,
+          124297922,
+          124403307,
+          136336848,
+          136456695
+        ],
+        [
+          7,
+          8,
+          161115233,
+          161185156,
+          124319998,
+          124391461,
+          135951232,
+          136023693
+        ],
+        [
+          7,
+          9,
+          161471922,
+          161597079,
+          124640925,
+          124748693,
+          136083539,
+          136745846
+        ],
+        [
+          7,
+          10,
+          161266230,
+          161316461,
+          124142384,
+          124209000,
+          136144617,
+          136276618
+        ],
+        [
+          7,
+          11,
+          160840465,
+          160944846,
+          124245616,
+          124334230,
+          136063767,
+          136146076
+        ],
+        [
+          3,
+          0,
+          272252155,
+          272500383,
+          211189385,
+          211463846,
+          224145462,
+          224366077
+        ],
+        [
+          3,
+          1,
+          272423693,
+          272692308,
+          210444692,
+          210707462,
+          224563924,
+          224772386
+        ],
+        [
+          3,
+          2,
+          272268383,
+          272515923,
+          209954076,
+          210107154,
+          223588078,
+          223779846
+        ],
+        [
+          3,
+          3,
+          270863616,
+          271148998,
+          209619000,
+          209835692,
+          223502002,
+          223777229
+        ],
+        [
+          3,
+          4,
+          272294385,
+          272485693,
+          210215770,
+          210431846,
+          224108770,
+          224257153
+        ],
+        [
+          3,
+          5,
+          271862619,
+          272047923,
+          210098077,
+          210271386,
+          224328614,
+          224586385
+        ],
+        [
+          3,
+          6,
+          271948078,
+          272108386,
+          210247693,
+          210421154,
+          223776155,
+          223975615
+        ],
+        [
+          3,
+          7,
+          272658924,
+          272905155,
+          209907997,
+          210106846,
+          224552079,
+          224711925
+        ],
+        [
+          3,
+          8,
+          272436001,
+          272619848,
+          210791619,
+          211012000,
+          223741153,
+          223884692
+        ],
+        [
+          3,
+          9,
+          272158923,
+          272403000,
+          210507851,
+          210747461,
+          224108850,
+          224312694
+        ],
+        [
+          3,
+          10,
+          273033615,
+          273262769,
+          210107540,
+          210329769,
+          224194694,
+          224341846
+        ],
+        [
+          3,
+          11,
+          271507231,
+          271676384,
+          210125461,
+          210388999,
+          223997153,
+          224186307
+        ]
+      ]
+    },
+    "release_control": {
+      "official_flags": "NDK 31 arm64-v8a Release O3 NEON",
+      "official_sha256": "013abf8e191a15a79a09eed06dfa76582d2cc8d413d8b514cc3d8acb0b9c7d3f",
+      "summary": {
+        "trials": 36,
+        "parent": {
+          "median_cpu_saving_pct": 22.954101534164923,
+          "median_wall_saving_pct": 22.942910909996645,
+          "cpu_wins": 36
+        },
+        "official": {
+          "median_cpu_saving_pct": 7.433770331371292,
+          "median_wall_saving_pct": 7.393983802472725,
+          "cpu_wins": 36
+        }
+      },
+      "by_cpu": {
+        "3": {
+          "trials": 18,
+          "parent": {
+            "median_cpu_saving_pct": 23.047162394513542,
+            "median_wall_saving_pct": 23.04920331910277,
+            "cpu_wins": 18
+          },
+          "official": {
+            "median_cpu_saving_pct": 6.660728330479082,
+            "median_wall_saving_pct": 6.688959720858239,
+            "cpu_wins": 18
+          }
+        },
+        "7": {
+          "trials": 18,
+          "parent": {
+            "median_cpu_saving_pct": 22.880190623319148,
+            "median_wall_saving_pct": 22.885684638998082,
+            "cpu_wins": 18
+          },
+          "official": {
+            "median_cpu_saving_pct": 8.325979938060469,
+            "median_wall_saving_pct": 8.325916189907307,
+            "cpu_wins": 18
+          }
+        }
+      },
+      "raw": [
+        [
+          7,
+          0,
+          161060924,
+          161129308,
+          124246000,
+          124354617,
+          135316921,
+          135406848
+        ],
+        [
+          7,
+          1,
+          161145924,
+          161217617,
+          124143850,
+          124211849,
+          135794691,
+          135970154
+        ],
+        [
+          7,
+          2,
+          161214384,
+          161380999,
+          124050690,
+          124090384,
+          135471155,
+          135533001
+        ],
+        [
+          7,
+          3,
+          160963537,
+          161097231,
+          124205078,
+          124274536,
+          135481460,
+          135522767
+        ],
+        [
+          7,
+          4,
+          161647307,
+          161773922,
+          124448924,
+          124586537,
+          135889383,
+          136023613
+        ],
+        [
+          7,
+          5,
+          162553694,
+          162675231,
+          125253538,
+          125328310,
+          137391076,
+          137583306
+        ],
+        [
+          7,
+          6,
+          162509691,
+          162612155,
+          125759155,
+          125905076,
+          136722383,
+          136815693
+        ],
+        [
+          7,
+          7,
+          162388079,
+          162543923,
+          125332998,
+          125439847,
+          136692384,
+          136794077
+        ],
+        [
+          7,
+          8,
+          162686460,
+          162873770,
+          125457461,
+          125585691,
+          136355768,
+          136424614
+        ],
+        [
+          7,
+          9,
+          162090386,
+          162180769,
+          125635616,
+          125683001,
+          136853153,
+          137072154
+        ],
+        [
+          7,
+          10,
+          162913154,
+          163140921,
+          125414464,
+          125502768,
+          136842616,
+          136932848
+        ],
+        [
+          7,
+          11,
+          166156309,
+          166277076,
+          131178462,
+          131315541,
+          136755695,
+          137004077
+        ],
+        [
+          7,
+          12,
+          161507537,
+          161651152,
+          124750386,
+          124949846,
+          135871539,
+          135968308
+        ],
+        [
+          7,
+          13,
+          161556617,
+          161719770,
+          124596923,
+          124715614,
+          136114384,
+          136250613
+        ],
+        [
+          7,
+          14,
+          161485692,
+          161612385,
+          124532692,
+          124619768,
+          135847080,
+          136090539
+        ],
+        [
+          7,
+          15,
+          161437232,
+          161589926,
+          124701618,
+          124757078,
+          135963924,
+          136112922
+        ],
+        [
+          7,
+          16,
+          160700385,
+          160781616,
+          123800154,
+          123947154,
+          135053232,
+          135103692
+        ],
+        [
+          7,
+          17,
+          160434154,
+          160475846,
+          123652924,
+          123719077,
+          135284157,
+          135449539
+        ],
+        [
+          3,
+          0,
+          271895697,
+          272219230,
+          210521772,
+          210779464,
+          224293539,
+          224518231
+        ],
+        [
+          3,
+          1,
+          271351386,
+          271598845,
+          208990847,
+          209214385,
+          223808231,
+          224009614
+        ],
+        [
+          3,
+          2,
+          269356538,
+          269523155,
+          206773462,
+          206931462,
+          221797462,
+          221960690
+        ],
+        [
+          3,
+          3,
+          276877464,
+          277202616,
+          214639771,
+          214805694,
+          226671769,
+          226871077
+        ],
+        [
+          3,
+          4,
+          268706539,
+          268998695,
+          206563617,
+          206724231,
+          221406231,
+          221588461
+        ],
+        [
+          3,
+          5,
+          268132385,
+          268263694,
+          206244612,
+          206440692,
+          221470695,
+          221605076
+        ],
+        [
+          3,
+          6,
+          268685462,
+          268872693,
+          206913925,
+          207087847,
+          221320923,
+          221442537
+        ],
+        [
+          3,
+          7,
+          269072002,
+          269231156,
+          206912307,
+          207007075,
+          227971155,
+          228102307
+        ],
+        [
+          3,
+          8,
+          269293310,
+          269529768,
+          207246151,
+          207395616,
+          222017002,
+          222299233
+        ],
+        [
+          3,
+          9,
+          269321385,
+          269528845,
+          207749075,
+          207942536,
+          221957235,
+          222073460
+        ],
+        [
+          3,
+          10,
+          269287079,
+          269418153,
+          207079305,
+          207182152,
+          222042001,
+          222175768
+        ],
+        [
+          3,
+          11,
+          269413079,
+          269626769,
+          207303694,
+          207374615,
+          222424617,
+          222604078
+        ],
+        [
+          3,
+          12,
+          268997539,
+          269167770,
+          207371769,
+          207533306,
+          221917155,
+          222004615
+        ],
+        [
+          3,
+          13,
+          269375691,
+          269572923,
+          207152462,
+          207246230,
+          222321922,
+          222455767
+        ],
+        [
+          3,
+          14,
+          269510922,
+          269707307,
+          207224233,
+          207359384,
+          222030158,
+          222187310
+        ],
+        [
+          3,
+          15,
+          268971388,
+          269197078,
+          207342155,
+          207465077,
+          221977615,
+          222178694
+        ],
+        [
+          3,
+          16,
+          275466081,
+          275729151,
+          207251230,
+          207427461,
+          221745307,
+          222011847
+        ],
+        [
+          3,
+          17,
+          268121385,
+          268255767,
+          206436078,
+          206651923,
+          221425769,
+          221619616
+        ]
+      ]
+    }
+  },
+  "audio256_recheck": {
+    "source_commit": "a9c31270f64cfb7ddf077dc682720eaff1505a40",
+    "scope": "Three independent reruns limited to the 256 kbps row with the same source objects. Headline figures retain the original 17-case suite.",
+    "driver_change": "Only the list of bitrates was reduced to 256000.",
+    "flags": [
+      "-std=c++23",
+      "-O2",
+      "-DNDEBUG",
+      "-Isrc",
+      "-Itests"
+    ],
+    "codec_sha256": "e680dace64635eaddab45c8919ab5b3e834992b835a2f8540e7c5f3420889dbf",
+    "official_sha256": "5efb534268e063b20dd8de9b16df18da587e8c94fd6403c73623b0af13c74a25",
+    "affinity_mask": 1,
+    "priority": "above_normal",
+    "runs": [
+      {
+        "start_utc": "2026-12-20T21:47:33.336784+00:00",
+        "summary": {
+          "bitrate": "256000",
+          "encode_speedx": "1.481844",
+          "current_encode_ms": "245.307000",
+          "official_encode_ms": "363.506700",
+          "opuscpp_effective_kbps": "256.400000",
+          "official_effective_kbps": "256.436000",
+          "decode_speedx": "1.877987",
+          "current_decode_ms": "73.768900",
+          "official_decode_ms": "138.537000"
+        },
+        "paired": {
+          "encode": 1.4835847092679144,
+          "decode": 1.879252623468513
+        },
+        "raw_ms": [
+          [
+            243.935,
+            362.308,
+            73.7689,
+            136.144
+          ],
+          [
+            244.466,
+            361.505,
+            73.3907,
+            140.522
+          ],
+          [
+            247.886,
+            366.252,
+            74.6325,
+            140.783
+          ],
+          [
+            243.94,
+            368.622,
+            73.7192,
+            138.537
+          ],
+          [
+            245.307,
+            362.305,
+            74.1487,
+            136.377
+          ],
+          [
+            252.002,
+            420.993,
+            74.5131,
+            158.395
+          ],
+          [
+            247.636,
+            367.652,
+            75.6274,
+            137.568
+          ],
+          [
+            245.392,
+            363.507,
+            73.5492,
+            137.598
+          ],
+          [
+            244.985,
+            363.456,
+            73.467,
+            139.346
+          ]
+        ]
+      },
+      {
+        "start_utc": "2026-12-20T21:47:41.621833+00:00",
+        "summary": {
+          "bitrate": "256000",
+          "encode_speedx": "1.477257",
+          "current_encode_ms": "246.490800",
+          "official_encode_ms": "364.130200",
+          "opuscpp_effective_kbps": "256.400000",
+          "official_effective_kbps": "256.436000",
+          "decode_speedx": "1.835280",
+          "current_decode_ms": "75.358900",
+          "official_decode_ms": "138.304700"
+        },
+        "paired": {
+          "encode": 1.4890645094547061,
+          "decode": 1.8196165576047878
+        },
+        "raw_ms": [
+          [
+            302.299,
+            361.945,
+            76.8938,
+            136.546
+          ],
+          [
+            245.27,
+            363.185,
+            73.9153,
+            138.305
+          ],
+          [
+            242.972,
+            365.12,
+            74.8306,
+            138.547
+          ],
+          [
+            246.491,
+            367.041,
+            75.3589,
+            136.585
+          ],
+          [
+            275.342,
+            362.617,
+            77.3862,
+            134.383
+          ],
+          [
+            243.058,
+            362.023,
+            74.0711,
+            134.781
+          ],
+          [
+            243.331,
+            364.13,
+            73.0905,
+            154.711
+          ],
+          [
+            363.409,
+            455.393,
+            84.0908,
+            175.819
+          ],
+          [
+            285.006,
+            442.224,
+            85.948,
+            145.227
+          ]
+        ]
+      },
+      {
+        "start_utc": "2026-12-20T21:47:50.513967+00:00",
+        "summary": {
+          "bitrate": "256000",
+          "encode_speedx": "1.511363",
+          "current_encode_ms": "362.790300",
+          "official_encode_ms": "548.307800",
+          "opuscpp_effective_kbps": "256.400000",
+          "official_effective_kbps": "256.436000",
+          "decode_speedx": "1.838892",
+          "current_decode_ms": "110.928600",
+          "official_decode_ms": "203.985700"
+        },
+        "paired": {
+          "encode": 1.4923575098386541,
+          "decode": 1.844113775753106
+        },
+        "raw_ms": [
+          [
+            355.074,
+            593.917,
+            111.725,
+            231.555
+          ],
+          [
+            365.363,
+            549.988,
+            107.993,
+            203.986
+          ],
+          [
+            362.368,
+            548.308,
+            110.929,
+            203.537
+          ],
+          [
+            355.075,
+            546.374,
+            107.123,
+            197.547
+          ],
+          [
+            376.912,
+            533.852,
+            116.339,
+            203.248
+          ],
+          [
+            360.23,
+            531.279,
+            109.209,
+            200.434
+          ],
+          [
+            362.79,
+            540.238,
+            104.82,
+            208.699
+          ],
+          [
+            374.289,
+            558.573,
+            119.193,
+            219.809
+          ],
+          [
+            396.492,
+            561.649,
+            119.564,
+            206.083
+          ]
+        ]
+      }
+    ],
+    "driver_sha256": "9c2f8eb41e80a0d7f274b29c5e4c8c862f3026a60c29d20139ee9b3d0f4998fc",
+    "image_sha256": "45699677fd4251d7d7462a3b77aecbf2f51f44ebeec73373c7ca4622ca62fe31",
+    "median_of_ratios": {
+      "encode": 1.481844,
+      "decode": 1.838892
+    },
+    "raw_columns": [
+      "opuscpp encode",
+      "official encode",
+      "opuscpp decode",
+      "official decode"
+    ]
   }
 }
