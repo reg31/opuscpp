@@ -572,6 +572,182 @@ inline void ltp_prediction_5tap8(const std::int32_t* history, const std::int16_t
 #endif
 }
 
+template <std::int16_t bias> [[nodiscard]] inline auto nlsf_step4(std::int16_t* memory, std::int32_t* cost, int* order, std::int16_t target, std::int16_t weight, const std::uint8_t* rates, int predictor, int step, std::int16_t inverse, std::int16_t mu) noexcept -> std::array<std::int8_t, 4> {
+#if defined(OPUSCPP_SIMD_AVX2)
+  const auto prior = _mm_loadu_si128(reinterpret_cast<const __m128i*>(cost));
+  const auto y = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(memory));
+  const auto products = _mm_mullo_epi32(_mm_cvtepi16_epi32(y), _mm_set1_epi32(predictor));
+  const auto prediction = _mm_srai_epi32(products, 8);
+  const auto pred = _mm_packs_epi32(prediction, prediction);
+  const auto input = _mm_set1_epi16(target);
+  const auto floor = _mm_mulhi_epi16(_mm_sub_epi16(input, pred), _mm_set1_epi16(inverse));
+  const auto lower = _mm_max_epi16(_mm_set1_epi16(-10), _mm_min_epi16(floor, _mm_set1_epi16(9)));
+  const auto index = _mm_add_epi16(lower, _mm_setr_epi16(0, 0, 0, 0, 1, 1, 1, 1));
+  const auto adjusted = _mm_sub_epi16(_mm_slli_epi16(index, 10), _mm_sign_epi16(_mm_set1_epi16(bias), index));
+  const auto output = _mm_add_epi16(pred, _mm_mulhi_epi16(adjusted, _mm_set1_epi16(static_cast<std::int16_t>(step))));
+  const auto mag = _mm_abs_epi16(index);
+  const auto table = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(rates));
+  const auto keys = _mm_or_si128(_mm_add_epi16(index, _mm_set1_epi16(4)), _mm_set1_epi16(-256));
+  const auto short_rates = _mm_shuffle_epi8(table, keys);
+  const auto other = _mm_add_epi16(_mm_set1_epi16(108), _mm_mullo_epi16(mag, _mm_set1_epi16(43)));
+  const auto rate = _mm_blendv_epi8(short_rates, other, _mm_cmpgt_epi16(mag, _mm_set1_epi16(3)));
+  const auto d = _mm256_cvtepu16_epi32(_mm_sub_epi16(input, output));
+  const auto distortion = _mm256_mullo_epi32(_mm256_madd_epi16(d, d), _mm256_set1_epi32(weight));
+  const auto price = _mm256_madd_epi16(_mm256_cvtepu16_epi32(rate), _mm256_set1_epi16(mu));
+  const auto sum = _mm256_add_epi32(_mm256_broadcastsi128_si256(prior), _mm256_add_epi32(distortion, price));
+  const auto left = _mm256_castsi256_si128(sum), right = _mm256_extracti128_si256(sum, 1);
+  const auto exchange = _mm_cmpgt_epi32(left, right);
+  const auto sorting = _mm_or_si128(_mm_setr_epi32(0, 1, 2, 3), _mm_and_si128(exchange, _mm_set1_epi32(4)));
+  const auto paired = _mm_shuffle_epi32(output, _MM_SHUFFLE(1, 0, 3, 2));
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(order), sorting);
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(memory), _mm_blendv_epi8(output, paired, _mm_packs_epi32(exchange, exchange)));
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(cost), _mm_min_epi32(left, right));
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(cost + 4), _mm_max_epi32(left, right));
+  return std::bit_cast<std::array<std::int8_t, 4>>(_mm_cvtsi128_si32(_mm_packs_epi16(lower, lower)));
+#else
+  const auto prior = vld1q_s32(cost);
+  const auto pred = vshrn_n_s32(vmull_n_s16(vld1_s16(memory), static_cast<std::int16_t>(predictor)), 8);
+  const auto floor = vshrn_n_s32(vmull_n_s16(vsub_s16(vdup_n_s16(target), pred), inverse), 16);
+  const auto lower = vmax_s16(vdup_n_s16(-10), vmin_s16(floor, vdup_n_s16(9)));
+  const auto index = vcombine_s16(lower, vadd_s16(lower, vdup_n_s16(1)));
+  const auto sign = vsubq_s16(vreinterpretq_s16_u16(vcltzq_s16(index)), vreinterpretq_s16_u16(vcgtzq_s16(index)));
+  const auto adjusted = vmlsq_n_s16(vshlq_n_s16(index, 10), sign, bias);
+  const auto level = [&](int16x4_t z) {
+    return vadd_s16(pred, vshrn_n_s32(vmull_n_s16(z, static_cast<std::int16_t>(step)), 16));
+  };
+  const auto a = level(vget_low_s16(adjusted)), b = level(vget_high_s16(adjusted));
+  const auto mag = vabsq_s16(index);
+  const auto keys = vorrq_s16(vaddq_s16(index, vdupq_n_s16(4)), vdupq_n_s16(-256));
+  const auto table = vcombine_u8(vld1_u8(rates), vdup_n_u8(0));
+  const auto short_rates = vreinterpretq_s16_u8(vqtbl1q_u8(table, vreinterpretq_u8_s16(keys)));
+  const auto rate = vbslq_s16(vcgtq_s16(mag, vdupq_n_s16(3)), vmlaq_n_s16(vdupq_n_s16(108), mag, 43), short_rates);
+  const auto total = [&](int16x4_t out, int16x4_t r) {
+    const auto d = vsub_s16(vdup_n_s16(target), out);
+    return vmlaq_n_s32(vmlal_n_s16(prior, r, mu), vmull_s16(d, d), weight);
+  };
+  const auto left = total(a, vget_low_s16(rate)), right = total(b, vget_high_s16(rate));
+  const auto exchange = vcgtq_s32(left, right);
+  const auto take = vmovn_u32(exchange);
+  const int32x4_t sorting = {0, 1, 2, 3};
+  vst1q_s32(order, vorrq_s32(sorting, vandq_s32(vreinterpretq_s32_u32(exchange), vdupq_n_s32(4))));
+  vst1q_s16(memory, vcombine_s16(vbsl_s16(take, b, a), vbsl_s16(take, a, b)));
+  vst1q_s32(cost, vminq_s32(left, right));
+  vst1q_s32(cost + 4, vmaxq_s32(left, right));
+  return std::bit_cast<std::array<std::int8_t, 4>>(vget_lane_s32(vreinterpret_s32_s8(vmovn_s16(vcombine_s16(lower, lower))), 0));
+#endif
+}
+
+template <std::uint32_t a, std::uint32_t increment> inline void excitation8(const std::int16_t* pulses, std::uint16_t* low, std::int8_t* high, std::int32_t* residual, std::int32_t* history, const std::int32_t* prediction, int offset, std::int32_t& seed) noexcept {
+  constexpr auto powers = [](std::uint32_t x) {
+    std::array<std::uint32_t, 8> v{};
+    v[0] = x;
+    for (int i = 1; i < 8; ++i)
+      v[i] = v[i - 1] * x;
+    return v;
+  }(a);
+#if defined(OPUSCPP_SIMD_AVX2)
+  const auto p = _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(pulses)));
+  auto state = _mm256_add_epi32(p, _mm256_set1_epi32(increment));
+  state = _mm256_add_epi32(state, _mm256_mullo_epi32(_mm256_slli_si256(state, 4), _mm256_set1_epi32(a)));
+  state = _mm256_add_epi32(state, _mm256_mullo_epi32(_mm256_slli_si256(state, 8), _mm256_set1_epi32(std::bit_cast<int>(powers[1]))));
+  const auto scale = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(powers.data()));
+  const auto carry = _mm256_permutevar8x32_epi32(state, _mm256_set1_epi32(3));
+  const auto upper = _mm256_permute2x128_si256(scale, scale, 8);
+  state = _mm256_add_epi32(state, _mm256_mullo_epi32(carry, upper));
+  state = _mm256_add_epi32(state, _mm256_mullo_epi32(scale, _mm256_set1_epi32(seed)));
+  seed = _mm256_extract_epi32(state, 7);
+  const auto sign = _mm256_srai_epi32(_mm256_sub_epi32(state, p), 31);
+  const auto bias = _mm256_sub_epi32(_mm256_set1_epi32(offset), _mm256_sign_epi32(_mm256_set1_epi32(20), p));
+  const auto value = _mm256_add_epi32(_mm256_slli_epi32(p, 8), bias);
+  const auto compact = _mm256_sub_epi32(_mm256_xor_si256(sign, value), sign);
+  if (low) {
+    const auto mask = _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 6, 10, 14, -1, -1, -1, -1);
+    const auto bytes = _mm256_shuffle_epi8(compact, _mm256_broadcastsi128_si256(mask));
+    const auto first = _mm256_castsi256_si128(bytes), last = _mm256_extracti128_si256(bytes, 1);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(low), _mm_unpacklo_epi64(first, last));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(high), _mm_unpackhi_epi32(first, last));
+  }
+  auto out = _mm256_slli_epi32(compact, 6);
+  if (history) {
+    const auto pred = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(prediction));
+    out = _mm256_add_epi32(out, _mm256_slli_epi32(pred, 1));
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(history), _mm256_slli_epi32(out, 1));
+  }
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(residual), out);
+#else
+  const auto scale = vld1q_u32(powers.data());
+  const auto zero = vdupq_n_u32(0);
+  const auto decode = [&](int i) {
+    const auto pulse = vmovl_s16(vld1_s16(pulses + i));
+    auto state = vaddq_u32(vreinterpretq_u32_s32(pulse), vdupq_n_u32(increment));
+    state = vmlaq_n_u32(state, vextq_u32(zero, state, 3), a);
+    state = vmlaq_n_u32(state, vextq_u32(zero, state, 2), powers[1]);
+    state = vmlaq_n_u32(state, scale, static_cast<std::uint32_t>(seed));
+    seed = vgetq_lane_s32(vreinterpretq_s32_u32(state), 3);
+    const auto flip = vcltzq_s32(vsubq_s32(vreinterpretq_s32_u32(state), pulse));
+    const auto sign = vreinterpretq_s32_u32(vsubq_u32(vcltzq_s32(pulse), vcgtzq_s32(pulse)));
+    const auto value = vaddq_s32(vshlq_n_s32(pulse, 8), vmlsq_n_s32(vdupq_n_s32(offset), sign, 20));
+    const auto code = vbslq_s32(flip, vnegq_s32(value), value);
+    auto out = vshlq_n_s32(code, 6);
+    if (history) {
+      out = vaddq_s32(out, vshlq_n_s32(vld1q_s32(prediction + i), 1));
+      vst1q_s32(history + i, vshlq_n_s32(out, 1));
+    }
+    vst1q_s32(residual + i, out);
+    return code;
+  };
+  const auto first = decode(0);
+  const auto last = decode(4);
+  if (low) {
+    vst1q_u16(low, vreinterpretq_u16_s16(vcombine_s16(vmovn_s32(first), vmovn_s32(last))));
+    vst1_s8(high, vmovn_s16(vcombine_s16(vshrn_n_s32(first, 16), vshrn_n_s32(last, 16))));
+  }
+#endif
+}
+
+[[nodiscard]] inline int normalise_spreading(float* data, int n, float scale, bool& valid) noexcept {
+#if defined(OPUSCPP_SIMD_AVX2)
+  const auto gain = _mm256_set1_ps(scale), width = _mm256_set1_ps(static_cast<float>(n));
+  const auto zero = _mm256_setzero_si256();
+  auto bad = zero, lo = zero, mid = zero, hi = zero;
+  for (int j = 0; j < n; j += 8) {
+    const auto y = _mm256_mul_ps(_mm256_loadu_ps(data + j), gain);
+    _mm256_storeu_ps(data + j, y);
+    const auto mag = _mm256_and_si256(_mm256_castps_si256(y), _mm256_set1_epi32(0x7fffffff));
+    const auto safe = _mm256_and_si256(_mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x1fffffff)), _mm256_cmpgt_epi32(_mm256_set1_epi32(0x40000001), mag));
+    bad = _mm256_or_si256(bad, _mm256_andnot_si256(safe, mag));
+    const auto clean = _mm256_and_ps(y, _mm256_castsi256_ps(safe));
+    const auto power = _mm256_mul_ps(_mm256_mul_ps(clean, clean), width);
+    lo = _mm256_sub_epi32(lo, _mm256_castps_si256(_mm256_cmp_ps(power, _mm256_set1_ps(.25f), _CMP_LT_OQ)));
+    mid = _mm256_sub_epi32(mid, _mm256_castps_si256(_mm256_cmp_ps(power, _mm256_set1_ps(.0625f), _CMP_LT_OQ)));
+    hi = _mm256_sub_epi32(hi, _mm256_castps_si256(_mm256_cmp_ps(power, _mm256_set1_ps(.015625f), _CMP_LT_OQ)));
+  }
+  const auto counts = _mm256_or_si256(lo, _mm256_or_si256(_mm256_slli_epi32(mid, 8), _mm256_slli_epi32(hi, 16)));
+  const unsigned total = opuscpp_simd::sum_words(_mm_add_epi32(_mm256_castsi256_si128(counts), _mm256_extracti128_si256(counts, 1)));
+  valid = _mm256_testz_si256(bad, bad);
+#else
+  const auto width = vdupq_n_f32(static_cast<float>(n));
+  const auto zero = vdupq_n_u32(0);
+  auto bad = zero, lo = zero, mid = zero, hi = zero;
+  for (int j = 0; j < n; j += 4) {
+    const auto y = vmulq_n_f32(vld1q_f32(data + j), scale);
+    vst1q_f32(data + j, y);
+    const auto mag = vandq_u32(vreinterpretq_u32_f32(y), vdupq_n_u32(0x7fffffffU));
+    const auto safe = vcleq_u32(vsubq_u32(mag, vdupq_n_u32(0x20000000)), vdupq_n_u32(0x20000000));
+    bad = vorrq_u32(bad, vbicq_u32(mag, safe));
+    const auto clean = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(y), safe));
+    const auto power = vmulq_f32(vmulq_f32(clean, clean), width);
+    lo = vsubq_u32(lo, vcltq_f32(power, vdupq_n_f32(.25f)));
+    mid = vsubq_u32(mid, vcltq_f32(power, vdupq_n_f32(.0625f)));
+    hi = vsubq_u32(hi, vcltq_f32(power, vdupq_n_f32(.015625f)));
+  }
+  const unsigned total = vaddvq_u32(vorrq_u32(lo, vorrq_u32(vshlq_n_u32(mid, 8), vshlq_n_u32(hi, 16))));
+  valid = vmaxvq_u32(bad) == 0;
+#endif
+  const unsigned half = static_cast<unsigned>(n / 2);
+  return ((total & 255) >= half) + (((total >> 8) & 255) >= half) + ((total >> 16) >= half);
+}
+
 }
 #endif
 #endif

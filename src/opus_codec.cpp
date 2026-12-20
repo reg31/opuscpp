@@ -230,8 +230,11 @@ template <int Shift>
   return static_cast<opus_int8>(rounded_rshift(value_q10, 10));
 }
 
+constexpr opus_uint32 silk_rand_multiplier = 196314165U;
+constexpr opus_uint32 silk_rand_increment = 907633515U;
+
 [[nodiscard]] static auto silk_next_rand_seed(const opus_int32 seed) noexcept -> opus_int32 {
-  return std::bit_cast<opus_int32>(opus_uint32{907633515} + static_cast<opus_uint32>(seed) * opus_uint32{196314165});
+  return std::bit_cast<opus_int32>(silk_rand_increment + static_cast<opus_uint32>(seed) * silk_rand_multiplier);
 }
 
 template <typename T> static void zero_n_items(T* destination, const std::size_t count) noexcept {
@@ -5382,16 +5385,25 @@ static void compute_band_energies_and_normalise(celt_sig* X, celt_ener* bandE, c
             opus_uint32 unsafe = 0;
             const auto energy_bits = std::bit_cast<opus_uint32>(bandE[i + energy_offset]);
             const bool safe_energy = energy_bits >= 0x29000000U && energy_bits < 0x7f800000U;
-            spreading_counts->score += celt_spreading_band_score(band_width, [&](int j) {
-              band[j] *= gain;
-              const auto bits = std::bit_cast<opus_uint32>(band[j]);
-              const auto magnitude = bits & 0x7fffffffU;
-              const bool safe = safe_energy && (magnitude == 0 || (magnitude >= 0x20000000U && magnitude <= 0x40000000U));
-              unsafe |= static_cast<opus_uint32>(!safe);
-              return std::bit_cast<float>(bits & (0U - static_cast<opus_uint32>(safe)));
-            });
-            ++spreading_counts->bands;
-            spreading_counts->valid = unsafe == 0;
+#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
+            if (safe_energy && (band_width & 7) == 0) {
+              static_assert(celt_max_band_samples < 256);
+              spreading_counts->score += opuscpp_simd::normalise_spreading(band, band_width, gain, spreading_counts->valid);
+              ++spreading_counts->bands;
+            } else
+#endif
+            {
+              spreading_counts->score += celt_spreading_band_score(band_width, [&](int j) {
+                band[j] *= gain;
+                const auto bits = std::bit_cast<opus_uint32>(band[j]);
+                const auto magnitude = bits & 0x7fffffffU;
+                const bool safe = safe_energy && (magnitude == 0 || (magnitude >= 0x20000000U && magnitude <= 0x40000000U));
+                unsafe |= static_cast<opus_uint32>(!safe);
+                return std::bit_cast<float>(bits & (0U - static_cast<opus_uint32>(safe)));
+              });
+              ++spreading_counts->bands;
+              spreading_counts->valid = unsafe == 0;
+            }
           } else {
             for (int j = 0; j < band_width; ++j) {
               band[j] *= gain;
@@ -10145,7 +10157,8 @@ OPUSCPP_COLD_NOINLINE static auto celt_attack_width(celt_norm* x, const celt_glo
   }
   return {attack, width()};
 }
-static bool celt_read_shape(ec_dec& reader, const ec_enc& shape, ec_enc packet, std::span<std::byte> temp) noexcept {
+static bool celt_read_shape(ec_dec& reader, const ec_enc& shape, const ec_enc& encoded, std::span<std::byte> temp) noexcept {
+  auto packet = encoded;
   const auto skip = shape.offs + shape.ext + (shape.rem >= 0);
   auto* bytes = reinterpret_cast<unsigned char*>(temp.data());
   if (skip >= packet.storage || packet.error || packet.storage > temp.size())
@@ -10309,6 +10322,77 @@ static bool celt_folded_stereo_tone(const celt_norm* x, const celt_ener* energy,
       return true;
   }
   return false;
+}
+
+using fold_envelope = std::array<float, 9>;
+static fold_envelope celt_fold_envelope(celt_norm* x, int lm);
+
+static bool celt_project_hybrid_fold(const celt_norm* x, celt_norm* trial, const celt_ener* energy, int lm, int end) {
+  constexpr int donor = hybrid_first_band;
+  constexpr int target = donor + 1;
+  const int n = celt_short_mdct_size << lm;
+  const int start = eband5ms[donor] << lm;
+  constexpr int first_width = eband5ms[target] - eband5ms[donor];
+  constexpr int second_width = eband5ms[target + 1] - eband5ms[target];
+  static_assert(first_width < second_width && second_width < 2 * first_width && first_width % 2 == 0);
+  const int width = first_width << lm;
+  const int length = second_width << lm;
+  const int repeated_bins = length - width;
+  const int unique = width - repeated_bins;
+  for (int offset : {0, celt_default_nb_ebands}) {
+    const auto* e = energy + offset;
+    if (!(e[target] > 4.f * (e[donor] + e[target + 1])))
+      return false;
+  }
+  if (!celt_side_only(x, n, target, lm) || !celt_side_only(x, n, donor, lm))
+    return false;
+  const auto* left = x + start + width;
+  const auto* right = left + n;
+  const auto* other = energy + celt_default_nb_ebands;
+  float common = 0.f;
+  for (int i = 0; i < length; ++i) {
+    const float mid = left[i] * energy[target] + right[i] * other[target];
+    common += mid * mid;
+  }
+  if (common > energy[donor] * energy[donor] + other[donor] * other[donor])
+    return false;
+  for (auto* band : {left, right}) {
+    const float late = celt_inner_prod_c(band, band + 1, length - 1);
+    const float early = celt_inner_prod_c(band - width, band - width + 1, width - 1);
+    if (!(late > 1.f / 3.f && early < -late))
+      return false;
+    const auto* repeated = band + unique;
+    if (!(celt_inner_prod_c(repeated, repeated, repeated_bins) > .5f && celt_inner_prod_c(repeated, band + width, repeated_bins) > 0.f))
+      return false;
+  }
+  for (int c = 0; c < 2; ++c) {
+    const auto* band = left + c * n;
+    auto* dst = trial + c * n + start;
+    std::copy_n(band, (eband5ms[end] - eband5ms[target]) << lm, dst + width);
+    std::copy_n(band, unique, dst);
+    for (int i = unique; i < width; ++i)
+      dst[i] = .5f * (band[i] + band[i + repeated_bins]);
+    const auto energy_pair = [&](const float* data) {
+      std::array<float, 2> power{};
+      for (int i = 0; i < width; i += 2) {
+        const float sum = data[i] + data[i + 1], diff = data[i] - data[i + 1];
+        power[0] += sum * sum;
+        power[1] += diff * diff;
+      }
+      return power;
+    };
+    const auto original = energy_pair(band - width), projected = energy_pair(dst);
+    if (!(projected[0] > 1.e-12f && projected[1] > 1.e-12f))
+      return false;
+    const float a = .5f * std::sqrt(original[1] / projected[0]);
+    const float b = .5f * std::sqrt(original[0] / projected[1]);
+    for (int i = 0; i < width; i += 2) {
+      const float sum = a * (dst[i] + dst[i + 1]), diff = b * (dst[i] - dst[i + 1]);
+      dst[i] = sum + diff;
+      dst[i + 1] = sum - diff;
+    }
+  }
+  return true;
 }
 
 static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int frame_size, unsigned char* compressed, int nbCompressedBytes, ec_enc* enc, bool protect_transients, int funded_bytes, int funded_frac, bool caller_limited, bool quiet_speech, float high_band_gain, int refinement_cost_q3) {
@@ -12007,6 +12091,25 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       copy_n_items(X + N, static_cast<std::size_t>(N), X);
     }
   } else {
+    const auto save_packet = [&](ec_enc& trial) {
+      trial.buf = enc->buf;
+      std::memcpy(trial.buf, energy_stage_buffer.data(), trial.storage);
+      *enc = trial;
+    };
+    const auto refinements = [&](const ec_enc& state) {
+      return (8 * nbCompressedBytes - ec_tell(&state) - (anti_collapse_rsv > 0)) / 2;
+    };
+    const auto read_bands = [&](const ec_enc& prefix, const ec_enc& packet, int edge, celt_norm* copy) {
+      ec_dec reader;
+      if (!celt_read_shape(reader, prefix, packet, coarse_trial_bytes))
+        return false;
+      auto seed = st->rng;
+      std::array<unsigned char, 2 * celt_default_nb_ebands> masks;
+      quant_all_bands(0, start, end, copy, copy + N, masks.data(), nullptr, pulses.data(), shortBlocks, spread_decision, dual_stereo, edge, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, &reader, LM, codedBands, &seed, 0);
+      if (reader.error || reader.rng != packet.rng || reader.nbits_total != packet.nbits_total)
+        return false;
+      return true;
+    };
     const auto trial_fits = [&] {
       if (!intensity_split.onset || enc->error || enc->storage > energy_stage_buffer.size() || intensity_split.onset->storage != enc->storage)
         return false;
@@ -12039,28 +12142,54 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       copy_source();
       quantise_bands(&trial, copy, copy + N, codedBands, nullptr);
       quantise_bands(enc, X, X + N, intensity_split.coded, nullptr);
-      const auto refinements = [&](const ec_enc& state) {
-        return (8 * nbCompressedBytes - ec_tell(&state) - (anti_collapse_rsv > 0)) / 2;
-      };
       if (same_range && !trial.error && refinements(trial) == refinements(*enc)) {
         const auto project = [&](const ec_enc& prefix, const ec_enc& packet, int edge) -> std::optional<celt_stereo_width> {
-          ec_dec reader;
-          if (!celt_read_shape(reader, prefix, packet, coarse_trial_bytes))
-            return std::nullopt;
-          auto seed = st->rng;
-          std::array<unsigned char, 2 * celt_default_nb_ebands> masks;
-          quant_all_bands(0, start, end, copy, copy + N, masks.data(), nullptr, pulses.data(), shortBlocks, spread_decision, dual_stereo, edge, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, &reader, LM, codedBands, &seed, 0);
-          if (reader.error || reader.rng != packet.rng || reader.nbits_total != packet.nbits_total)
+          if (!read_bands(prefix, packet, edge, copy))
             return std::nullopt;
           return celt_attack_width(copy, oldBandE, start, end, M);
         };
         const auto prior = project(before, *enc, intensity_split.coded);
         const auto separate = project(alternate, trial, codedBands);
         if (prior && separate && 2.f * std::abs(separate->attack - source.attack) < std::abs(prior->attack - source.attack) && std::abs(separate->frame - source.frame) < std::abs(prior->frame - source.frame)) {
-          trial.buf = enc->buf;
-          std::memcpy(trial.buf, energy_stage_buffer.data(), trial.storage);
-          *enc = trial;
+          save_packet(trial);
         }
+      }
+    } else if (start == hybrid_first_band && codedBands == start + 1 && codedBands + 1 < end && shared_stereo && !silence && !shortBlocks && tf_res[start] < 0 && tf_res[codedBands] < 0 &&
+               !intensity_split.onset && !enc->error && enc->storage <= energy_stage_buffer.size() && celt_project_hybrid_fold(X, X + 2 * N, bandE, LM, end)) [[unlikely]] {
+      static_assert(frequency_capacity >= 3 * celt_max_frame_samples + celt_default_overlap);
+      static_assert(live_band_floats + 2 * rollback_floats + celt_max_band_samples <= std::tuple_size_v<decltype(input_storage)>);
+      auto* band = input_storage.data() + live_band_floats + 2 * rollback_floats;
+      const int first = eband5ms[codedBands] << LM;
+      const auto length = (eband5ms[codedBands + 1] << LM) - first;
+      std::copy_n(X + first, length, band);
+      const auto before = *enc;
+      auto trial = *enc;
+      trial.buf = reinterpret_cast<unsigned char*>(energy_stage_buffer.data());
+      std::memcpy(trial.buf, enc->buf, trial.storage);
+      quantise_bands(&trial, X + 2 * N, X + 3 * N, intensity_split.coded, nullptr);
+      quantise_bands(enc, X, X + N, intensity_split.coded, nullptr);
+      if (!trial.error && !enc->error && trial.rng == enc->rng && trial.nbits_total == enc->nbits_total) {
+        std::copy_n(band, length, X + first);
+        const auto target = celt_fold_envelope(X, LM);
+        const float floor = .01f * std::accumulate(target.begin(), target.end(), 0.f);
+        const auto loss = [&](const ec_enc& packet, std::array<float, 4>& cost) {
+          if (!read_bands(before, packet, intensity_split.coded, X))
+            return false;
+          const auto predicted = celt_fold_envelope(X, LM);
+          for (unsigned j = 0; j < target.size(); ++j) {
+            const float delta = std::sqrt(target[j]) - std::sqrt(predicted[j]);
+            const float value = delta * delta / (floor + target[j]);
+            cost[j / 3] += value;
+            if (j == 0 || j == 2)
+              cost.back() += value;
+          }
+          return true;
+        };
+        std::array<float, 4> original{}, alternate{};
+        if (floor > 0.f && loss(*enc, original) && loss(trial, alternate) && std::equal(original.begin(), original.end(), alternate.begin(), [](float a, float b) {
+              return 4.f * b < a;
+            }))
+          save_packet(trial);
       }
     } else {
       quantise_bands(enc, X, X + N, intensity_split.coded, nullptr);
@@ -13606,6 +13735,37 @@ static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift,
     clt_mdct_backward_overlap_c(mirror);
   }
   clt_mdct_backward_overlap_c(out);
+}
+
+OPUSCPP_COLD_NOINLINE static fold_envelope celt_fold_envelope(celt_norm* x, int lm) {
+  constexpr int band = hybrid_first_band + 1;
+  constexpr int overlap = celt_default_overlap;
+  const int n = celt_short_mdct_size << lm;
+  const int shift = celt_max_lm - lm;
+  const int start = eband5ms[band] << lm, end = eband5ms[band + 1] << lm;
+  auto* work = x + n;
+  auto* out = x + 2 * n;
+  std::fill_n(x, start, 0.f);
+  std::fill(x + end, work, 0.f);
+  std::fill_n(out, overlap / 2, 0.f);
+  std::fill_n(out + n + overlap / 2, overlap / 2, 0.f);
+  clt_mdct_backward_c(x, out, nullptr, shift, 1, -1);
+  clt_mdct_backward_overlap_c(out + n);
+  fold_envelope p{};
+  for (int frame = 0; frame < 3; ++frame) {
+    const int offset = frame * (n / 2) + overlap / 2 - n / 4;
+    for (int i = 0; i < n / 2; ++i) {
+      const int j = i + offset;
+      x[i] = j >= 0 && j < n + overlap ? .5f * (1.f - celt_tables.fft_twiddles[i << shift].r) * out[j] : 0.f;
+    }
+    std::fill(x + n / 2, work, 0.f);
+    const auto* f = celt_fft(x, work, shift);
+    for (int i = 0; i <= n / 4; ++i) {
+      const int region = (i >= start / 4) + (i >= end / 4);
+      p[3 * frame + region] += f[i] * f[i] + f[i + n / 2] * f[i + n / 2];
+    }
+  }
+  return p;
 }
 
 #if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
@@ -16279,8 +16439,9 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
         for (; i + 8 <= state.subfr_length; i += 8) {
           std::array<opus_int32, 8> predictions;
           opuscpp_simd::ltp_prediction_5tap8(pred_lag_ptr, B_Q14, predictions.data());
-          for (int lane = 0; lane < 8; ++lane)
-            store_ltp_residual(i + lane, predictions[lane]);
+          const int index = subframe_offset + i;
+          opuscpp_simd::excitation8<silk_rand_multiplier, silk_rand_increment>(pulses + index, store_state ? state.exc_low + index : nullptr, store_state ? state.exc_high + index : nullptr, sLPC_Q14 + 16 + i, sLTP_Q15 + sLTP_buf_idx, predictions.data(), offset_Q8, rand_seed);
+          sLTP_buf_idx += 8;
           pred_lag_ptr += 8;
         }
       }
@@ -16288,9 +16449,15 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
       for (; i < state.subfr_length; ++i)
         store_ltp_residual(i, silk_ltp_prediction_5tap(pred_lag_ptr++, B_Q14));
     } else {
-      for (int i = 0; i < state.subfr_length; ++i) {
-        sLPC_Q14[16 + i] = decode_excitation(subframe_offset + i);
+      int i = 0;
+#if defined(OPUSCPP_HAS_SIMD)
+      for (; i + 8 <= state.subfr_length; i += 8) {
+        const int index = subframe_offset + i;
+        opuscpp_simd::excitation8<silk_rand_multiplier, silk_rand_increment>(pulses + index, store_state ? state.exc_low + index : nullptr, store_state ? state.exc_high + index : nullptr, sLPC_Q14 + 16 + i, nullptr, nullptr, offset_Q8, rand_seed);
       }
+#endif
+      for (; i < state.subfr_length; ++i)
+        sLPC_Q14[16 + i] = decode_excitation(subframe_offset + i);
     }
     silk_decode_lpc_subframe_q14(sLPC_Q14, xq + subframe_offset, state.subfr_length, A_Q12, Gain_Q10, state.LPC_order == 16);
     if (k + 1 < state.nb_subfr) {
@@ -18049,21 +18216,28 @@ static opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std:
     const auto w_Q5 = static_cast<opus_int16>(silk_DIV32_varQ(
         static_cast<opus_int32>(w_Q2[i]),
         (static_cast<opus_int32>(static_cast<opus_int16>(W_tmp_Q9)) * static_cast<opus_int32>(static_cast<opus_int16>(W_tmp_Q9))), 21));
-    for (int j = 0; j < nStates; ++j) {
-      const auto pred_Q10 = silk_mul_i16_shift<8>(pred_coef_Q8[i], prev_out_Q10[j]);
-      const auto res_Q10 = ((in_Q10) - (pred_Q10));
-      auto ind_tmp = silk_mul_i16_shift<16>(inv_quant_step_size_Q6, res_Q10);
-      ind_tmp = std::clamp(ind_tmp, -10, 9);
-      ind[j][i] = static_cast<opus_int8>(ind_tmp);
-      const auto RD_tmp_Q25 = RD_Q25[j];
-      for (const int step : {0, 1}) {
-        const auto out_Q10 = static_cast<opus_int16>(levels_Q10[ind_tmp + step] + pred_Q10);
-        prev_out_Q10[j + step * nStates] = out_Q10;
-        const auto diff_Q10 = static_cast<opus_int32>(static_cast<opus_int16>(in_Q10 - out_Q10));
-        RD_Q25[j + step * nStates] = RD_tmp_Q25 + diff_Q10 * diff_Q10 * w_Q5 +
-                                     static_cast<opus_int32>(static_cast<opus_int16>(mu_Q20)) * static_cast<opus_int32>(static_cast<opus_int16>(silk_nlsf_rate_q5(rates_Q5, ind_tmp + step)));
+#if defined(OPUSCPP_HAS_SIMD)
+    if (nStates == state_count) {
+      const auto q = opuscpp_simd::nlsf_step4<fixed_q<10>(0.1)>(prev_out_Q10.data(), RD_Q25.data(), ind_sort.data(), in_Q10, w_Q5, rates_Q5, pred_coef_Q8[i], quant_step_size_Q16, inv_quant_step_size_Q6, static_cast<opus_int16>(mu_Q20));
+      for (int j = 0; j < state_count; ++j)
+        ind[j][i] = q[j];
+    } else
+#endif
+      for (int j = 0; j < nStates; ++j) {
+        const auto pred_Q10 = silk_mul_i16_shift<8>(pred_coef_Q8[i], prev_out_Q10[j]);
+        const auto res_Q10 = ((in_Q10) - (pred_Q10));
+        auto ind_tmp = silk_mul_i16_shift<16>(inv_quant_step_size_Q6, res_Q10);
+        ind_tmp = std::clamp(ind_tmp, -10, 9);
+        ind[j][i] = static_cast<opus_int8>(ind_tmp);
+        const auto RD_tmp_Q25 = RD_Q25[j];
+        for (const int step : {0, 1}) {
+          const auto out_Q10 = static_cast<opus_int16>(levels_Q10[ind_tmp + step] + pred_Q10);
+          prev_out_Q10[j + step * nStates] = out_Q10;
+          const auto diff_Q10 = static_cast<opus_int32>(static_cast<opus_int16>(in_Q10 - out_Q10));
+          RD_Q25[j + step * nStates] = RD_tmp_Q25 + diff_Q10 * diff_Q10 * w_Q5 +
+                                       static_cast<opus_int32>(static_cast<opus_int16>(mu_Q20)) * static_cast<opus_int32>(static_cast<opus_int16>(silk_nlsf_rate_q5(rates_Q5, ind_tmp + step)));
+        }
       }
-    }
     const auto live_count = static_cast<std::size_t>(order - i);
     if (nStates <= state_count / 2) {
       for (int j = 0; j < nStates; ++j) {
@@ -18072,6 +18246,7 @@ static opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std:
       }
       nStates <<= 1;
     } else {
+#if !defined(OPUSCPP_HAS_SIMD)
       for (int j = 0; j < state_count; ++j) {
         ind_sort[j] = j;
         if (RD_Q25[j] > RD_Q25[j + state_count]) {
@@ -18080,6 +18255,7 @@ static opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std:
           ind_sort[j] = j + state_count;
         }
       }
+#endif
       if (*std::ranges::min_element(RD_min_Q25) >=
           bound - static_cast<opus_int16>(mu_Q20) * silk_nlsf_minimum_rate_unit * minimum_remaining_rate[i]) {
         return opus_int32_max;
