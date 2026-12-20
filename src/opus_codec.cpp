@@ -20,6 +20,7 @@
 #include <new>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <tuple>
 #include <type_traits>
@@ -5279,6 +5280,7 @@ struct celt_intensity_split {
   const celt_ener* energy;
   int coded;
   const int* tf_res;
+  std::optional<ec_enc> onset;
 };
 template <bool Encode>
 static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, int bytes, int is_transient, int* anti_collapse_rsv, opus_int32* balance, int* pulses, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, celt_tail_model* tail = nullptr, const celt_glog* coarse_error = nullptr, celt_intensity_split* split = nullptr);
@@ -5399,7 +5401,7 @@ static void compute_band_energies_and_normalise(celt_sig* X, celt_ener* bandE, c
 }
 
 template <std::size_t Channels>
-static int denormalise_bands(std::array<celt_sig*, Channels> spectrum, std::array<const celt_glog*, Channels> band_log_energy, int start, int end, int M, int downsample, int silence) {
+static int denormalise_bands(std::array<celt_sig*, Channels> spectrum, std::array<const celt_glog*, Channels> band_log_energy, int start, int end, int M, auto downsample, int silence) {
   const int N = M * celt_short_mdct_size;
   int bound = M * eband5ms[end];
   if (downsample != 1) {
@@ -8296,25 +8298,27 @@ static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X
       }
     };
     const bool intensity = !coupled && intensity_start >= 0 && i >= intensity_start;
-    copy_n_items(&X[(coupled || intensity ? 0 : tf_chan * N0) + (eband5ms[i] << LM)], static_cast<std::size_t>(N), tmp.data());
-    if (coupled || intensity)
-      copy_n_items(&X[N0 + (eband5ms[i] << LM)], static_cast<std::size_t>(N), tmp_side.data());
+    const auto* left = X + (eband5ms[i] << LM);
     if (coupled) {
-      {
-        std::array<opus_val16, 2> weights;
-        compute_channel_weights(bandE[i], bandE[celt_default_nb_ebands + i], weights.data());
-        const auto left_gain = std::sqrt(weights[0]), right_gain = std::sqrt(weights[1]);
-        for (int j = 0; j < N; ++j) {
-          tmp[j] *= left_gain;
-          tmp_side[j] *= right_gain;
-        }
+      std::array<opus_val16, 2> weights;
+      compute_channel_weights(bandE[i], bandE[celt_default_nb_ebands + i], weights.data());
+      const auto left_gain = std::sqrt(weights[0]), right_gain = std::sqrt(weights[1]);
+      for (int j = 0; j < N; ++j) {
+        const float l = left[j] * left_gain, r = left[N0 + j] * right_gain;
+        const float a = .70710678f * l, b = .70710678f * r;
+        tmp[j] = a + b;
+        tmp_side[j] = b - a;
       }
-      stereo_split(tmp.data(), tmp_side.data(), N);
     } else if (intensity) {
-      if ((stereo_itheta(tmp.data(), tmp_side.data(), 1, N) >> 16) > 8192)
-        negate_n(tmp_side.data(), N);
-      intensity_stereo(tmp.data(), tmp_side.data(), bandE, i, N);
-    }
+      const auto* right = left + N0;
+      const bool inverted = (stereo_itheta(left, right, 1, N) >> 16) > 8192;
+      const auto a = bandE[i], b = bandE[celt_default_nb_ebands + i];
+      const auto norm = 1e-15f + std::sqrt(a * a + b * b);
+      const auto first = a / norm, second = inverted ? -(b / norm) : b / norm;
+      for (int j = 0; j < N; ++j)
+        tmp[j] = first * left[j] + second * right[j];
+    } else
+      copy_n_items(left + tf_chan * N0, static_cast<std::size_t>(N), tmp.data());
     L1 = l1_metric(tmp.data(), N, isTransient ? LM : 0, bias, coupled ? tmp_side.data() : nullptr);
     record_legal_cost(0, L1);
     if (isTransient && (legal_levels & 1u) != 0) {
@@ -8473,30 +8477,41 @@ static int stereo_analysis_tf(const celt_norm* X, int LM, int N0, int intensity,
   if (bands == 0)
     return 0;
   opus_val32 sumLR = 1e-15f, sumMS = 1e-15f;
-  std::array<celt_norm, celt_max_band_samples> left, right;
-  for (int i = 0; i < bands; ++i) {
-    const int begin = eband5ms[i] << LM;
-    const int N = (eband5ms[i + 1] - eband5ms[i]) << LM;
-    copy_n_items(X + begin, static_cast<std::size_t>(N), left.data());
-    copy_n_items(X + N0 + begin, static_cast<std::size_t>(N), right.data());
-    int B = transient ? 1 << LM : 1;
-    int N_B = N / B;
-    const int recombine = std::max(0, tf_res[i]);
-    for (int k = 0; k < recombine; ++k) {
-      haar1(left.data(), N >> k, 1 << k);
-      haar1(right.data(), N >> k, 1 << k);
+  const auto measure = [&](const float* l, const float* r, int n) {
+    for (int j = 0; j < n; ++j) {
+      sumLR += std::fabs(l[j]) + std::fabs(r[j]);
+      sumMS += std::fabs(l[j] + r[j]) + std::fabs(l[j] - r[j]);
     }
-    B >>= recombine;
-    N_B <<= recombine;
-    for (int tf_change = tf_res[i]; (N_B & 1) == 0 && tf_change < 0; ++tf_change) {
-      haar1(left.data(), N_B, B);
-      haar1(right.data(), N_B, B);
-      B <<= 1;
-      N_B >>= 1;
-    }
-    for (int j = 0; j < N; ++j) {
-      sumLR += std::fabs(left[j]) + std::fabs(right[j]);
-      sumMS += std::fabs(left[j] + right[j]) + std::fabs(left[j] - right[j]);
+  };
+  if (tf_res == nullptr) {
+    measure(X, X + N0, eband5ms[bands] << LM);
+  } else {
+    std::array<celt_norm, celt_max_band_samples> left, right;
+    for (int i = 0; i < bands; ++i) {
+      const int begin = eband5ms[i] << LM;
+      const int N = (eband5ms[i + 1] - eband5ms[i]) << LM;
+      if (!tf_res[i]) {
+        measure(X + begin, X + N0 + begin, N);
+        continue;
+      }
+      copy_n_items(X + begin, static_cast<std::size_t>(N), left.data());
+      copy_n_items(X + N0 + begin, static_cast<std::size_t>(N), right.data());
+      int B = transient ? 1 << LM : 1;
+      int N_B = N / B;
+      const int recombine = std::max(0, tf_res[i]);
+      for (int k = 0; k < recombine; ++k) {
+        haar1(left.data(), N >> k, 1 << k);
+        haar1(right.data(), N >> k, 1 << k);
+      }
+      B >>= recombine;
+      N_B <<= recombine;
+      for (int tf_change = tf_res[i]; (N_B & 1) == 0 && tf_change < 0; ++tf_change) {
+        haar1(left.data(), N_B, B);
+        haar1(right.data(), N_B, B);
+        B <<= 1;
+        N_B >>= 1;
+      }
+      measure(left.data(), right.data(), N);
     }
   }
   sumMS *= .707107f;
@@ -9975,6 +9990,63 @@ enum class hybrid_attack {
   edge
 };
 
+struct celt_stereo_width {
+  float attack;
+  float frame;
+};
+OPUSCPP_COLD_NOINLINE static auto celt_attack_width(celt_norm* x, const celt_glog* level, int start, int end, int m) noexcept -> celt_stereo_width {
+  constexpr int slot = celt_short_mdct_size;
+  constexpr int lookahead = celt_default_overlap + celt_sample_rate / 250;
+  constexpr int half = celt_default_overlap / 2;
+  const int n = m * slot;
+  denormalise_bands<2>({x, x + n}, {level, level + celt_default_nb_ebands}, start, end, m, std::integral_constant<int, 1>{}, 0);
+  std::array<std::array<float, slot + half>, 2> time{};
+  float left = 0.f, right = 0.f, side = 0.f, total = 1e-20f, attack = 0.f;
+  const auto width = [&] {
+    return std::sqrt(side / (2.f * total));
+  };
+  for (int b = 0; b < m; ++b) {
+    for (int c = 0; c < 2; ++c) {
+      auto* out = time[c].data();
+      if (b)
+        std::copy_n(out + slot, half, out);
+      clt_mdct_backward_c(x + c * n + b, out, nullptr, celt_max_lm, m, -1);
+    }
+    for (int i = 0; i < slot; ++i) {
+      left = time[0][i] + celt_preemphasis[0] * left;
+      right = time[1][i] + celt_preemphasis[0] * right;
+      if (b) {
+        side += (left - right) * (left - right);
+        total += left * left + right * right;
+        if (b * slot + i + 1 == lookahead)
+          attack = width();
+      }
+    }
+  }
+  return {attack, width()};
+}
+static bool celt_read_shape(ec_dec& reader, const ec_enc& shape, ec_enc packet, std::span<std::byte> temp) noexcept {
+  const auto skip = shape.offs + shape.ext + (shape.rem >= 0);
+  auto* bytes = reinterpret_cast<unsigned char*>(temp.data());
+  if (skip >= packet.storage || packet.error || packet.storage > temp.size())
+    return false;
+  std::memcpy(bytes, packet.buf, packet.storage);
+  packet.buf = bytes;
+  ec_enc_done(&packet);
+  if (packet.error)
+    return false;
+  ec_dec_init(&reader, bytes + skip, packet.storage - skip);
+  const auto delta = (ec_code_mask - reader.val - shape.val) & ec_code_mask;
+  if (delta >= shape.rng)
+    return false;
+  reader.rng = shape.rng;
+  reader.val = shape.rng - 1 - delta;
+  reader.end_offs = shape.end_offs + shape.nend_bits / 8;
+  if (shape.nend_bits % 8)
+    ec_dec_bits(&reader, shape.nend_bits % 8);
+  reader.nbits_total = shape.nbits_total;
+  return true;
+}
 static auto hybrid_attack_shape(const CeltEncoderInternal& st, celt_norm* x, const celt_ener* bandE,
                                 int* pulses, int* tf, int lm, int coded, int spread, int remaining,
                                 int balance, int fine, float error) -> hybrid_attack {
@@ -10420,8 +10492,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                                      ? rate_intensity(st->intensity)
                                      : requested_intensity;
 
-  const std::array<int, celt_default_nb_ebands> no_tf_change{};
-  const int analyzed_dual_stereo = C == 2 && LM != 0 ? stereo_analysis_tf(X, LM, N, analyzed_intensity, 0, no_tf_change.data()) : 0;
+  const int analyzed_dual_stereo = C == 2 && LM != 0 ? stereo_analysis_tf(X, LM, N, analyzed_intensity, 0, nullptr) : 0;
   const bool shared_stereo = C == 2 && empty_channel[0] == empty_channel[1] && !common_source;
   int tf_select = 0;
   const bool opposed_peak = shared_stereo && enable_tf_analysis && analyzed_dual_stereo && tf_estimate < .5f &&
@@ -10497,7 +10568,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     std::copy_n(energy_stage_tf.data(), end, tf_res.data());
     std::copy_n(energy_stage_offsets.data(), end, offsets.data());
   };
-  celt_intensity_split intensity_split{X, bandE, 0, tf_res.data()};
+  celt_intensity_split intensity_split{X, bandE, 0, tf_res.data(), {}};
   int spread_decision, dual_stereo, anti_collapse_rsv, codedBands;
   opus_int32 balance;
   stereo_tf_basis_choice tf_basis_choice;
@@ -11789,9 +11860,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   }
   if (C == 1 && !start && !previous_intensity && M > 1 && !silence && codedBands > 0 && codedBands + 2 < end)
     celt_shape_fold_tail(X, bandE, oldBandE, pulses.data(), tf_res.data(), codedBands, end, LM, shortBlocks, spread_decision);
-  const auto quantise_bands = [&](celt_norm* Y, mono_fold_plan* mono_plan) {
-    quant_all_bands(1, start, end, X, Y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
-                    intensity_split.coded, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, enc, LM, codedBands, nullptr,
+  const auto quantise_bands = [&](ec_enc* coder, celt_norm* x, celt_norm* y, int edge, mono_fold_plan* mono_plan) {
+    quant_all_bands(1, start, end, x, y, nullptr, bandE, pulses.data(), shortBlocks, spread_decision, dual_stereo,
+                    edge, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, coder, LM, codedBands, nullptr,
                     0, oldBandE, mono_plan, attack.quiet ? &attack : nullptr);
   };
   if (C == 1) {
@@ -11807,7 +11878,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         for (int i = hybrid_first_band; i < end; ++i)
           plan.upper_power += bandE[i] * bandE[i];
       }
-      quantise_bands(nullptr, &plan);
+      quantise_bands(enc, X, nullptr, intensity_split.coded, &plan);
       if (plan.needed_mask == 0 || pass == 2)
         break;
       protect_mask = pass == 0 ? plan.needed_mask : (1U << end) - 1;
@@ -11816,7 +11887,64 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       copy_n_items(X + N, static_cast<std::size_t>(N), X);
     }
   } else {
-    quantise_bands(X + N, nullptr);
+    const auto trial_fits = [&] {
+      if (!intensity_split.onset || enc->error || enc->storage > energy_stage_buffer.size() || intensity_split.onset->storage != enc->storage)
+        return false;
+      for (int i = codedBands - 2; i < codedBands; ++i)
+        if (std::abs(error[i] - error[i + nbEBands]) > .5f / (1 << fine_quant[i]))
+          return false;
+      return true;
+    };
+    if (trial_fits()) [[unlikely]] {
+      auto trial = *intensity_split.onset;
+      trial.buf = reinterpret_cast<unsigned char*>(energy_stage_buffer.data());
+      std::memcpy(trial.buf, enc->buf, enc->storage);
+      ec_enc_uint(&trial, codedBands - start, codedBands + 1 - start);
+      ec_enc_bit_logp(&trial, 0, 1);
+      trial.nbits_total = enc->nbits_total;
+      trial.end_offs = enc->end_offs;
+      trial.end_window = enc->end_window;
+      trial.nend_bits = enc->nend_bits;
+      static_assert(frequency_capacity >= 4 * celt_max_frame_samples);
+      auto* const copy = X + 2 * N;
+      const auto copy_source = [&] {
+        for (int c = 0; c < 2; ++c)
+          std::copy(X + c * N + M * eband5ms[start], X + c * N + M * eband5ms[end], copy + c * N + M * eband5ms[start]);
+      };
+      copy_source();
+      const bool same_range = trial.rng == enc->rng && trial.offs + trial.end_offs <= trial.storage;
+      const auto before = *enc;
+      const auto alternate = trial;
+      const auto source = celt_attack_width(copy, bandLogE, start, end, M);
+      copy_source();
+      quantise_bands(&trial, copy, copy + N, codedBands, nullptr);
+      quantise_bands(enc, X, X + N, intensity_split.coded, nullptr);
+      const auto refinements = [&](const ec_enc& state) {
+        return (8 * nbCompressedBytes - ec_tell(&state) - (anti_collapse_rsv > 0)) / 2;
+      };
+      if (same_range && !trial.error && refinements(trial) == refinements(*enc)) {
+        const auto project = [&](const ec_enc& prefix, const ec_enc& packet, int edge) -> std::optional<celt_stereo_width> {
+          ec_dec reader;
+          if (!celt_read_shape(reader, prefix, packet, coarse_trial_bytes))
+            return std::nullopt;
+          auto seed = st->rng;
+          std::array<unsigned char, 2 * celt_default_nb_ebands> masks;
+          quant_all_bands(0, start, end, copy, copy + N, masks.data(), nullptr, pulses.data(), shortBlocks, spread_decision, dual_stereo, edge, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, &reader, LM, codedBands, &seed, 0);
+          if (reader.error || reader.rng != packet.rng || reader.nbits_total != packet.nbits_total)
+            return std::nullopt;
+          return celt_attack_width(copy, oldBandE, start, end, M);
+        };
+        const auto prior = project(before, *enc, intensity_split.coded);
+        const auto separate = project(alternate, trial, codedBands);
+        if (prior && separate && 2.f * std::abs(separate->attack - source.attack) < std::abs(prior->attack - source.attack) && std::abs(separate->frame - source.frame) < std::abs(prior->frame - source.frame)) {
+          trial.buf = enc->buf;
+          std::memcpy(trial.buf, energy_stage_buffer.data(), trial.storage);
+          *enc = trial;
+        }
+      }
+    } else {
+      quantise_bands(enc, X, X + N, intensity_split.coded, nullptr);
+    }
   }
   if (late_pair_intensity >= 0)
     st->intensity = late_pair_intensity;
@@ -15205,6 +15333,44 @@ static inline int celt_base_fine_bits(int band, int bits, int C, int LM, int int
   return fine;
 }
 
+OPUSCPP_COLD_NOINLINE static bool celt_separate_attack(const celt_intensity_split& split, int lm, int coded, int end, const int* bits, int intensity) noexcept {
+  const int blocks = 1 << lm;
+  const int first = coded - 2;
+  int leading = -1;
+  float weaker = std::numeric_limits<float>::max();
+  for (int i = first; i < coded; ++i) {
+    const int width = eband5ms[i + 1] - eband5ms[i];
+    if (bits[i] <= (width << (lm + 3)) || split.tf_res[i] > lm - 2)
+      return false;
+    const float left = split.energy[i], right = split.energy[celt_default_nb_ebands + i];
+    if (!(2.f * std::min(left, right) > std::max(left, right)))
+      return false;
+    const auto* x = split.X + (eband5ms[i] << lm);
+    if (!(std::inner_product(x, x + width * blocks, x + (celt_short_mdct_size << lm), 0.f) > 0.f))
+      return false;
+    weaker = std::min({weaker, left, right});
+    const auto early = [&](int channel) {
+      const float* band = x + channel * celt_short_mdct_size * blocks;
+      float power = 0.f;
+      for (int j = 0; j < width; ++j)
+        for (int k = 0; k < blocks / 4; ++k)
+          power += band[j * blocks + k] * band[j * blocks + k];
+      return power;
+    };
+    const float l = early(0), r = early(1);
+    if (!(std::max(l, r) > .25f && std::min(l, r) < .015625f))
+      return false;
+    const int channel = l > r ? 0 : 1;
+    if (leading >= 0 && leading != channel)
+      return false;
+    leading = channel;
+  }
+  for (int i = intensity; i < end; ++i)
+    if ((i < first || i >= coded) && 4.f * std::max(split.energy[i], split.energy[celt_default_nb_ebands + i]) > weaker)
+      return false;
+  return true;
+}
+
 OPUSCPP_COLD_NOINLINE static int celt_fold_intensity(const celt_intensity_split& split, int start, int end, int LM, int coded, const int* bits, int intensity, bool transient) {
   const auto* X = split.X;
   const int reach = eband5ms[start] + eband5ms[end] - eband5ms[end - 1];
@@ -15580,12 +15746,17 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
   const bool dual_fold = Encode && is_transient && dual_stereo_rsv != 0 && *dual_stereo && codedBands < end && split && kept > start + 1;
   if (dual_fold) [[unlikely]]
     *balance = distribute(codedBands, total - psum, kept, 1, store);
+  if (Encode && split)
+    split->onset.reset();
   if (intensity_rsv > 0) {
     int signalled = kept;
     if (Encode && codedBands < end && split && kept > start + 1 && !*dual_stereo) [[unlikely]]
       signalled = celt_fold_intensity(*split, start, end, LM, codedBands, bits, kept, is_transient);
     else if (dual_fold) [[unlikely]]
       signalled = celt_dual_fold_intensity(*split, start, LM, codedBands, bits, kept);
+    if (Encode && split && is_transient && LM >= 2 && dual_stereo_rsv && !*dual_stereo && signalled > start && signalled + 1 < codedBands &&
+        celt_separate_attack(*split, LM, codedBands, end, bits, signalled))
+      split->onset = *ec;
     *intensity = start + ec_code<ec_enc_uint, ec_dec_uint>(ec, Encode, Encode ? signalled - start : 0, codedBands + 1 - start);
   } else
     *intensity = 0;
@@ -15602,6 +15773,20 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     fine_priority[band] = ebits[band] < 1;
   }
   if (Encode && split) {
+    if (split->onset) {
+      int available = 0;
+      for (int i = *intensity; i < codedBands; ++i) {
+        available += std::max(0, bits[i] - 8);
+        const int budget = bits[i] + 16 * ebits[i];
+        int priority;
+        if (budget >= cap[i] || celt_base_fine_bits(i, budget, C, LM, codedBands, 0, &priority) != ebits[i] || priority != fine_priority[i]) {
+          split->onset.reset();
+          break;
+        }
+      }
+      if (available < ((eband5ms[codedBands] - eband5ms[*intensity]) << (LM + 3)))
+        split->onset.reset();
+    }
     split->coded = *intensity;
     *intensity = requested;
   }
