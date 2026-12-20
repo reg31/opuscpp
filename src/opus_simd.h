@@ -25,13 +25,11 @@ namespace opuscpp_simd {
 
 #if defined(OPUSCPP_SIMD_NEON)
 inline int32x4_t lpc_terms(int16x8_t h, uint16x8_t l, int16x8_t c) noexcept {
-  const auto u = vreinterpretq_u16_s16(c);
-  const auto hi = vcombine_u16(vshrn_n_u32(vmull_u16(vget_low_u16(l), vget_low_u16(u)), 16),
-                               vshrn_n_u32(vmull_u16(vget_high_u16(l), vget_high_u16(u)), 16));
-  const auto floor = vreinterpretq_s16_u16(vsubq_u16(hi, vandq_u16(l, vreinterpretq_u16_s16(vshrq_n_s16(c, 15)))));
-  const auto upper = vaddq_s32(vmull_s16(vget_low_s16(h), vget_low_s16(c)),
-                               vmull_s16(vget_high_s16(h), vget_high_s16(c)));
-  return vpadalq_s16(upper, floor);
+  const auto words = vreinterpretq_u16_s16(h);
+  const auto a = vreinterpretq_s32_u16(vzip1q_u16(l, words));
+  const auto b = vreinterpretq_s32_u16(vzip2q_u16(l, words));
+  return vaddq_s32(vqdmulhq_s32(a, vshll_n_s16(vget_low_s16(c), 15)),
+                   vqdmulhq_s32(b, vshll_high_n_s16(c, 15)));
 }
 
 inline std::int32_t sum_words(int32x4_t sum) noexcept {
@@ -466,11 +464,19 @@ inline bool select_four(std::int32_t* selected_levels, std::int32_t* selected_co
   const auto first = add(sub(shl<10>(bin), mul(sign, set(80))), set(offset));
   const auto narrow = eq(shr<1>(bin), bin);
   const auto second = add(add(first, set(1024)), vand(narrow, set(-80)));
-  const auto difference1 = shr<16>(shl<16>(sub(residual, first)));
-  const auto difference2 = shr<16>(shl<16>(sub(residual, second)));
-  const auto rate = set(static_cast<std::int16_t>(lambda));
-  const auto cost1 = add(mul(difference1, difference1), mul(abs(first), rate));
-  const auto cost2 = add(mul(difference2, difference2), mul(abs(second), rate));
+  const auto cost = [&](Vector level) {
+#if defined(OPUSCPP_SIMD_AVX2)
+    const auto error = sub(residual, level);
+    const auto lhs = _mm_blend_epi16(error, shl<16>(abs(level)), 0xaa);
+    const auto rhs = _mm_blend_epi16(error, shl<16>(set(lambda)), 0xaa);
+    return _mm_madd_epi16(lhs, rhs);
+#else
+    const auto error = vmovn_s32(sub(residual, level));
+    return vmlal_n_s16(vmull_s16(error, error), vmovn_s32(abs(level)), static_cast<std::int16_t>(lambda));
+#endif
+  };
+  const auto cost1 = cost(first);
+  const auto cost2 = cost(second);
   if (exact_retry_ties && any(eq(cost1, cost2)))
     return false;
   const auto candidate1 = shr<10>(cost1);
