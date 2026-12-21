@@ -35,6 +35,19 @@ int main() try {
       }
     }
   }
+  for (int q = 2; q <= celt_max_theta_intervals; q += 2) {
+    const auto quantize = [q](int value) {
+      return (value * q + 8192) >> 14;
+    };
+    for (unsigned edge = 0; edge <= 512; ++edge) {
+      const auto threshold = std::bit_cast<float>(((111U << 4) + edge) << 19);
+      for (float ratio : {threshold, std::nextafter(threshold, 0.f), std::nextafter(threshold, 65537.f)}) {
+        const celt_split_energy power{1.f, ratio};
+        if (quantize(celt_partition_direction(power, q)) != quantize(celt_split_direction(power)))
+          throw std::runtime_error("partition direction mismatch");
+      }
+    }
+  }
   int symbols = 0, splits = 0;
   for (int q = 2; q <= celt_max_theta_intervals; q += 2) {
     const auto grid = std::ranges::find(celt_split_grids, q - 1, &celt_split_grid::encoded);
@@ -49,6 +62,25 @@ int main() try {
       const int balance = i == 0 || i == q ? 0 : bitexact_log2tan(gains[1], gains[0]);
       if (split.angle != angle || split.mid != gains[0] || split.side != gains[1] || split.balance != balance)
         throw std::runtime_error("split gain mismatch");
+      if (i > 0) {
+        const auto project = [](celt_split_angle g, float r) {
+          const float a = static_cast<float>(g.mid) * g.mid, b = static_cast<float>(g.side) * g.side;
+          return celt_gram_direction(a + b, r * r * (a + b), r * (a - b));
+        };
+        for (float ratio : {0.f, 1.e-6f, .01f, .3f, 1.f}) {
+          const auto lo = project(celt_split_value(i - 1, q), ratio);
+          const auto hi = project(split, ratio);
+          const auto a = std::atan2(lo.side, lo.mid);
+          const auto b = std::atan2(hi.side, hi.mid);
+          const auto center = (a + b) * .5f;
+          for (float theta : {a, b, center, std::nextafter(center, a), std::nextafter(center, b), .25f * a + .75f * b, .75f * a + .25f * b}) {
+            const celt_split_energy target{std::cos(theta), std::sin(theta)};
+            const float ref = std::atan2(target.side, target.mid);
+            if (celt_closer_to_upper(target, lo, hi) != (std::abs(b - ref) < std::abs(a - ref)))
+              throw std::runtime_error("stereo angle selection mismatch");
+          }
+        }
+      }
       for (int k = 0; k <= std::min(i, q - i); ++k, ++symbol) {
         if (celt_triangle_index(symbol, half) != i)
           throw std::runtime_error("triangular symbol mismatch");
@@ -88,9 +120,9 @@ int main() try {
       ctx.remaining_bits = 631;
       ctx.rdo = rdo;
       ctx.rdo_left = ctx.rdo_right = 1.f;
-      ctx.rdo_angle = celt_gram_angle(1.f, 1.f, direction[0]);
+      ctx.rdo_direction = celt_gram_direction(1.f, 1.f, direction[0]);
       int budget = initial_budget, fill = 3;
-      const auto actual = compute_theta(&ctx, X.data(), Y.data(), N, &budget, 1, 1, LM, 1, &fill);
+      const auto actual = compute_theta<true>(&ctx, X.data(), Y.data(), N, &budget, 1, 1, LM, &fill);
       const auto model = celt_theta_gains(actual.itheta);
       constexpr float scale = 1.f / 32768;
       const float actual_mid = actual.mid;

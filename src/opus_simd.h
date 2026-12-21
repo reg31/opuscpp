@@ -254,6 +254,9 @@ inline DecoderLpcTaps prepare_decoder_lpc(const std::int16_t* coefficients) noex
   return std::bit_cast<std::int32_t>(8u + static_cast<std::uint32_t>(older) + tap(h2, 1) + tap(h3, 2) + tap(h4, 3) + tap(h1, 0));
 }
 
+#if defined(OPUSCPP_SIMD_NEON)
+template <unsigned ExponentLimit = 255>
+#endif
 inline bool finite_samples(const float* input, int count) noexcept {
   int i = 0;
 #if defined(OPUSCPP_SIMD_AVX2)
@@ -279,11 +282,15 @@ inline bool finite_samples(const float* input, int count) noexcept {
     const auto bits = vreinterpretq_u32_f32(vld1q_f32(input + i));
     largest = vmaxq_u32(largest, vshlq_n_u32(bits, 1));
   }
-  if (vmaxvq_u32(largest) >= 0xff000000U)
+  if (vmaxvq_u32(largest) >= (ExponentLimit << 24))
     return false;
 #endif
   for (; i < count; ++i)
+#if defined(OPUSCPP_SIMD_NEON)
+    if ((std::bit_cast<std::uint32_t>(input[i]) & 0x7f800000U) >= (ExponentLimit << 23))
+#else
     if ((std::bit_cast<std::uint32_t>(input[i]) & 0x7f800000U) == 0x7f800000U)
+#endif
       return false;
   return true;
 }
