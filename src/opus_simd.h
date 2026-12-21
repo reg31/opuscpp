@@ -266,13 +266,20 @@ inline bool finite_samples(const float* input, int count) noexcept {
   if (!_mm256_testz_si256(exceptions, exceptions))
     return false;
 #else
-  const auto exponent = vdupq_n_u32(0x7f800000U);
-  auto exceptions = vdupq_n_u32(0);
+  auto largest = vdupq_n_u32(0);
+  auto other = largest;
+  for (; i + 8 <= count; i += 8) {
+    const auto a = vreinterpretq_u32_f32(vld1q_f32(input + i));
+    const auto b = vreinterpretq_u32_f32(vld1q_f32(input + i + 4));
+    largest = vmaxq_u32(largest, vshlq_n_u32(a, 1));
+    other = vmaxq_u32(other, vshlq_n_u32(b, 1));
+  }
+  largest = vmaxq_u32(largest, other);
   for (; i + 4 <= count; i += 4) {
     const auto bits = vreinterpretq_u32_f32(vld1q_f32(input + i));
-    exceptions = vorrq_u32(exceptions, vceqq_u32(vandq_u32(bits, exponent), exponent));
+    largest = vmaxq_u32(largest, vshlq_n_u32(bits, 1));
   }
-  if (vmaxvq_u32(exceptions) != 0)
+  if (vmaxvq_u32(largest) >= 0xff000000U)
     return false;
 #endif
   for (; i < count; ++i)

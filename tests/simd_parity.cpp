@@ -22,6 +22,131 @@ struct Sequence {
   }
 };
 
+bool check_decoder_gain() {
+  Sequence seq{22129607u};
+  for (int trial = 0; trial < 4096; ++trial) {
+    const bool wide = (trial & 1) != 0;
+    const int n = 1 + ((trial >> 1) % 80);
+    const auto gain = static_cast<opus_int32>(seq.next());
+    const auto taps = seq.samples<opus_int16, 16>();
+    auto history = seq.samples<opus_int32, 96>();
+    auto reference = history;
+    auto actual = seq.samples<opus_int16, 81>();
+    auto expected = actual;
+    for (int j = 0; j < n; ++j) {
+      auto& x = reference[j + 16];
+      const auto pred = silk_lpc_prediction_loop(&x, taps.data(), wide ? 16 : 10);
+      x = saturating_add_int32(x, saturating_left_shift<4>(pred));
+      expected[j] = scale_and_saturate_q14<8>(x, gain);
+    }
+    silk_decode_lpc_subframe_q14(history.data(), actual.data(), n, taps.data(), gain, wide);
+    if (history != reference || actual != expected)
+      return false;
+  }
+  return true;
+}
+
+bool check_finiteness() {
+  std::array<float, 81> x{};
+  Sequence seq{6726277u};
+  for (int n = 0; n <= 72; ++n) {
+    for (int j = 0; j <= n; ++j) {
+      auto* p = x.data() + (j & 7);
+      for (int i = 0; i < n; ++i)
+        p[i] = std::bit_cast<float>(seq.next() & 0xfeffffffU);
+      if (!opuscpp_simd::finite_samples(p, n))
+        return false;
+      for (const auto bits : {0x7f7fffffu, 0xff7fffffu, 0x7f800000u, 0xff800000u, 0x7f800001u, 0xffc02301u}) {
+        p[j] = std::bit_cast<float>(bits);
+        const bool finite = j == n || (bits & 0x7f800000u) != 0x7f800000u;
+        if (opuscpp_simd::finite_samples(p, n) != finite)
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool check_whitening() {
+  Sequence seq{850914131u};
+  std::array<float, 1000> input{};
+  for (int trial = 0; trial < 4096; ++trial) {
+    const int n = 5 + trial % 988;
+    const int offset = trial % 8;
+    float* x = input.data() + offset;
+    std::array<float, 5> taps{}, ac{};
+    for (auto& tap : taps)
+      tap = static_cast<opus_int16>(seq.next()) / 32768.f;
+    for (int i = 0; i < n; ++i)
+      x[i] = static_cast<opus_int16>(seq.next()) / 32768.f;
+    if (trial % 7 == 2)
+      x[n - 1] = std::bit_cast<float>(0x7fc51234u);
+    if (trial % 11 == 7)
+      x[trial % n] = std::bit_cast<float>(0x7f800000u);
+    if (trial % 9 == 1)
+      taps[trial % 5] = std::bit_cast<float>(0xffc13647u);
+    const bool checked = _celt_autocorr(x, ac.data(), nullptr, 0, 4, n);
+    if (checked && (trial % 7 == 2 || trial % 11 == 7))
+      return false;
+    auto reference = input;
+    celt_fir5_c(reference.data() + offset, taps.data(), n);
+    celt_fir5(x, taps.data(), n, checked);
+    if (std::memcmp(reference.data(), input.data(), input.size() * sizeof(float)) != 0)
+      return false;
+  }
+  return true;
+}
+
+bool check_silk_integers() {
+  Sequence seq{52201661u};
+  for (int trial = 0; trial < 4096; ++trial) {
+    const int count = trial % 321;
+    const int shift = trial % 32;
+    auto x = seq.samples<opus_int16, 323>();
+    if (trial % 5 == 0)
+      x.fill(std::numeric_limits<opus_int16>::min());
+    const auto initial = seq.next();
+    auto expected = initial;
+    for (int i = 0; i < count; i += 2) {
+      auto pair = static_cast<opus_uint32>(x[i + 1] * x[i + 1]);
+      if (i + 1 < count)
+        pair += static_cast<opus_uint32>(x[i + 2] * x[i + 2]);
+      expected += pair >> shift;
+    }
+    const auto actual = silk_shifted_sum_sqr({x.data() + 1, static_cast<std::size_t>(count)}, shift, static_cast<opus_int32>(initial));
+    if (static_cast<opus_uint32>(actual) != expected)
+      return false;
+
+    auto signal = seq.samples<opus_int32, 323>();
+    auto scaled = signal;
+    const auto gain = static_cast<opus_int32>(seq.next());
+    for (int i = 1; i <= count; ++i)
+      scaled[i] = static_cast<opus_int32>((static_cast<opus_int64>(signal[i]) * gain) >> 16);
+    scale_q16_buffer(signal.data() + 1, count, gain);
+    if (scaled != signal)
+      return false;
+
+    auto magnitudes = seq.samples<opus_uint8, 16>();
+    for (auto& p : magnitudes)
+      p >>= trial % 9;
+    auto reference = magnitudes;
+    silk_shell_tree tree, scalar;
+    int total, shifts = 0;
+    while (silk_combine_pulses<opus_uint8>(scalar.pairs, reference, silk_max_pulses_table[0]) ||
+           silk_combine_pulses<opus_uint8>(scalar.quads, scalar.pairs, silk_max_pulses_table[1]) ||
+           silk_combine_pulses<opus_uint8>(scalar.octets, scalar.quads, silk_max_pulses_table[2]) ||
+           silk_combine_pulses(std::span<int>{&total, 1}, scalar.octets, silk_max_pulses_table[3])) {
+      ++shifts;
+      for (auto& p : reference)
+        p >>= 1;
+    }
+    if (silk_make_shell_tree(magnitudes, tree) != (total | shifts << 5) || magnitudes != reference ||
+        scalar.pairs != tree.pairs || scalar.quads != tree.quads || scalar.octets != tree.octets)
+      return false;
+  }
+  return true;
+}
+
 bool check_nlsf() {
   Sequence seq{389572247u};
   unsigned visited = 0;
@@ -177,7 +302,7 @@ bool check_spreading() {
 
 int main() {
 #if defined(OPUSCPP_HAS_SIMD)
-  if (!check_nlsf() || !check_excitation())
+  if (!check_decoder_gain() || !check_finiteness() || !check_whitening() || !check_silk_integers() || !check_nlsf() || !check_excitation())
     return 1;
   std::fenv_t env;
   if (std::fegetenv(&env))
@@ -185,7 +310,7 @@ int main() {
   const bool ok = check_spreading();
   if (std::fesetenv(&env) || !ok)
     return 1;
-  std::puts("SIMD predictor, excitation and spreading match the scalar results");
+  std::puts("SIMD pitch whitening, integer arithmetic, pulse trees, predictor, excitation and spreading match the scalar results");
 #else
   std::puts("Skipped because SIMD is disabled");
 #endif
