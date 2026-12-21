@@ -2641,7 +2641,9 @@ static void silk_stereo_predict_side(std::array<opus_int16, 2>& pred_prev_Q13, c
     auto c1 = vmlaq_n_s32(vdupq_n_s32(pred1), offsets, delta1);
     auto cw = vmlaq_n_s32(vdupq_n_s32(width), offsets, deltaw);
     const auto step0 = vdupq_n_s32(delta0 * 4), step1 = vdupq_n_s32(delta1 * 4), stepw = vdupq_n_s32(deltaw * 4);
-    const auto load = [](const opus_int16* p) { return vmovl_s16(vld1_s16(p)); };
+    const auto load = [](const opus_int16* p) {
+      return vmovl_s16(vld1_s16(p));
+    };
     for (; n + 4 <= end; n += 4) {
       const auto center = load(mid + n + 1);
       const auto low = vaddq_s32(vshlq_n_s32(center, 1), vaddq_s32(load(mid + n), load(mid + n + 2)));
@@ -13221,9 +13223,13 @@ static void celt_fir5(opus_val16* x, const opus_val16* num, int N, [[maybe_unuse
     const std::array coefficients{num[0], num[1], num[2], num[3], num[4]};
     const auto filter = [&](const float* samples) {
 #if defined(OPUSCPP_SIMD_AVX2)
-      const auto load = [](const float* p) { return _mm256_loadu_ps(p); };
+      const auto load = [](const float* p) {
+        return _mm256_loadu_ps(p);
+      };
 #else
-      const auto load = [](const float* p) { return vld1q_f32(p); };
+      const auto load = [](const float* p) {
+        return vld1q_f32(p);
+      };
 #endif
       auto sum = load(samples) + coefficients[0] * load(samples - 1);
       sum = sum + coefficients[1] * load(samples - 2);
@@ -16431,8 +16437,8 @@ static void celt_prepare_tail(celt_tail_model& model, const celt_intensity_split
 }
 
 [[nodiscard]] static opus_int32 celt_interpolate_allocation(int start, int end, int alloc_floor, opus_int32 total,
-                                                               const int* cap, const int* thresh, const int* bits1,
-                                                               const int* bits2, int* bits) {
+                                                            const int* cap, const int* thresh, const int* bits1,
+                                                            const int* bits2, int* bits) {
   const auto sweep = [&]<bool Store>(int fraction) {
     opus_int32 sum = 0;
     bool done = false;
@@ -16463,7 +16469,7 @@ static void celt_prepare_tail(celt_tail_model& model, const celt_intensity_split
 
 template <typename Visit>
 static opus_int32 celt_distribute_allocation(int start, int cut, opus_int32 left, int C, int LM, int edge, int dual,
-                                              const int* cap, const int* bits, Visit&& visit) {
+                                             const int* cap, const int* bits, Visit&& visit) {
   const int alloc_floor = C << 3;
   const int stereo = C > 1;
   const int coefficients = eband5ms[cut] - eband5ms[start];
@@ -17744,9 +17750,9 @@ public:
   template <int History, int Lpc>
     requires(History >= silk_max_ltp_mem_length && Lpc >= 16)
   OPUSCPP_COLD_NOINLINE silk_decoder_replay(const silk_encoder_state& encoder, const silk_encoder_control_FLP& encoder_control,
-                      const silk_nsq_storage<History, Lpc>& history, const SideInfoIndices& indices,
-                      const silk_nsq_preparation& prepared,
-                      const opus_int32 gains_Q16[4]) noexcept {
+                                            const silk_nsq_storage<History, Lpc>& history, const SideInfoIndices& indices,
+                                            const silk_nsq_preparation& prepared,
+                                            const opus_int32 gains_Q16[4]) noexcept {
     initial_.prev_gain_Q16 = history.prev_gain_Q16;
     initial_.indices = indices;
     initial_.ltp_mem_length = static_cast<opus_uint16>(encoder.ltp_mem_length);
@@ -22525,7 +22531,7 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
 }
 
 [[nodiscard]] OPUSCPP_COLD_NOINLINE static auto silk_write_refinement(const SideInfoIndices& ix, const opus_int8* pulses, ec_enc& coder,
-                                                const ec_enc& snapshot, const silk_entropy_context& entry, std::span<opus_uint8> scratch, int limit, bool preserve_bits = false) noexcept -> std::pair<bool, int> {
+                                                                      const ec_enc& snapshot, const silk_entropy_context& entry, std::span<opus_uint8> scratch, int limit, bool preserve_bits = false) noexcept -> std::pair<bool, int> {
   if (coder.error)
     return {};
   auto trial = snapshot;

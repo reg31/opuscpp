@@ -20,7 +20,9 @@ int main() {
   std::array<float, 16> half{};
   half[1] = -.4f;
   half[8] = .8f;
-  const auto energy = [&] { return celt_inner_prod_c(half.data(), half.data(), 16); };
+  const auto energy = [&] {
+    return celt_inner_prod_c(half.data(), half.data(), 16);
+  };
   const float initial = energy();
   celt_balance_shared_onset(half.data(), 16);
   if (std::abs(energy() - initial) > 1e-6f || half[1] / half[8] != -.25f)
