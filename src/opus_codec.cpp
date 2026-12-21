@@ -5889,6 +5889,8 @@ struct mono_fold_plan {
   int edge_width = 0;
   float upper_power = 0;
   std::span<const celt_glog> energy_error{};
+  unsigned rising_peaks = 0;
+  float folded_power = 0.f;
 };
 
 struct celt_lowband_plan {
@@ -6941,6 +6943,8 @@ static auto balance_pvq_pairs(const celt_norm* x, int* packed, int n, int blocks
   return move_pvq_unit(packed, n, k, donor, receiver, index);
 }
 
+[[nodiscard]] static auto celt_refine_rising_shape(band_ctx& ctx, const float* x, int* packed, int n, int k, opus_uint32 index) -> opus_uint32;
+
 static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
   const bool rotate = 2 * K < N && ctx->spread != 0;
   if (rotate)
@@ -6957,6 +6961,8 @@ static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
     if (balanced != index)
       ctx->mono_plan->changed_mask |= 1u << ctx->i;
     index = balanced;
+  } else if (ctx->mono_plan && B == 4 && !rotate && (ctx->mono_plan->rising_peaks & (1u << ctx->i))) [[unlikely]] {
+    index = celt_refine_rising_shape(*ctx, X, iy.data(), N, K, index);
   }
   ec_enc_uint(ctx->ec, index, celt_pvq_v_entry(N, K));
 }
@@ -10154,6 +10160,63 @@ inline void celt_fold_attack::align(celt_norm* X, int N, const celt_ener* bandE,
   }
 }
 
+[[nodiscard]] OPUSCPP_COLD_NOINLINE static auto celt_refine_rising_shape(band_ctx& ctx, const float* x, int* packed, int n, int k, opus_uint32 index) -> opus_uint32 {
+  auto& plan = *ctx.mono_plan;
+  const int width = n / 4;
+  const float peak = ctx.bandE[ctx.i];
+  const float early = celt_inner_prod_c(x, x, 2 * width);
+  const float third = celt_inner_prod_c(x + 2 * width, x + 2 * width, width);
+  const float last = celt_inner_prod_c(x + 3 * width, x + 3 * width, width);
+  if (last <= 2.f * (early + third) || early * 4.f >= last)
+    return index;
+  float dot = 0, norm = 0, leading = 0;
+  int from = -1, to = -1;
+  for (int i = 0; i < n; ++i) {
+    const int count = packed[i] >> 1;
+    dot += x[i] * count;
+    norm += count * count;
+    if (i < 2 * width)
+      leading += count * count;
+  }
+  const float sum = early + third + last;
+  if (leading * sum <= early * norm)
+    return index;
+  float low = 0.f, high = 0.f;
+  for (int i = 0; i < 2 * width; ++i) {
+    const float gradient = norm * x[i] - dot * (packed[i] >> 1);
+    if (gradient < low) {
+      low = gradient;
+      from = i;
+    }
+  }
+  for (int i = 3 * width; i < n; ++i) {
+    const float gradient = norm * x[i] - dot * (packed[i] >> 1);
+    if (gradient > high) {
+      high = gradient;
+      to = i;
+    }
+  }
+  if (from < 0 || to < 0)
+    return index;
+  const int decrease = 2 * (packed[from] >> 1) - 1;
+  const float next_norm = norm - decrease + 2 * (packed[to] >> 1) + 1;
+  const float reduced = dot - x[from];
+  const float next_dot = reduced + x[to];
+  if (next_dot * next_dot * (norm - decrease) < reduced * reduced * next_norm)
+    return index;
+  const float target = std::sqrt(early / sum);
+  const float before = std::sqrt(leading / norm) - target;
+  const float after = std::sqrt((leading - decrease) / next_norm) - target;
+  const float cost = 2.f * (dot / std::sqrt(norm * sum) - next_dot / std::sqrt(next_norm * sum));
+  const float improvement = before * before - after * after - cost;
+  if (!(after >= 0.f && after < before && improvement > 0.f))
+    return index;
+  const auto trial = move_pvq_unit(packed, n, k, from, to, index);
+  if (trial != index && 4 * plan.folded_power >= improvement * peak * peak)
+    plan.changed_mask |= 1u << ctx.i;
+  return trial;
+}
+
 static int celt_fold_anchor(const int* pulses, int band, int LM) {
   while (band && pulses[band - 1] <= ((eband5ms[band] - eband5ms[band - 1]) << (LM + 3)))
     --band;
@@ -12422,10 +12485,22 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     energy_stage_coder = *enc;
     std::memcpy(energy_stage_buffer.data(), enc->buf, enc->storage);
     copy_n_items(X, static_cast<std::size_t>(N), X + N);
+    unsigned rising_peaks = 0;
+    if (!start && !shortBlocks && !silence && M >= 4) {
+      for (int i = 0; i < codedBands; ++i) {
+        if (tf_res[i] == -2 && bandLogE[i] >= energy_stage_old[i] + 2.f &&
+            (!i || bandE[i] > bandE[i - 1]) && (i + 1 == end || bandE[i] > bandE[i + 1]))
+          rising_peaks |= 1u << i;
+      }
+    }
+    const float folded_power = rising_peaks && codedBands < end
+      ? celt_inner_prod_c(bandE + codedBands, bandE + codedBands, end - codedBands) : 0.f;
     unsigned protect_mask = 0;
     for (int pass = 0;; ++pass) {
       mono_fold_plan plan{protect_mask};
       plan.energy_error = {error, static_cast<std::size_t>(end)};
+      plan.rising_peaks = rising_peaks & ~protect_mask;
+      plan.folded_power = folded_power;
       if (start == 0 && !shortBlocks && M > 1 && st->consec_transient >= 2) {
         plan.edge_width = M;
         for (int i = hybrid_first_band; i < end; ++i)
