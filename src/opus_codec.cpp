@@ -12494,7 +12494,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       }
     }
     const float folded_power = rising_peaks && codedBands < end
-      ? celt_inner_prod_c(bandE + codedBands, bandE + codedBands, end - codedBands) : 0.f;
+                                   ? celt_inner_prod_c(bandE + codedBands, bandE + codedBands, end - codedBands)
+                                   : 0.f;
     unsigned protect_mask = 0;
     for (int pass = 0;; ++pass) {
       mono_fold_plan plan{protect_mask};
