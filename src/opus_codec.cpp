@@ -9247,6 +9247,50 @@ struct IntraAdjPairInput {
 
 static float quant_coarse_energy_rd(int start, int end, const celt_glog* eBands, celt_glog* oldEBands, opus_uint32 budget, celt_glog* error, ec_enc* enc, int C, int LM, int nbAvailableBytes, int force_intra, opus_val32* delayedIntra, int two_pass, int loss_rate, const bool* empty_channel, const int* fine_quant, std::span<std::byte, 1275> intra_bytes, bool allow_coarse_rd, const IntraAdjPairInput* adj_pair = nullptr);
 
+OPUSCPP_COLD_NOINLINE static bool celt_separate_attack(const celt_intensity_split& split, int lm, int coded, int end, const int* bits, int intensity) noexcept;
+
+OPUSCPP_COLD_NOINLINE static void celt_fund_stereo_rise(const celt_norm* x, const celt_ener* energy, const celt_glog* level, const celt_glog* old, int* offsets, int start, int end, int intensity, int lm) noexcept {
+  constexpr int stride = celt_default_nb_ebands;
+  int peak = -1, rising = 0;
+  float loudest = 0.f;
+  for (int i = start; i < end; ++i) {
+    const float now = std::abs(level[i] - level[stride + i]);
+    if (now >= 1.f || std::abs(old[i] - old[stride + i]) <= now + 2.f || level[i] <= old[i] || level[stride + i] <= old[stride + i])
+      continue;
+    ++rising;
+    const float shared = std::min(energy[i], energy[stride + i]);
+    if (!offsets[i] && shared > loudest) {
+      peak = i;
+      loudest = shared;
+    }
+  }
+  if (peak < 0 || 2 * rising <= end - start)
+    return;
+  int donor = -1;
+  const int width = eband5ms[peak + 1] - eband5ms[peak];
+  float limit = .25f * loudest;
+  for (int i = start; i < end; ++i) {
+    if (offsets[i] != 1 || eband5ms[i + 1] - eband5ms[i] != width)
+      continue;
+    const float strong = std::max(energy[i], energy[stride + i]);
+    if (strong < limit) {
+      donor = i;
+      limit = strong;
+    }
+  }
+  if (donor < 0)
+    return;
+  const auto* left = x + (eband5ms[peak] << lm);
+  if (std::abs(celt_inner_prod_c(left, left + (celt_short_mdct_size << lm), width << lm)) > .5f)
+    return;
+  int last = end;
+  while (last > intensity && !offsets[last - 1])
+    --last;
+  if (lm >= 2 && last >= intensity + 2 && celt_separate_attack({x, energy, 0, nullptr, {}}, lm, last, end, nullptr, intensity))
+    return;
+  std::swap(offsets[donor], offsets[peak]);
+}
+
 OPUSCPP_COLD_NOINLINE static void celt_balance_intensity_pair(const celt_norm* spectrum, const celt_ener* energy, int* offsets,
                                                               int intensity, int end, int LM, int N) noexcept {
   const auto* right = energy + celt_default_nb_ebands;
@@ -11400,6 +11444,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                          celt_fund_fold_edge(X, bandE, offsets.data(), end, LM);
   const int input_spread = fund_edge ? 0 : !hybrid && !silence ? celt_input_spreading_decision(X, start, end, spectral_channels, N, LM, input_spread_counts)
                                                                : 2;
+  if (shared_stereo && isTransient && tot_boost > 0)
+    celt_fund_stereo_rise(X, bandE, bandLogE, oldBandE, offsets.data(), start, end, analyzed_intensity, LM);
   if (shared_stereo && !isTransient && input_spread == 1)
     celt_balance_intensity_pair(X, bandE, offsets.data(), analyzed_intensity, end, LM, N);
   bool upper_attack = false, defer_upper_energy = false;
@@ -16370,7 +16416,7 @@ OPUSCPP_COLD_NOINLINE static bool celt_separate_attack(const celt_intensity_spli
   float weaker = std::numeric_limits<float>::max();
   for (int i = first; i < coded; ++i) {
     const int width = eband5ms[i + 1] - eband5ms[i];
-    if (bits[i] <= (width << (lm + 3)) || split.tf_res[i] > lm - 2)
+    if (bits && (bits[i] <= (width << (lm + 3)) || split.tf_res[i] > lm - 2))
       return false;
     const float left = split.energy[i], right = split.energy[celt_default_nb_ebands + i];
     if (!(2.f * std::min(left, right) > std::max(left, right)))
