@@ -8718,65 +8718,16 @@ static void compute_mdcts(int shortBlocks, celt_sig* in, celt_sig* out, int C, i
   }
 }
 
-static double l1_metric(const celt_norm* tmp, int N, int LM, opus_val16 bias, const celt_norm* side = nullptr, opus_val32 L1 = 0, opus_val32 side_L1 = 0) {
-  if (side == nullptr) {
-    for (int i = 0; i < N; ++i)
-      L1 += std::fabs(tmp[i]);
-    L1 += LM * bias * L1;
-    return L1;
+static std::array<float, 4> celt_absolute_sums(const std::array<const celt_norm*, 4>& chains, int N) noexcept {
+  const auto [a, b, c, d] = chains;
+  float sum_a = 0.f, sum_b = 0.f, sum_c = 0.f, sum_d = 0.f;
+  for (int j = 0; j < N; ++j) {
+    sum_a += std::fabs(a[j]);
+    sum_b += std::fabs(b[j]);
+    sum_c += std::fabs(c[j]);
+    sum_d += std::fabs(d[j]);
   }
-  for (int i = 0; i < N; ++i) {
-    L1 += std::fabs(tmp[i]);
-    side_L1 += std::fabs(side[i]);
-  }
-  L1 += LM * bias * L1;
-  side_L1 += LM * bias * side_L1;
-  return L1 == 0 || side_L1 == 0 ? static_cast<double>(L1) + side_L1 : static_cast<double>(L1) * side_L1;
-}
-
-static inline std::array<opus_val32, 2> haar_pair(celt_norm* output, const celt_norm* input, int first_index, int second_index) {
-  const opus_val32 first = .70710678f * input[first_index];
-  const opus_val32 second = .70710678f * input[second_index];
-  const opus_val32 sum = first + second;
-  const opus_val32 difference = first - second;
-  output[first_index] = sum;
-  output[second_index] = difference;
-  return {sum, difference};
-}
-
-static double haar_l1_metric(celt_norm* output, const celt_norm* input, int N0, int stride, int LM, opus_val16 bias,
-                             celt_norm* side_output = nullptr, const celt_norm* side_input = nullptr) {
-  opus_val32 L1 = 0, side_L1 = 0;
-  const int pairs = N0 >> 1;
-  const int summed = stride == 1 ? 2 * pairs : 0;
-  if (stride == 1) {
-    for (int pair = 0; pair < pairs; ++pair) {
-      const int base = 2 * pair;
-      const auto [sum, difference] = haar_pair(output, input, base, base + 1);
-      L1 += std::fabs(sum);
-      L1 += std::fabs(difference);
-      if (side_input != nullptr) {
-        const auto [side_sum, side_difference] = haar_pair(side_output, side_input, base, base + 1);
-        side_L1 += std::fabs(side_sum);
-        side_L1 += std::fabs(side_difference);
-      }
-    }
-  } else {
-    for (int pair = 0; pair < pairs; ++pair) {
-      const int base = 2 * stride * pair;
-      for (int offset = 0; offset < stride; ++offset) {
-        haar_pair(output, input, base + offset, base + stride + offset);
-        if (side_input != nullptr)
-          haar_pair(side_output, side_input, base + offset, base + stride + offset);
-      }
-    }
-  }
-  for (int index = 2 * pairs * stride; index < N0 * stride; ++index) {
-    output[index] = input[index];
-    if (side_input != nullptr)
-      side_output[index] = side_input[index];
-  }
-  return l1_metric(output + summed, N0 * stride - summed, LM, bias, side_input != nullptr ? side_output + summed : nullptr, L1, side_L1);
+  return {sum_a, sum_b, sum_c, sum_d};
 }
 
 static inline bool celt_sustained_peak(const celt_ener* energy, const celt_glog* previous, int band, int i) noexcept {
@@ -8836,7 +8787,8 @@ static bool celt_pair_late_attack(const CeltEncoderInternal& encoder, const celt
 static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X, int N0, int LM, opus_val16 tf_estimate, int tf_chan, int coupled_end, const celt_ener* bandE, int intensity_start) {
   const opus_val16 bias = .04f * std::max(-.25f, .5f - tf_estimate);
   std::array<int, celt_default_nb_ebands> path0, path1;
-  std::array<celt_norm, celt_max_band_samples> tmp, tmp_1, tmp_side, tmp_side_1;
+  std::array<std::array<std::array<celt_norm, celt_max_band_samples>, 2>, 5> basis;
+  auto& [tmp, tmp_side] = basis[0];
   std::array<std::array<double, 4>, celt_default_nb_ebands> legal_cost;
   struct basis_plan {
     std::array<signed char, 4> state_level;
@@ -8864,9 +8816,7 @@ static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X
   const int legal_states = isTransient ? 4 : 2;
   int tf_select = 0;
   for (int i = 0; i < len; i++) {
-    int k, N;
-    double L1;
-    N = (eband5ms[i + 1] - eband5ms[i]) << LM;
+    const int N = (eband5ms[i + 1] - eband5ms[i]) << LM;
     const bool coupled = i < coupled_end;
     const auto& [state_level, legal_levels, last_legal_level] =
         plans[LM][2 * isTransient + ((N >> LM) & 1)];
@@ -8901,23 +8851,49 @@ static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X
         tmp[j] = first * left[j] + second * right[j];
     } else
       copy_n_items(left + tf_chan * N0, static_cast<std::size_t>(N), tmp.data());
-    L1 = l1_metric(tmp.data(), N, isTransient ? LM : 0, bias, coupled ? tmp_side.data() : nullptr);
-    record_legal_cost(0, L1);
-    if (isTransient && (legal_levels & 1u) != 0) {
-      L1 = haar_l1_metric(tmp_1.data(), tmp.data(), N >> LM, 1 << LM, LM + 1, bias, tmp_side_1.data(), coupled ? tmp_side.data() : nullptr);
-      record_legal_cost(-1, L1);
-    }
-    const int haar_levels = last_legal_level;
-    for (k = 0; k < haar_levels; k++) {
-      const int B = isTransient ? (LM - k - 1) : k + 1;
-      if ((legal_levels & (1u << (k + 2))) != 0) {
-        L1 = haar_l1_metric(tmp.data(), tmp.data(), N >> k, 1 << k, B, bias, tmp_side.data(), coupled ? tmp_side.data() : nullptr);
-        record_legal_cost(k + 1, L1);
-      } else {
-        haar1(tmp.data(), N >> k, 1 << k);
-        if (coupled)
-          haar1(tmp_side.data(), N >> k, 1 << k);
+    const int channels = 1 + coupled;
+    std::array<int, 5> levels{};
+    int slots = 1;
+    const auto transform = [&](int source, int level, int first, int last) {
+      for (int channel = 0; channel < channels; ++channel) {
+        auto* out = basis[slots][channel].data();
+        copy_n_items(basis[source][channel].data(), static_cast<std::size_t>(N), out);
+        for (int k = first; k < last; ++k)
+          haar1(out, N >> k, 1 << k);
       }
+      levels[slots++] = level;
+    };
+    if (isTransient && (legal_levels & 1u) != 0)
+      transform(0, -1, LM, LM + 1);
+    for (int level = 1, source = 0; level <= last_legal_level; ++level)
+      if ((legal_levels & (1u << (level + 1))) != 0) {
+        transform(source, level, levels[source], level);
+        source = slots - 1;
+      }
+    std::array<std::array<float, 4>, 3> sums;
+    for (int chain = 0; chain < slots * channels; chain += 4) {
+      std::array<const celt_norm*, 4> chains;
+      for (int j = 0; j < 4; ++j) {
+        const int at = std::min(chain + j, slots * channels - 1);
+        chains[j] = basis[at / channels][at % channels].data();
+      }
+      sums[chain / 4] = celt_absolute_sums(chains, N);
+    }
+    for (int slot = 0; slot < slots; ++slot) {
+      const int level = levels[slot];
+      const int blocks = level < 0 ? LM + 1 : isTransient ? LM - level
+                                                          : level;
+      const auto metric = [&](int channel) {
+        float sum = sums[(slot * channels + channel) / 4][(slot * channels + channel) % 4];
+        sum += blocks * bias * sum;
+        return sum;
+      };
+      double L1 = metric(0);
+      if (coupled) {
+        const float side = metric(1);
+        L1 = L1 == 0 || side == 0 ? L1 + side : L1 * side;
+      }
+      record_legal_cost(level, L1);
     }
   }
   {
@@ -15403,6 +15379,8 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     bits1[band] = bits1j;
   }
   opus_int32 psum = celt_interpolate_allocation(start, end, alloc_floor, total, cap, thresh.data(), bits1.data(), bits2.data(), bits);
+  std::array<std::array<float, 9>, celt_default_nb_ebands> amplitude_losses;
+  bool amplitude_known = false;
   int codedBands = end;
   for (;; --codedBands) {
     const int band = codedBands - 1;
@@ -15428,6 +15406,11 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
         if (tail && split && keep && codedBands > start + 2) {
           if (!tail->ready)
             celt_prepare_tail(*tail, *split, start, end, C, LM);
+          if (!amplitude_known) {
+            amplitude_known = true;
+            for (int i = start; i < end; ++i)
+              amplitude_losses[i].fill(-1.f);
+          }
           const auto band_loss = [&](int i, int shape_q3, int fine, int right_edge) {
             const auto& p = tail->bands[i];
             const int shape_channels = C == 2 && i < right_edge ? 2 : 1;
@@ -15443,9 +15426,12 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
               const auto delta = std::exp2(std::clamp(requantised - residual, -8.f, 8.f)) - 1.f;
               return delta * delta;
             };
-            auto amplitude_loss = p.left_fraction * gain_loss(coarse_error[i]);
-            if (C == 2)
-              amplitude_loss += (1.f - p.left_fraction) * gain_loss(coarse_error[celt_default_nb_ebands + i]);
+            auto& amplitude_loss = amplitude_losses[i][fine];
+            if (amplitude_loss < 0.f) {
+              amplitude_loss = p.left_fraction * gain_loss(coarse_error[i]);
+              if (C == 2)
+                amplitude_loss += (1.f - p.left_fraction) * gain_loss(coarse_error[celt_default_nb_ebands + i]);
+            }
             return p.weight * (direction_loss + amplitude_loss);
           };
           const auto loss = [&](int cut, int active, int distributed, int remaining) {
