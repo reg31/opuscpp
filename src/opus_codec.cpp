@@ -44,6 +44,101 @@
 #endif
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+template <class T, int N> struct lanes_type {
+  using type [[gnu::vector_size(N * sizeof(T))]] = T;
+};
+template <class T, int N> using Lanes = typename lanes_type<T, N>::type;
+
+template <int... I, class V> static inline V lanes_pick(V a, V b) noexcept {
+  return __builtin_shufflevector(a, b, I...);
+}
+#else
+template <class T, int N> struct Lanes {
+  T lane[N];
+  T& operator[](int i) noexcept {
+    return lane[i];
+  }
+  T operator[](int i) const noexcept {
+    return lane[i];
+  }
+  static Lanes map(const auto& f) noexcept {
+    Lanes r;
+    for (int i = 0; i < N; ++i)
+      r[i] = static_cast<T>(f(i));
+    return r;
+  }
+  friend Lanes operator+(Lanes a, Lanes b) noexcept {
+    return map([&](int i) {
+      return a[i] + b[i];
+    });
+  }
+  friend Lanes operator-(Lanes a, Lanes b) noexcept {
+    return map([&](int i) {
+      return a[i] - b[i];
+    });
+  }
+  friend Lanes operator*(Lanes a, Lanes b) noexcept {
+    return map([&](int i) {
+      return a[i] * b[i];
+    });
+  }
+  friend Lanes operator*(T a, Lanes b) noexcept {
+    return map([&](int i) {
+      return a * b[i];
+    });
+  }
+  friend Lanes operator*(Lanes a, T b) noexcept {
+    return b * a;
+  }
+  Lanes operator-() const noexcept {
+    return map([&](int i) {
+      return -lane[i];
+    });
+  }
+};
+
+template <int... I, class V> static inline V lanes_pick(V a, V b) noexcept {
+  constexpr int count = sizeof...(I);
+  return V{(I < count ? a[I] : b[I - count])...};
+}
+#endif
+
+template <class V, class T> static inline V lanes_load(const T* data) noexcept {
+  V v;
+  std::memcpy(&v, data, sizeof(v));
+  return v;
+}
+
+template <class V, class T> static inline void lanes_store(T* data, V v) noexcept {
+  std::memcpy(data, &v, sizeof(v));
+}
+
+template <int First, int Step, class V> static inline V lanes_stride(V a, V b) noexcept {
+  return [&]<int... I>(std::integer_sequence<int, I...>) {
+    return lanes_pick<(First + Step * I)...>(a, b);
+  }(std::make_integer_sequence<int, sizeof(V) / sizeof(a[0])>{});
+}
+
+template <class V> static inline V lanes_reverse(V v) noexcept {
+  return lanes_stride<sizeof(V) / sizeof(v[0]) - 1, -1>(v, v);
+}
+
+template <class V, class T> static inline void lanes_store_pairs(T* data, V even, V odd) noexcept {
+  constexpr int count = sizeof(V) / sizeof(T);
+  [&]<int... I>(std::integer_sequence<int, I...>) {
+    lanes_store(data, lanes_pick<(I / 2 + I % 2 * count)...>(even, odd));
+    lanes_store(data + count, lanes_pick<((I + count) / 2 + I % 2 * count)...>(even, odd));
+  }(std::make_integer_sequence<int, count>{});
+}
+
+using float4 = Lanes<float, 4>;
+#if defined(OPUSCPP_SIMD_AVX2)
+using mdct_vec = Lanes<float, 8>;
+#else
+using mdct_vec = float4;
+#endif
+
 using opus_int8 = std::int8_t;
 using opus_uint8 = std::uint8_t;
 using opus_uint16 = std::uint16_t;
@@ -1007,15 +1102,13 @@ struct celt_generated_tables {
   std::array<celt_coef, 1800> mdct_trig;
   std::array<celt_coef, 120> window;
   std::array<celt_coef, 120> comb_fade, comb_fade_complement;
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
   std::array<std::array<float, 120>, 2> pitch_twiddles;
-#endif
 };
 static celt_generated_tables celt_tables;
 
 static void clt_mdct_forward_c(float* in, float* out, int shift, int stride, float* scratch);
 static void clt_mdct_forward_energy_prefix(float*, float*, float*, float*, int);
-static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift, int stride, int live_bins);
+static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift, int stride);
 
 [[nodiscard]] static constexpr int ref_opus_packet_get_bandwidth(const unsigned char* data);
 struct celt_peak_result {
@@ -10862,7 +10955,7 @@ OPUSCPP_COLD_NOINLINE static auto celt_attack_width(celt_norm* x, const celt_glo
       auto* out = time[c].data();
       if (b)
         std::copy_n(out + slot, half, out);
-      clt_mdct_backward_c(x + c * n + b, out, nullptr, celt_max_lm, m, -1);
+      clt_mdct_backward_c(x + c * n + b, out, nullptr, celt_max_lm, m);
     }
     for (int i = 0; i < slot; ++i) {
       left = time[0][i] + celt_preemphasis[0] * left;
@@ -13188,15 +13281,13 @@ static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* ol
   const int shift = isTransient ? celt_max_lm : celt_max_lm - LM;
   auto* freq1 = X + N;
   const int bound = C == 2 ? denormalise_bands<2>({X, freq1}, {oldBandE, oldBandE + celt_default_nb_ebands}, start, effEnd, M, downsample, silence) : denormalise_bands<1>({X}, {oldBandE}, start, effEnd, M, downsample, silence);
-  if (C > CC) {
-    for (int i = 0; i < bound; i++) {
-      X[i] = (((.5f * (X[i]))) + ((.5f * (freq1[i]))));
-    }
-  }
+  if (C > CC)
+    for (int i = 0; i < bound; i++)
+      X[i] = .5f * X[i] + .5f * freq1[i];
   for (int c = 0; c < std::min(C, CC); ++c) {
     for (int b = 0; b < B; b++) {
       clt_mdct_backward_c(&X[c * N + b], out_syn[c] + celt_short_mdct_size * b, C < CC ? out_syn[1] + celt_short_mdct_size * b : nullptr,
-                          shift, B, bound);
+                          shift, B);
     }
   }
 }
@@ -13820,12 +13911,10 @@ static bool fill_celt_tables(celt_generated_tables& tables) noexcept {
       const double phase = -2.0 * pi * static_cast<double>(index) / 480.0;
       tables.fft_twiddles[index] = {static_cast<float>(celt_cosine(phase)), static_cast<float>(celt_sine(phase))};
     }
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
     for (std::size_t k = 0; k < tables.pitch_twiddles[0].size(); ++k) {
       tables.pitch_twiddles[0][k] = tables.fft_twiddles[2 * k].r;
       tables.pitch_twiddles[1][k] = tables.fft_twiddles[2 * k].i;
     }
-#endif
     std::size_t offset = 0;
     for (int size = celt_mdct_size; size >= 240; size >>= 1) {
       for (int index = 0; index < size / 2; ++index) {
@@ -13845,415 +13934,128 @@ static bool fill_celt_tables(celt_generated_tables& tables) noexcept {
   return default_environment && restored;
 }
 
-#if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
-using fft_vec = __m256;
-
-static inline auto fft_load(const float* data) -> fft_vec {
-  return _mm256_loadu_ps(data);
+template <bool Fused> static inline auto lanes_mul_add(auto a, auto b, auto sum) noexcept {
+  if constexpr (Fused)
+    return sum + a * b;
+  const auto product = a * b;
+  return sum + product;
 }
 
-static inline auto fft_reverse(fft_vec values) -> fft_vec {
-  return _mm256_permutevar8x32_ps(values, _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0));
+template <bool Fused> static inline auto lanes_mul_add(auto a, auto b, auto c, auto d) noexcept {
+  if constexpr (Fused)
+    return a * b + c * d;
+  const auto first = a * b, second = c * d;
+  return first + second;
 }
 
-static inline void fft_store_interleaved(float* dst, fft_vec even, fft_vec odd) {
-  const auto lo = _mm256_unpacklo_ps(even, odd);
-  const auto hi = _mm256_unpackhi_ps(even, odd);
-  _mm256_storeu_ps(dst, _mm256_permute2f128_ps(lo, hi, 0x20));
-  _mm256_storeu_ps(dst + 8, _mm256_permute2f128_ps(lo, hi, 0x31));
-}
-
-struct fft_transposed_rows {
-  fft_vec lanes[4];
+struct fft_lanes {
+  float4 r, i;
+  friend fft_lanes operator+(fft_lanes a, fft_lanes b) noexcept {
+    return {a.r + b.r, a.i + b.i};
+  }
+  friend fft_lanes operator-(fft_lanes a, fft_lanes b) noexcept {
+    return {a.r - b.r, a.i - b.i};
+  }
+  [[nodiscard]] fft_lanes turned() const noexcept {
+    return {i, -r};
+  }
 };
 
-static inline fft_transposed_rows fft_transpose4(fft_vec a, fft_vec b, fft_vec c, fft_vec d) {
-  const auto ab_low = _mm256_unpacklo_ps(a, b), cd_low = _mm256_unpacklo_ps(c, d);
-  const auto ab_high = _mm256_unpackhi_ps(a, b), cd_high = _mm256_unpackhi_ps(c, d);
-  return {{_mm256_shuffle_ps(ab_low, cd_low, 0x44), _mm256_shuffle_ps(ab_low, cd_low, 0xee),
-           _mm256_shuffle_ps(ab_high, cd_high, 0x44), _mm256_shuffle_ps(ab_high, cd_high, 0xee)}};
-}
-#elif defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
-using fft_vec = float32x4_t;
-
-static inline auto fft_load(const float* data) -> fft_vec {
-  return vld1q_f32(data);
+template <int N> static inline void unrolled(const auto& body) noexcept {
+  [&]<int... I>(std::integer_sequence<int, I...>) {
+    (body(I), ...);
+  }(std::make_integer_sequence<int, N>{});
 }
 
-static inline auto fft_reverse(fft_vec values) -> fft_vec {
-  const auto swapped = vrev64q_f32(values);
-  return vextq_f32(swapped, swapped, 2);
-}
-
-static inline void fft_store_interleaved(float* dst, fft_vec even, fft_vec odd) {
-  vst2q_f32(dst, (float32x4x2_t{{even, odd}}));
-}
-#endif
-
-struct fft_stage_planes {
-  const float* real;
-  const float* imag;
-  float* out_real;
-  float* out_imag;
-  int input_stride;
-  int output_stride;
-};
-
-static void fft_three_lanes(const fft_stage_planes& planes, kiss_twiddle_cpx first, kiss_twiddle_cpx second) {
-  constexpr float s3 = 0.8660254037844386f;
-#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
-  const auto step = planes.input_stride;
-  const auto r0 = vld1q_f32(planes.real), r1 = vld1q_f32(planes.real + step), r2 = vld1q_f32(planes.real + 2 * step);
-  const auto i0 = vld1q_f32(planes.imag), i1 = vld1q_f32(planes.imag + step), i2 = vld1q_f32(planes.imag + 2 * step);
-  const auto sum_r = r1 + r2, sum_i = i1 + i2;
-  const auto dif_r = (r1 - r2) * s3, dif_i = (i1 - i2) * s3;
-  const auto mid_r = r0 - .5f * sum_r, mid_i = i0 - .5f * sum_i;
-  const auto store = [&](int digit, float32x4_t r, float32x4_t i, kiss_twiddle_cpx phase) {
-    const auto offset = digit * planes.output_stride;
-    vst1q_f32(planes.out_real + offset, r * phase.r - i * phase.i);
-    vst1q_f32(planes.out_imag + offset, r * phase.i + i * phase.r);
-  };
-  vst1q_f32(planes.out_real, r0 + sum_r);
-  vst1q_f32(planes.out_imag, i0 + sum_i);
-  store(1, mid_r + dif_i, mid_i - dif_r, first);
-  store(2, mid_r - dif_i, mid_i + dif_r, second);
-#else
-  float real[3][4], imag[3][4];
-  for (int lane = 0; lane < 4; ++lane) {
-    const int step = planes.input_stride;
-    const auto r0 = planes.real[lane], r1 = planes.real[step + lane], r2 = planes.real[2 * step + lane];
-    const auto i0 = planes.imag[lane], i1 = planes.imag[step + lane], i2 = planes.imag[2 * step + lane];
-    const float sum_r = r1 + r2, sum_i = i1 + i2;
-    const float dif_r = (r1 - r2) * s3, dif_i = (i1 - i2) * s3;
-    const float mid_r = r0 - .5f * sum_r, mid_i = i0 - .5f * sum_i;
-    real[0][lane] = r0 + sum_r;
-    imag[0][lane] = i0 + sum_i;
-    real[1][lane] = mid_r + dif_i;
-    imag[1][lane] = mid_i - dif_r;
-    real[2][lane] = mid_r - dif_i;
-    imag[2][lane] = mid_i + dif_r;
-  }
-  std::ranges::copy(real[0], planes.out_real);
-  std::ranges::copy(imag[0], planes.out_imag);
-  const kiss_twiddle_cpx weights[]{first, second};
-  for (int digit = 1; digit < 3; ++digit) {
-    const auto phase = weights[digit - 1];
-    const int offset = digit * planes.output_stride;
-    for (int lane = 0; lane < 4; ++lane) {
-      const auto r = real[digit][lane], i = imag[digit][lane];
-      planes.out_real[offset + lane] = r * phase.r - i * phase.i;
-      planes.out_imag[offset + lane] = r * phase.i + i * phase.r;
-    }
-  }
-#endif
-}
-
-static void fft_five_lanes(const fft_stage_planes& planes) {
-  constexpr float c1 = 0.30901699437494745f, s1 = 0.9510565162951535f, c2 = -0.8090169943749475f, s2 = 0.5877852522924731f;
-  float out_r[5][4], out_i[5][4];
-  for (int lane = 0; lane < 4; ++lane) {
-    const auto r = [&](int k) {
-      return planes.real[k * planes.input_stride + lane];
-    };
-    const auto i = [&](int k) {
-      return planes.imag[k * planes.input_stride + lane];
-    };
-    const float s14r = r(1) + r(4), s14i = i(1) + i(4), d14r = r(1) - r(4), d14i = i(1) - i(4);
-    const float s23r = r(2) + r(3), s23i = i(2) + i(3), d23r = r(2) - r(3), d23i = i(2) - i(3);
-    out_r[0][lane] = r(0) + s14r + s23r;
-    out_i[0][lane] = i(0) + s14i + s23i;
-    const float e1r = r(0) + c1 * s14r + c2 * s23r, e1i = i(0) + c1 * s14i + c2 * s23i;
-    const float f1r = s1 * d14r + s2 * d23r, f1i = s1 * d14i + s2 * d23i;
-    const float e2r = r(0) + c2 * s14r + c1 * s23r, e2i = i(0) + c2 * s14i + c1 * s23i;
-    const float f2r = s2 * d14r - s1 * d23r, f2i = s2 * d14i - s1 * d23i;
-    out_r[1][lane] = e1r + f1i;
-    out_i[1][lane] = e1i - f1r;
-    out_r[4][lane] = e1r - f1i;
-    out_i[4][lane] = e1i + f1r;
-    out_r[2][lane] = e2r + f2i;
-    out_i[2][lane] = e2i - f2r;
-    out_r[3][lane] = e2r - f2i;
-    out_i[3][lane] = e2i + f2r;
-  }
-  for (int digit = 0; digit < 5; ++digit) {
-    std::ranges::copy(out_r[digit], planes.out_real + digit * planes.output_stride);
-    std::ranges::copy(out_i[digit], planes.out_imag + digit * planes.output_stride);
-  }
-}
-
-template <int R, int L, bool LP, unsigned ZeroLegs = 0>
-static inline void fft_block(const float* x, float* y, int total, int xi, int xs, int yi, int ys, int ysu,
-                             const kiss_twiddle_cpx* tw, int p, int ts, kiss_twiddle_cpx zeros = {}) {
-  static_assert(R == 2 || R == 4);
-  float xr[R][L], xm[R][L];
-  for (int j = 0; j < R; ++j) {
-    if ((ZeroLegs & (1u << j)) != 0) {
-      std::fill_n(xr[j], L, zeros.r);
-      std::fill_n(xm[j], L, zeros.i);
-    } else {
-      std::copy_n(x + xi + j * xs, L, xr[j]);
-      std::copy_n(x + total + xi + j * xs, L, xm[j]);
-    }
-  }
-  float cr[R][L], ci[R][L];
-  for (int u = 0; u < L; ++u) {
-    const auto ar = [&](int k) {
-      return xr[k][u];
-    };
-    const auto ai = [&](int k) {
-      return xm[k][u];
-    };
-    if constexpr (R == 2) {
-      cr[0][u] = ar(0) + ar(1);
-      ci[0][u] = ai(0) + ai(1);
-      cr[1][u] = ar(0) - ar(1);
-      ci[1][u] = ai(0) - ai(1);
-    } else {
-      const float t0r = ar(0) + ar(2), t0i = ai(0) + ai(2), t1r = ar(0) - ar(2), t1i = ai(0) - ai(2);
-      const float t2r = ar(1) + ar(3), t2i = ai(1) + ai(3), t3r = ar(1) - ar(3), t3i = ai(1) - ai(3);
-      cr[0][u] = t0r + t2r;
-      ci[0][u] = t0i + t2i;
-      cr[2][u] = t0r - t2r;
-      ci[2][u] = t0i - t2i;
-      cr[1][u] = t1r + t3i;
-      ci[1][u] = t1i - t3r;
-      cr[3][u] = t1r - t3i;
-      ci[3][u] = t1i + t3r;
-    }
-  }
-  float* const yr = y + yi;
-  float* const ym = y + total + yi;
-  for (int u = 0; u < L; ++u) {
-    yr[u * ysu] = cr[0][u];
-    ym[u * ysu] = ci[0][u];
-  }
-  for (int j = 1; j < R; ++j) {
-    for (int u = 0; u < L; ++u) {
-      const int offset = u * ysu + j * ys;
-      const auto phase = tw[(p + (LP ? u : 0)) * j * ts];
-      yr[offset] = cr[j][u] * phase.r - ci[j][u] * phase.i;
-      ym[offset] = cr[j][u] * phase.i + ci[j][u] * phase.r;
-    }
-  }
-}
-
-#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
-#define OPUSCPP_FFT_LANES 1
-[[nodiscard]] static inline bool fft_lanes_rounding() {
-  return std::fegetround() == FE_TONEAREST;
-}
-
-static bool fft_radix4_lanes(const float* x, float* y, int total, int p, int span,
-                             const kiss_twiddle_cpx* tw, int ts) {
-  const int xi = p, xs = span, yi = 4 * p;
-  const auto signless = vdupq_n_u32(0x7fffffff);
-  auto peak = vdupq_n_u32(0);
-  float32x4_t r[4], i[4];
-  for (int j = 0; j < 4; ++j) {
-    r[j] = vld1q_f32(x + xi + j * xs);
-    i[j] = vld1q_f32(x + total + xi + j * xs);
-    peak = vmaxq_u32(peak, vandq_u32(vreinterpretq_u32_f32(r[j]), signless));
-    peak = vmaxq_u32(peak, vandq_u32(vreinterpretq_u32_f32(i[j]), signless));
-  }
-  if (vmaxvq_u32(peak) > std::bit_cast<opus_uint32>(0x1p120f))
-    return false;
-  const auto r02 = r[0] + r[2], i02 = i[0] + i[2];
-  const auto r13 = r[1] + r[3], i13 = i[1] + i[3];
-  const auto dr02 = r[0] - r[2], di02 = i[0] - i[2];
-  const auto dr13 = r[1] - r[3], di13 = i[1] - i[3];
-  float32x4x4_t real{{r02 + r13, dr02 + di13, r02 - r13, dr02 - di13}};
-  float32x4x4_t imag{{i02 + i13, di02 - dr13, i02 - i13, di02 + dr13}};
-  for (int j = 1; j < 4; ++j) {
-    const int step = j * ts;
-    const auto* phases = tw + p * step;
-    const float32x4_t re{phases[0].r, phases[step].r, phases[2 * step].r, phases[3 * step].r};
-    const float32x4_t im{phases[0].i, phases[step].i, phases[2 * step].i, phases[3 * step].i};
-    const auto a = real.val[j], b = imag.val[j];
-    real.val[j] = a * re - b * im;
-    imag.val[j] = a * im + b * re;
-  }
-  vst4q_f32(y + yi, real);
-  vst4q_f32(y + total + yi, imag);
-  return true;
-}
-#elif defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-#define OPUSCPP_FFT_LANES 1
-[[nodiscard]] static constexpr bool fft_lanes_rounding() {
-  return true;
-}
-
-static bool fft_radix4_lanes(const float* x, float* y, int total, int p, int span,
-                             const kiss_twiddle_cpx* tw, int ts) {
-  const auto signless = _mm256_set1_epi32(0x7fffffff);
-  auto peak = _mm256_setzero_si256();
-  __m256 legs[4];
-  for (int j = 0; j < 4; ++j) {
-    const auto* column = x + p + j * span;
-    legs[j] = _mm256_set_m128(_mm_loadu_ps(column + total), _mm_loadu_ps(column));
-    peak = _mm256_max_epi32(peak, _mm256_and_si256(_mm256_castps_si256(legs[j]), signless));
-  }
-  if (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(peak, _mm256_set1_epi32(std::bit_cast<int>(0x1p120f))))))
-    return false;
-
-  const auto sum02 = _mm256_add_ps(legs[0], legs[2]);
-  const auto sum13 = _mm256_add_ps(legs[1], legs[3]);
-  const auto diff02 = _mm256_sub_ps(legs[0], legs[2]);
-  const auto diff13 = _mm256_sub_ps(legs[1], legs[3]);
-  const auto negate_imag = _mm256_set_m128(_mm_set1_ps(-0.0f), _mm_setzero_ps());
-  const auto rotate13 = _mm256_xor_ps(_mm256_permute2f128_ps(diff13, diff13, 0x01), negate_imag);
-  legs[0] = _mm256_add_ps(sum02, sum13);
-  legs[1] = _mm256_add_ps(diff02, rotate13);
-  legs[2] = _mm256_sub_ps(sum02, sum13);
-  legs[3] = _mm256_sub_ps(diff02, rotate13);
-
-  const auto negate_real = _mm256_set_m128(_mm_setzero_ps(), _mm_set1_ps(-0.0f));
-  for (int j = 1; j < 4; ++j) {
-    const int step = j * ts;
-    const auto* phases = tw + p * step;
-    const auto pairs = _mm256_castsi256_ps(_mm256_set_epi64x(std::bit_cast<std::int64_t>(phases[3 * step]),
-                                                             std::bit_cast<std::int64_t>(phases[2 * step]),
-                                                             std::bit_cast<std::int64_t>(phases[step]),
-                                                             std::bit_cast<std::int64_t>(phases[0])));
-    const auto low = _mm256_castps256_ps128(pairs), high = _mm256_extractf128_ps(pairs, 1);
-    const auto re = _mm_shuffle_ps(low, high, _MM_SHUFFLE(2, 0, 2, 0));
-    const auto im = _mm_shuffle_ps(low, high, _MM_SHUFFLE(3, 1, 3, 1));
-    const auto straight = _mm256_mul_ps(legs[j], _mm256_set_m128(re, re));
-    const auto crossed = _mm256_mul_ps(_mm256_permute2f128_ps(legs[j], legs[j], 0x01), _mm256_set_m128(im, im));
-    legs[j] = _mm256_add_ps(straight, _mm256_xor_ps(crossed, negate_real));
-  }
-
-  const auto rows = fft_transpose4(legs[0], legs[1], legs[2], legs[3]);
-  auto* output = y + 4 * p;
-  _mm256_storeu_ps(output, _mm256_permute2f128_ps(rows.lanes[0], rows.lanes[1], 0x20));
-  _mm256_storeu_ps(output + 8, _mm256_permute2f128_ps(rows.lanes[2], rows.lanes[3], 0x20));
-  _mm256_storeu_ps(output + total, _mm256_permute2f128_ps(rows.lanes[0], rows.lanes[1], 0x31));
-  _mm256_storeu_ps(output + total + 8, _mm256_permute2f128_ps(rows.lanes[2], rows.lanes[3], 0x31));
-  return true;
-}
-#endif
-
-template <int R>
-static void fft_stage(const float* x, float* y, int total, int m, int s, int ts) {
-  const auto* tw = celt_tables.fft_twiddles.data();
-  if constexpr (R == 4) {
-    if (s == 1) {
-      int p = 0;
-#if defined(OPUSCPP_FFT_LANES)
-      const bool nearest = fft_lanes_rounding();
-#endif
-      for (; p + 4 <= m; p += 4) {
-#if defined(OPUSCPP_FFT_LANES)
-        if (nearest && fft_radix4_lanes(x, y, total, p, m, tw, ts))
-          continue;
-#endif
-        fft_block<R, 4, true>(x, y, total, p, m, R * p, 1, R, tw, p, ts);
-      }
-      for (; p < m; ++p) {
-        fft_block<R, 1, false>(x, y, total, p, m, R * p, 1, 0, tw, p, ts);
-      }
-      return;
-    }
-  }
+template <int R, bool Fused> static inline std::array<fft_lanes, R> fft_butterfly(const float* x, int total, int stride) noexcept {
+  std::array<fft_lanes, R> z;
+  unrolled<R>([&](int j) {
+    z[j] = {lanes_load<float4>(x + j * stride), lanes_load<float4>(x + total + j * stride)};
+  });
   if constexpr (R == 2) {
-    for (int p = 0; p < m; ++p)
-      fft_block<2, 4, false>(x, y, total, 4 * p, 4 * m, 8 * p, 4, 1, tw, p, ts);
-  } else if constexpr (R == 5) {
-    for (int q = 0; q < s; q += 4)
-      fft_five_lanes({x + q, x + total + q, y + q, y + total + q, s, s});
+    return {z[0] + z[1], z[0] - z[1]};
+  } else if constexpr (R == 3) {
+    const auto sum = z[1] + z[2], dif = z[1] - z[2];
+    const fft_lanes mid{lanes_mul_add<Fused>(-.5f, sum.r, z[0].r), lanes_mul_add<Fused>(-.5f, sum.i, z[0].i)};
+    const auto turn = fft_lanes{dif.r * 0.8660254037844386f, dif.i * 0.8660254037844386f}.turned();
+    return {z[0] + sum, mid + turn, mid - turn};
+  } else if constexpr (R == 4) {
+    const auto even = z[0] + z[2], odd = z[1] + z[3], dif = z[0] - z[2], turn = (z[1] - z[3]).turned();
+    return {even + odd, dif + turn, even - odd, dif - turn};
   } else {
-    for (int p = 0; p < m; ++p) {
-      for (int q = 0; q < s; q += 4) {
-        if constexpr (R == 3) {
-          const int in = q + s * p;
-          const int out = q + s * R * p;
-          const fft_stage_planes planes{x + in, x + total + in, y + out, y + total + out, 5 * s, s};
-          fft_three_lanes(planes, tw[p * 32], tw[p * 64]);
-        } else {
-          fft_block<R, 4, false>(x, y, total, q + s * p, s * m, q + s * R * p, s, 1, tw, p, ts);
-        }
-      }
+    constexpr float c1 = 0.30901699437494745f, s1 = 0.9510565162951535f, c2 = -0.8090169943749475f, s2 = 0.5877852522924731f;
+    const auto s14 = z[1] + z[4], d14 = z[1] - z[4], s23 = z[2] + z[3], d23 = z[2] - z[3];
+    const auto mix = [&](float a, float b, float c, float d) {
+      const auto part = [&](float4 fft_lanes::* p) {
+        return lanes_mul_add<Fused>(b, s23.*p, lanes_mul_add<Fused>(a, s14.*p, z[0].*p));
+      };
+      const auto turn = [&](float4 fft_lanes::* p) {
+        return lanes_mul_add<Fused>(c, d14.*p, d, d23.*p);
+      };
+      return std::pair{fft_lanes{part(&fft_lanes::r), part(&fft_lanes::i)}, fft_lanes{turn(&fft_lanes::r), turn(&fft_lanes::i)}.turned()};
+    };
+    const auto [e1, f1] = mix(c1, c2, s1, s2);
+    const auto [e2, f2] = mix(c2, c1, s2, -s1);
+    return {z[0] + s14 + s23, e1 + f1, e2 + f2, e2 - f2, e1 - f1};
+  }
+}
+
+template <bool Fused, class V> static inline fft_lanes fft_rotate(fft_lanes a, V r, V i) noexcept {
+  return {lanes_mul_add<Fused>(a.r, r, -a.i, i), lanes_mul_add<Fused>(a.r, i, a.i, r)};
+}
+
+template <int R, bool Fused> static void fft_stage(const float* x, float* y, int total, int m, int s, int ts) {
+  const auto* tw = celt_tables.fft_twiddles.data();
+  for (int p = 0; p < m; ++p) {
+    for (int q = 0; q < s; q += 4) {
+      auto z = fft_butterfly<R, Fused>(x + q + s * p, total, s * m);
+      unrolled<R>([&](int j) {
+        if (R != 5 && j != 0)
+          z[j] = fft_rotate<Fused>(z[j], tw[p * j * ts].r, tw[p * j * ts].i);
+        lanes_store(y + q + s * (R * p + j), z[j].r);
+        lanes_store(y + total + q + s * (R * p + j), z[j].i);
+      });
     }
   }
+}
+
+template <bool Fused = true> static float* celt_fft(float* a, float* b, int shift) {
+  const int total = 480 >> shift, quarter = total / 4;
+  const auto* tw = celt_tables.fft_twiddles.data();
+  for (int block = 0; block < quarter; block += 4) {
+    const int p = std::min(block, quarter - 4);
+    auto z = fft_butterfly<4, Fused>(a + p, total, quarter);
+    unrolled<3>([&](int j) {
+      const int step = (j + 1) << shift;
+      const auto* w = tw + p * step;
+      z[j + 1] = fft_rotate<Fused>(z[j + 1], float4{w[0].r, w[step].r, w[2 * step].r, w[3 * step].r},
+                                   float4{w[0].i, w[step].i, w[2 * step].i, w[3 * step].i});
+    });
+    const auto store = [&](float* out, float4 c0, float4 c1, float4 c2, float4 c3) {
+      const auto low02 = lanes_pick<0, 4, 1, 5>(c0, c2), low13 = lanes_pick<0, 4, 1, 5>(c1, c3);
+      const auto high02 = lanes_pick<2, 6, 3, 7>(c0, c2), high13 = lanes_pick<2, 6, 3, 7>(c1, c3);
+      lanes_store_pairs(out, low02, low13);
+      lanes_store_pairs(out + 8, high02, high13);
+    };
+    store(b + 4 * p, z[0].r, z[1].r, z[2].r, z[3].r);
+    store(b + total + 4 * p, z[0].i, z[1].i, z[2].i, z[3].i);
+  }
+  std::swap(a, b);
+  if ((shift & 1) == 0) {
+    fft_stage<2, Fused>(a, b, total, total / 8, 4, 4 << shift);
+    std::swap(a, b);
+  }
+  if (shift < 2) {
+    fft_stage<4, Fused>(a, b, total, 15, 8 >> shift, 8);
+    std::swap(a, b);
+  }
+  fft_stage<3, Fused>(a, b, total, 5, 32 >> shift, 32);
+  fft_stage<5, Fused>(b, a, total, 1, 96 >> shift, 96);
+  return a;
 }
 
 [[nodiscard]] static float* fft_input(float* work, float* scratch, int shift) {
   return shift == 1 || shift == 2 ? scratch : work;
-}
-
-static void celt_fft_tail15(float* buffer, std::span<float, 120> scratch, const int total, const int stride) {
-  constexpr int width = 4;
-  const auto* twiddles = celt_tables.fft_twiddles.data();
-  auto* imaginary = buffer + total;
-  auto* real = scratch.data();
-  auto* imag = real + 60;
-  for (int column = 0; column < stride; column += width) {
-    for (int p = 0; p < 5; ++p) {
-      const int in = column + p * stride;
-      const int out = p * width;
-      fft_three_lanes({buffer + in, imaginary + in, real + out, imag + out, 5 * stride, 5 * width},
-                      twiddles[p * 32], twiddles[p * 64]);
-    }
-    for (int group = 0; group < 3; ++group) {
-      const int in = group * 5 * width;
-      const int out = column + group * stride;
-      fft_five_lanes({real + in, imag + in, buffer + out, imaginary + out, width, 3 * stride});
-    }
-  }
-}
-
-static void fft_first_radix4_sparse(const float* a, float* b, int live_bins) {
-  constexpr int total = 480;
-  constexpr int quarter = total / 4;
-  constexpr int lanes = 4;
-  const int begin = (live_bins + 1) / 2;
-  const int end = (2 * total + 1 - live_bins) / 2;
-  const kiss_twiddle_cpx zeros{a[begin], a[total + begin]};
-  const auto* twiddles = celt_tables.fft_twiddles.data();
-  const auto block = [&]<unsigned mask>(int p) {
-    fft_block<4, lanes, true, mask>(a, b, total, p, quarter, 4 * p, 1, 4, twiddles, p, 1, zeros);
-  };
-  for (int p = 0; p < quarter; p += lanes) {
-    const int last_leg = p + 3 * quarter;
-    const bool split_first = p < begin && begin < p + lanes;
-    const bool split_last = last_leg < end && end < last_leg + lanes;
-    if (split_first || split_last)
-      block.template operator()<0>(p);
-    else if (p >= begin) {
-      if (last_leg + lanes <= end)
-        block.template operator()<15>(p);
-      else
-        block.template operator()<7>(p);
-    } else if (last_leg + lanes <= end)
-      block.template operator()<14>(p);
-    else
-      block.template operator()<6>(p);
-  }
-}
-
-template <bool Held = false>
-static float* celt_fft(float* a, float* b, int shift, int live_bins = -1) {
-  const int total = 480 >> shift;
-  if (shift == 0 && live_bins >= 0 && live_bins <= 240)
-    fft_first_radix4_sparse(a, b, live_bins);
-  else
-    fft_stage<4>(a, b, total, total / 4, 1, 1 << shift);
-  std::swap(a, b);
-  if ((shift & 1) == 0) {
-    fft_stage<2>(a, b, total, total / 8, 4, 4 << shift);
-    std::swap(a, b);
-  }
-  if (shift < 2) {
-    fft_stage<4>(a, b, total, 15, 8 >> shift, 8);
-    std::swap(a, b);
-  }
-  const int tail_stride = 32 >> shift;
-  if constexpr (Held && FLT_EVAL_METHOD == 0) {
-    celt_fft_tail15(a, std::span<float, 120>{b, 120}, total, tail_stride);
-  } else {
-    fft_stage<3>(a, b, total, 5, tail_stride, 32);
-    fft_stage<5>(b, a, total, 1, 3 * tail_stride, 96);
-  }
-  return a;
 }
 
 static void clt_mdct_forward_c(float* in, float* out, int shift, int stride, float* scratch) {
@@ -14309,113 +14111,50 @@ static void clt_mdct_forward_energy_prefix(float* in, float* out, float* scratch
   zero_n_items(prefix + band, static_cast<std::size_t>(celt_default_nb_ebands - band));
 }
 
-static void clt_mdct_backward_transform(const float* in, float* out, int shift, int stride, float* scratch, int live_bins = -1) {
+static void clt_mdct_backward_transform(const float* in, float* out, int shift, int stride, float* scratch) {
   const int N = celt_mdct_size >> shift, N2 = N >> 1, N4 = N >> 2;
   const float* trig = celt_tables.mdct_trig.data() + (celt_mdct_size - N);
   float* work = out + (celt_default_overlap >> 1);
   float* first = fft_input(work, scratch, shift);
-  const auto prerotate = [&](int begin, int end) {
-    for (int i = begin; i < end; ++i) {
+  constexpr int lanes = sizeof(mdct_vec) / sizeof(float);
+  const auto load = [](const float* p) {
+    return lanes_load<mdct_vec>(p);
+  };
+  const auto each_block = [&](const auto& body) {
+    for (int i = 0; i < N4 / 2; i += lanes) {
+      const int front = std::min(i, N4 / 2 - lanes);
+      body(front, N4 - front - lanes);
+    }
+  };
+  if (stride == 1) {
+    each_block([&](int front, int back) {
+      const auto a = load(in + 2 * front), b = load(in + 2 * front + lanes);
+      const auto c = load(in + 2 * back), d = load(in + 2 * back + lanes);
+      const auto apply = [&](int k, mdct_vec x1, mdct_vec x2) {
+        const auto t0 = load(trig + k), t1 = load(trig + N4 + k);
+        lanes_store(first + k, x1 * t0 - x2 * t1);
+        lanes_store(first + N4 + k, x2 * t0 + x1 * t1);
+      };
+      apply(front, lanes_stride<0, 2>(a, b), lanes_stride<2 * lanes - 1, -2>(c, d));
+      apply(back, lanes_stride<0, 2>(c, d), lanes_stride<2 * lanes - 1, -2>(a, b));
+    });
+  } else {
+    for (int i = 0; i < N4; ++i) {
       const float x1 = in[2 * i * stride], x2 = in[(N2 - 1 - 2 * i) * stride];
       const float t0 = trig[i], t1 = trig[N4 + i];
       first[i] = x1 * t0 - x2 * t1;
       first[N4 + i] = x2 * t0 + x1 * t1;
     }
-  };
-  int live_tail = 0;
-#if defined(OPUSCPP_FFT_LANES)
-#if defined(OPUSCPP_SIMD_NEON)
-  const bool nearest = fft_lanes_rounding();
-  const int length = live_bins < 0 ? N2 : live_bins;
-  const bool bounded = stride == 1 && nearest && opuscpp_simd::finite_samples<127 + 96>(in, length);
-  if (bounded || (stride == 1 && nearest && opuscpp_simd::finite_samples(in, length))) {
-#else
-  if (stride == 1 && fft_lanes_rounding() && opuscpp_simd::finite_samples(in, live_bins < 0 ? N2 : live_bins)) {
-#endif
-    constexpr int lanes = sizeof(fft_vec) / sizeof(float);
-    const int whole = N4 / 2 / lanes * lanes;
-    const auto load = [](const float* p, fft_vec& even, fft_vec& odd) {
-#if defined(OPUSCPP_SIMD_AVX2)
-      const auto a = fft_load(p), b = fft_load(p + lanes);
-      even = _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0x88), _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7));
-      odd = _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0xdd), _mm256_setr_epi32(7, 6, 3, 2, 5, 4, 1, 0));
-#else
-      const auto pair = vld2q_f32(p);
-      even = pair.val[0];
-      odd = fft_reverse(pair.val[1]);
-#endif
-    };
-#if defined(OPUSCPP_SIMD_AVX2)
-    for (int i = 0; i < whole; i += lanes) {
-#else
-    const int pairs = shift == 0 && live_bins >= 0 && live_bins < N4 ? (live_bins + 2 * lanes - 1) / (2 * lanes) * lanes : whole;
-    for (int i = 0; i < pairs; i += lanes) {
-#endif
-      const int back = N4 - i - lanes;
-      fft_vec a, b, c, d;
-      load(in + 2 * i, a, b);
-      load(in + 2 * back, c, d);
-      const auto apply = [&](int k, fft_vec x1, fft_vec x2) {
-        const auto t0 = fft_load(trig + k), t1 = fft_load(trig + N4 + k);
-        const auto real = x1 * t0 - x2 * t1, imag = x2 * t0 + x1 * t1;
-        std::memcpy(first + k, &real, sizeof(real));
-        std::memcpy(first + N4 + k, &imag, sizeof(imag));
-      };
-      apply(i, a, d);
-      apply(back, c, b);
-    }
-#if defined(OPUSCPP_SIMD_NEON)
-    if (pairs < whole) {
-      std::fill(first + pairs, first + N4 - pairs, 0.f);
-      std::fill(first + N4 + pairs, first + N2 - pairs, 0.f);
-      live_tail = N4 - pairs;
-    }
-#endif
-    prerotate(whole, N4 - whole);
-  } else
-#endif
-  {
-    if (live_bins >= 0 && shift == 0 && stride == 1) {
-      const int zero_begin = (live_bins + 1) / 2;
-      const int zero_end = (N2 + 1 - live_bins) / 2;
-      if (zero_begin < zero_end) {
-        prerotate(0, zero_begin + 1);
-        std::fill(first + zero_begin + 1, first + zero_end, first[zero_begin]);
-        std::fill(first + N4 + zero_begin + 1, first + N4 + zero_end, first[N4 + zero_begin]);
-        live_tail = zero_end;
-      }
-    }
-    prerotate(live_tail, N4);
   }
-  celt_fft(first, first == work ? scratch : work, shift, live_tail != 0 ? live_bins : -1);
-  int i = 0;
-  const int pairs = (N4 + 1) >> 1;
-#if defined(OPUSCPP_FFT_LANES)
-#if defined(OPUSCPP_SIMD_NEON)
-  if (bounded || (nearest && opuscpp_simd::finite_samples(scratch, N2))) {
-#else
-  if (fft_lanes_rounding() && opuscpp_simd::finite_samples(scratch, N2)) {
-#endif
-    constexpr int lanes = sizeof(fft_vec) / sizeof(float);
-    for (; i + lanes <= pairs; i += lanes) {
-      const int back = N4 - i - lanes;
-      const auto fr = fft_load(scratch + i), fi = fft_load(scratch + N4 + i);
-      const auto lr = fft_load(scratch + back), li = fft_load(scratch + N4 + back);
-      const auto first_cos = fft_load(trig + i), first_sin = fft_load(trig + N4 + i);
-      const auto last_cos = fft_load(trig + back), last_sin = fft_load(trig + N4 + back);
-      fft_store_interleaved(work + 2 * i, fi * first_cos + fr * first_sin, fft_reverse(li * last_sin - lr * last_cos));
-      fft_store_interleaved(work + 2 * back, li * last_cos + lr * last_sin, fft_reverse(fi * first_sin - fr * first_cos));
-    }
-  }
-#endif
-  for (; i < pairs; ++i) {
-    const int mirror = N4 - i - 1;
-    const float fr = scratch[i], fi = scratch[N4 + i], lr = scratch[mirror], li = scratch[N4 + mirror];
-    work[2 * i] = fi * trig[i] + fr * trig[N4 + i];
-    work[2 * mirror + 1] = fi * trig[N4 + i] - fr * trig[i];
-    work[2 * mirror] = li * trig[mirror] + lr * trig[N2 - i - 1];
-    work[2 * i + 1] = li * trig[N2 - i - 1] - lr * trig[mirror];
-  }
+  celt_fft(first, first == work ? scratch : work, shift);
+  each_block([&](int front, int back) {
+    const auto fr = load(scratch + front), fi = load(scratch + N4 + front);
+    const auto lr = load(scratch + back), li = load(scratch + N4 + back);
+    const auto first_cos = load(trig + front), first_sin = load(trig + N4 + front);
+    const auto last_cos = load(trig + back), last_sin = load(trig + N4 + back);
+    lanes_store_pairs(work + 2 * front, fi * first_cos + fr * first_sin, lanes_reverse(li * last_sin - lr * last_cos));
+    lanes_store_pairs(work + 2 * back, li * last_cos + lr * last_sin, lanes_reverse(fi * first_sin - fr * first_cos));
+  });
 }
 
 static void clt_mdct_backward_short(const float* in, float* out, int shift, int stride) {
@@ -14424,32 +14163,19 @@ static void clt_mdct_backward_short(const float* in, float* out, int shift, int 
 }
 
 static void clt_mdct_backward_overlap_c(float* out) {
-  int i = 0;
-#if defined(OPUSCPP_FFT_LANES)
-  if (fft_lanes_rounding() && opuscpp_simd::finite_samples(out, celt_default_overlap)) {
-    constexpr int lanes = sizeof(fft_vec) / sizeof(float);
-    const auto* window = celt_tables.window.data();
-    for (; i + lanes <= celt_default_overlap / 2; i += lanes) {
-      const int back = celt_default_overlap - i - lanes;
-      const auto low = fft_load(out + i), high = fft_reverse(fft_load(out + back));
-      const auto a = fft_load(window + i), b = fft_reverse(fft_load(window + back));
-      const auto front = low * b - high * a, mirrored = fft_reverse(low * a + high * b);
-      std::memcpy(out + i, &front, sizeof(front));
-      std::memcpy(out + back, &mirrored, sizeof(mirrored));
-    }
-  }
-#endif
-  for (; i < celt_default_overlap / 2; ++i) {
-    const int mirror = celt_default_overlap - 1 - i;
-    const float low = out[i], high = out[mirror], a = celt_tables.window[i], b = celt_tables.window[mirror];
-    out[i] = low * b - high * a;
-    out[mirror] = low * a + high * b;
+  const auto* window = celt_tables.window.data();
+  for (int i = 0; i < celt_default_overlap / 2; i += 4) {
+    const int back = celt_default_overlap - i - 4;
+    const auto low = lanes_load<float4>(out + i), high = lanes_reverse(lanes_load<float4>(out + back));
+    const auto a = lanes_load<float4>(window + i), b = lanes_reverse(lanes_load<float4>(window + back));
+    lanes_store(out + i, low * b - high * a);
+    lanes_store(out + back, lanes_reverse(low * a + high * b));
   }
 }
 
-static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift, int stride, int live_bins) {
+static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift, int stride) {
   if (shift == 0)
-    clt_mdct_backward_transform(in, out, shift, stride, in, live_bins);
+    clt_mdct_backward_transform(in, out, shift, stride, in);
   else
     clt_mdct_backward_short(in, out, shift, stride);
   if (mirror != nullptr) {
@@ -14471,7 +14197,7 @@ OPUSCPP_COLD_NOINLINE static fold_envelope celt_fold_envelope(celt_norm* x, int 
   std::fill(x + end, work, 0.f);
   std::fill_n(out, overlap / 2, 0.f);
   std::fill_n(out + n + overlap / 2, overlap / 2, 0.f);
-  clt_mdct_backward_c(x, out, nullptr, shift, 1, -1);
+  clt_mdct_backward_c(x, out, nullptr, shift, 1);
   clt_mdct_backward_overlap_c(out + n);
   fold_envelope p{};
   for (int frame = 0; frame < 3; ++frame) {
@@ -14490,343 +14216,10 @@ OPUSCPP_COLD_NOINLINE static fold_envelope celt_fold_envelope(celt_norm* x, int 
   return p;
 }
 
-#if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
-struct pitch_fft_complex_pair {
-  __m256 real, imag;
-};
-
-static inline auto add_pair(__m256 a, __m256 b) -> __m256 {
-  return _mm256_add_ps(a, b);
-}
-
-static inline auto sub_pair(__m256 a, __m256 b) -> __m256 {
-  return _mm256_sub_ps(a, b);
-}
-
-static inline auto mul_pair(__m256 a, __m256 b) -> __m256 {
-  return _mm256_mul_ps(a, b);
-}
-
-static inline auto load_pair(const float* data) -> __m256 {
-  return _mm256_loadu_ps(data);
-}
-
-static inline void store_pair(float* dst, __m256 values) {
-  _mm256_storeu_ps(dst, values);
-}
-
-static inline auto pitch_fft_broadcast(float value) -> __m256 {
-  return _mm256_set1_ps(value);
-}
-
-static inline auto pitch_fft_lane4(float a, float b, float c, float d) -> __m256 {
-  const auto quad = _mm_setr_ps(a, b, c, d);
-  return _mm256_insertf128_ps(_mm256_castps128_ps256(quad), quad, 1);
-}
-
-static inline void pitch_fft_transpose4(float* dst, __m256 a, __m256 b, __m256 c, __m256 d) {
-  const auto rows = fft_transpose4(a, b, c, d);
-  for (int row = 0; row < 4; ++row)
-    _mm256_storeu_ps(dst + 8 * row, rows.lanes[row]);
-}
-
-static inline auto pitch_fft_read_input(const float* x, const float* y, float factor_x, float factor_y, int p, bool zero_x) -> pitch_fft_complex_pair {
-  const auto join = [](__m128 a, __m128 b) {
-    return _mm256_insertf128_ps(_mm256_castps128_ps256(a), b, 1);
-  };
-  const auto xl = zero_x ? _mm_setzero_ps() : _mm_loadu_ps(x + 2 * p);
-  const auto xh = zero_x ? _mm_setzero_ps() : _mm_loadu_ps(x + 2 * p + 4);
-  const auto yl = _mm_loadu_ps(y + 2 * p), yh = _mm_loadu_ps(y + 2 * p + 4);
-  const auto scale = join(_mm_set1_ps(factor_x), _mm_set1_ps(factor_y));
-  return {_mm256_mul_ps(join(_mm_shuffle_ps(xl, xh, 0x88), _mm_shuffle_ps(yl, yh, 0x88)), scale),
-          _mm256_mul_ps(join(_mm_shuffle_ps(xl, xh, 0xdd), _mm_shuffle_ps(yl, yh, 0xdd)), scale)};
-}
-
-static inline void pitch_fft_store_frequency(float* frequency, int pos, pitch_fft_complex_pair value) {
-  constexpr int half = 240, plane = 2 * half;
-  _mm_storeu_ps(frequency + pos, _mm256_castps256_ps128(value.real));
-  _mm_storeu_ps(frequency + half + pos, _mm256_castps256_ps128(value.imag));
-  _mm_storeu_ps(frequency + plane + pos, _mm256_extractf128_ps(value.real, 1));
-  _mm_storeu_ps(frequency + plane + half + pos, _mm256_extractf128_ps(value.imag, 1));
-}
-
-static inline auto pitch_fft_negate(fft_vec values) -> fft_vec {
-  return _mm256_xor_ps(values, _mm256_castsi256_ps(_mm256_set1_epi32(std::numeric_limits<int>::min())));
-}
-#elif defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
-struct pitch_fft_neon_pair {
-  float32x4_t x, y;
-};
-struct pitch_fft_complex_pair {
-  pitch_fft_neon_pair real, imag;
-};
-
-static inline auto add_pair(pitch_fft_neon_pair a, pitch_fft_neon_pair b) -> pitch_fft_neon_pair {
-  return {vaddq_f32(a.x, b.x), vaddq_f32(a.y, b.y)};
-}
-
-static inline auto sub_pair(pitch_fft_neon_pair a, pitch_fft_neon_pair b) -> pitch_fft_neon_pair {
-  return {vsubq_f32(a.x, b.x), vsubq_f32(a.y, b.y)};
-}
-
-static inline auto mul_pair(pitch_fft_neon_pair a, float32x4_t b) -> pitch_fft_neon_pair {
-  return {vmulq_f32(a.x, b), vmulq_f32(a.y, b)};
-}
-
-static inline auto load_pair(const float* data) -> pitch_fft_neon_pair {
-  return {vld1q_f32(data), vld1q_f32(data + 4)};
-}
-
-static inline void store_pair(float* dst, pitch_fft_neon_pair values) {
-  vst1q_f32(dst, values.x);
-  vst1q_f32(dst + 4, values.y);
-}
-
-static inline auto pitch_fft_broadcast(float value) -> float32x4_t {
-  return vdupq_n_f32(value);
-}
-
-static inline auto pitch_fft_lane4(float a, float b, float c, float d) -> float32x4_t {
-  const float values[]{a, b, c, d};
-  return vld1q_f32(values);
-}
-
-static inline void pitch_fft_transpose4(float* dst, pitch_fft_neon_pair a, pitch_fft_neon_pair b,
-                                        pitch_fft_neon_pair c, pitch_fft_neon_pair d) {
-  const auto transpose = [](float* output, float32x4_t a, float32x4_t b, float32x4_t c, float32x4_t d) {
-    const auto ab0 = vzip1q_f32(a, b), cd0 = vzip1q_f32(c, d);
-    const auto ab1 = vzip2q_f32(a, b), cd1 = vzip2q_f32(c, d);
-    vst1q_f32(output, vcombine_f32(vget_low_f32(ab0), vget_low_f32(cd0)));
-    vst1q_f32(output + 8, vcombine_f32(vget_high_f32(ab0), vget_high_f32(cd0)));
-    vst1q_f32(output + 16, vcombine_f32(vget_low_f32(ab1), vget_low_f32(cd1)));
-    vst1q_f32(output + 24, vcombine_f32(vget_high_f32(ab1), vget_high_f32(cd1)));
-  };
-  transpose(dst, a.x, b.x, c.x, d.x);
-  transpose(dst + 4, a.y, b.y, c.y, d.y);
-}
-
-static inline auto pitch_fft_read_input(const float* x, const float* y, float factor_x, float factor_y, int p, bool zero_x) -> pitch_fft_complex_pair {
-  const auto yy = vld2q_f32(y + 2 * p);
-  const auto zero = vdupq_n_f32(0.f);
-  const auto xx = zero_x ? float32x4x2_t{{zero, zero}} : vld2q_f32(x + 2 * p);
-  return {{vmulq_n_f32(xx.val[0], factor_x), vmulq_n_f32(yy.val[0], factor_y)},
-          {vmulq_n_f32(xx.val[1], factor_x), vmulq_n_f32(yy.val[1], factor_y)}};
-}
-
-static inline void pitch_fft_store_frequency(float* frequency, int pos, pitch_fft_complex_pair value) {
-  constexpr int half = 240, plane = 2 * half;
-  vst1q_f32(frequency + pos, value.real.x);
-  vst1q_f32(frequency + half + pos, value.imag.x);
-  vst1q_f32(frequency + plane + pos, value.real.y);
-  vst1q_f32(frequency + plane + half + pos, value.imag.y);
-}
-
-static inline void store_pair(float* dst, float32x4_t values) {
-  vst1q_f32(dst, values);
-}
-
-static inline auto pitch_fft_negate(fft_vec values) -> fft_vec {
-  return vnegq_f32(values);
-}
-
-static inline auto add_pair(float32x4_t a, float32x4_t b) -> float32x4_t {
-  return vaddq_f32(a, b);
-}
-
-static inline auto sub_pair(float32x4_t a, float32x4_t b) -> float32x4_t {
-  return vsubq_f32(a, b);
-}
-
-static inline auto mul_pair(float32x4_t a, float32x4_t b) -> float32x4_t {
-  return vmulq_f32(a, b);
-}
-#endif
-
-#if (defined(OPUSCPP_SIMD_AVX2) || defined(OPUSCPP_SIMD_NEON)) && FLT_EVAL_METHOD == 0
-static inline auto operator+(pitch_fft_complex_pair a, pitch_fft_complex_pair b) -> pitch_fft_complex_pair {
-  return {add_pair(a.real, b.real), add_pair(a.imag, b.imag)};
-}
-
-static inline auto operator-(pitch_fft_complex_pair a, pitch_fft_complex_pair b) -> pitch_fft_complex_pair {
-  return {sub_pair(a.real, b.real), sub_pair(a.imag, b.imag)};
-}
-
-static inline auto operator*(pitch_fft_complex_pair a, float b) -> pitch_fft_complex_pair {
-  const auto weight = pitch_fft_broadcast(b);
-  return {mul_pair(a.real, weight), mul_pair(a.imag, weight)};
-}
-
-template <typename Lane>
-static inline auto pitch_fft_rotate(pitch_fft_complex_pair a, Lane real, Lane imag) -> pitch_fft_complex_pair {
-  return {sub_pair(mul_pair(a.real, real), mul_pair(a.imag, imag)),
-          add_pair(mul_pair(a.real, imag), mul_pair(a.imag, real))};
-}
-
-static inline auto pitch_fft_rotate(pitch_fft_complex_pair a, kiss_twiddle_cpx phase) -> pitch_fft_complex_pair {
-  return pitch_fft_rotate(a, pitch_fft_broadcast(phase.r), pitch_fft_broadcast(phase.i));
-}
-
-static inline std::array<pitch_fft_complex_pair, 4> pitch_fft_radix4(
-    pitch_fft_complex_pair a, pitch_fft_complex_pair b, pitch_fft_complex_pair c, pitch_fft_complex_pair d) {
-  const auto t0 = a + c, t1 = a - c, t2 = b + d, t3 = b - d;
-  return {t0 + t2,
-          pitch_fft_complex_pair{add_pair(t1.real, t3.imag), sub_pair(t1.imag, t3.real)},
-          t0 - t2,
-          pitch_fft_complex_pair{sub_pair(t1.real, t3.imag), add_pair(t1.imag, t3.real)}};
-}
-
-static void pitch_fft_forward_pair(const float* x, const float* y, float factor_x, float factor_y,
-                                   std::span<float, 960> frequency, std::span<float, 960> workspace) {
-  constexpr int half = 240, plane = 2 * half;
-  const auto* twiddles = celt_tables.fft_twiddles.data();
-  const auto read_input = [&](int p, bool zero_x) -> pitch_fft_complex_pair {
-    return pitch_fft_read_input(x, y, factor_x, factor_y, p, zero_x);
-  };
-  float* const first = frequency.data();
-  for (int p = 0; p < 60; p += 4) {
-    auto z = pitch_fft_radix4(read_input(p, false), read_input(p + 60, false),
-                              read_input(p + 120, true), read_input(p + 180, true));
-    for (int digit = 1; digit < 4; ++digit) {
-      const auto a = twiddles[2 * digit * p], b = twiddles[2 * digit * (p + 1)];
-      const auto c = twiddles[2 * digit * (p + 2)], d = twiddles[2 * digit * (p + 3)];
-      z[digit] = pitch_fft_rotate(z[digit], pitch_fft_lane4(a.r, b.r, c.r, d.r), pitch_fft_lane4(a.i, b.i, c.i, d.i));
-    }
-    pitch_fft_transpose4(first + 8 * p, z[0].real, z[1].real, z[2].real, z[3].real);
-    pitch_fft_transpose4(first + plane + 8 * p, z[0].imag, z[1].imag, z[2].imag, z[3].imag);
-  }
-
-  const auto load = [](const float* data, int stride, int pos) -> pitch_fft_complex_pair {
-    return {load_pair(data + pos), load_pair(data + stride + pos)};
-  };
-  const auto store = [](float* data, int stride, int pos, pitch_fft_complex_pair value) {
-    store_pair(data + pos, value.real);
-    store_pair(data + stride + pos, value.imag);
-  };
-  float* const second = workspace.data();
-  for (int p = 0; p < 15; ++p) {
-    const int in = 8 * p, out = 32 * p;
-    const auto z = pitch_fft_radix4(load(first, plane, in), load(first, plane, in + 120),
-                                    load(first, plane, in + 240), load(first, plane, in + 360));
-    store(second, plane, out, z[0]);
-    for (int digit = 1; digit < 4; ++digit)
-      store(second, plane, out + 8 * digit, pitch_fft_rotate(z[digit], twiddles[8 * p * digit]));
-  }
-
-  alignas(32) std::array<float, 240> tail;
-  for (int column = 0; column < 32; column += 8) {
-    for (int p = 0; p < 5; ++p) {
-      const int in = column + 32 * p, out = 8 * p;
-      const auto a = load(second, plane, in), b = load(second, plane, in + 160), c = load(second, plane, in + 320);
-      const auto sum = b + c, dif = (b - c) * 0.8660254037844386f;
-      const auto mid = a - sum * .5f;
-      store(tail.data(), 120, out, a + sum);
-      store(tail.data(), 120, out + 40,
-            pitch_fft_rotate({add_pair(mid.real, dif.imag), sub_pair(mid.imag, dif.real)}, twiddles[32 * p]));
-      store(tail.data(), 120, out + 80,
-            pitch_fft_rotate({sub_pair(mid.real, dif.imag), add_pair(mid.imag, dif.real)}, twiddles[64 * p]));
-    }
-    for (int group = 0; group < 3; ++group) {
-      const int in = 40 * group, out = column / 2 + 16 * group;
-      const auto a = load(tail.data(), 120, in);
-      const auto b = load(tail.data(), 120, in + 8), c = load(tail.data(), 120, in + 16);
-      const auto d = load(tail.data(), 120, in + 24), e = load(tail.data(), 120, in + 32);
-      const auto s14 = b + e, s23 = c + d, d14 = b - e, d23 = c - d;
-      constexpr float c1 = 0.30901699437494745f, s1 = 0.9510565162951535f;
-      constexpr float c2 = -0.8090169943749475f, s2 = 0.5877852522924731f;
-      const auto e1 = a + s14 * c1 + s23 * c2, f1 = d14 * s1 + d23 * s2;
-      const auto e2 = a + s14 * c2 + s23 * c1, f2 = d14 * s2 - d23 * s1;
-      pitch_fft_store_frequency(frequency.data(), out, a + s14 + s23);
-      pitch_fft_store_frequency(frequency.data(), out + 48, {add_pair(e1.real, f1.imag), sub_pair(e1.imag, f1.real)});
-      pitch_fft_store_frequency(frequency.data(), out + 96, {add_pair(e2.real, f2.imag), sub_pair(e2.imag, f2.real)});
-      pitch_fft_store_frequency(frequency.data(), out + 144, {sub_pair(e2.real, f2.imag), add_pair(e2.imag, f2.real)});
-      pitch_fft_store_frequency(frequency.data(), out + 192, {sub_pair(e1.real, f1.imag), add_pair(e1.imag, f1.real)});
-    }
-  }
-}
-
-struct pitch_fft_pack_complex {
-  fft_vec r, i;
-};
-
-[[nodiscard]] static int pitch_fft_pack_spectrum(float* spectrum, const float* x, const float* y) noexcept {
-  constexpr int half = 240, lanes = sizeof(fft_vec) / sizeof(float);
-  const auto unpack_scale = pitch_fft_broadcast(.5f);
-  const auto spectrum_scale = pitch_fft_broadcast(1.f / half);
-  const auto unpack = [&](const float* frequency, int k) {
-    const auto ar = fft_load(frequency + k);
-    const auto ai = fft_load(frequency + half + k);
-    const auto br = fft_reverse(fft_load(frequency + half - k - (lanes - 1)));
-    const auto bi = fft_reverse(fft_load(frequency + 2 * half - k - (lanes - 1)));
-    return std::array{
-        pitch_fft_pack_complex{mul_pair(unpack_scale, add_pair(ar, br)),
-                               mul_pair(unpack_scale, sub_pair(ai, bi))},
-        pitch_fft_pack_complex{mul_pair(unpack_scale, add_pair(ai, bi)),
-                               mul_pair(unpack_scale, sub_pair(br, ar))}};
-  };
-  const auto correlate = [](pitch_fft_pack_complex a, pitch_fft_pack_complex b) {
-    return pitch_fft_pack_complex{add_pair(mul_pair(a.r, b.r), mul_pair(a.i, b.i)),
-                                  sub_pair(mul_pair(a.r, b.i), mul_pair(a.i, b.r))};
-  };
-  int k = 1;
-  for (; k + lanes <= half / 2; k += lanes) {
-    const auto [xe, xo] = unpack(x, k);
-    const auto [ye, yo] = unpack(y, k);
-    const auto a = correlate(xe, ye);
-    const auto b = correlate(xo, yo);
-    const auto even_r = add_pair(a.r, b.r);
-    const auto even_i = add_pair(a.i, b.i);
-    const auto c = correlate(xe, yo);
-    const auto d = correlate(xo, ye);
-    const auto wr = fft_load(celt_tables.pitch_twiddles[0].data() + k);
-    const auto wi = fft_load(celt_tables.pitch_twiddles[1].data() + k);
-    const auto odd_r = add_pair(c.r, add_pair(mul_pair(d.r, wr), mul_pair(d.i, wi)));
-    const auto odd_i = add_pair(c.i, sub_pair(mul_pair(d.i, wr), mul_pair(d.r, wi)));
-    const auto v0 = mul_pair(sub_pair(even_r, odd_i), spectrum_scale);
-    const auto v1 = mul_pair(pitch_fft_negate(add_pair(even_i, odd_r)), spectrum_scale);
-    const auto v2 = mul_pair(add_pair(even_r, odd_i), spectrum_scale);
-    const auto v3 = mul_pair(sub_pair(even_i, odd_r), spectrum_scale);
-    store_pair(spectrum + k, v0);
-    store_pair(spectrum + half + k, v1);
-    store_pair(spectrum + half - k - (lanes - 1), fft_reverse(v2));
-    store_pair(spectrum + 2 * half - k - (lanes - 1), fft_reverse(v3));
-  }
-  return k;
-}
-#endif
-
 template <int Count>
 [[nodiscard]] static std::array<opus_uint32, 2> pitch_fft_magnitudes(const float* input) noexcept {
   opus_uint32 peak = 0, lowest = ~0U;
-  int i = 0;
-#if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
-  if constexpr (Count % 8 == 0) {
-    const auto mask = _mm256_set1_epi32(0x7fffffff), one = _mm256_set1_epi32(1);
-    auto peak8 = _mm256_setzero_si256(), lowest8 = _mm256_set1_epi32(-1);
-    for (; i < Count; i += 8) {
-      const auto bits = _mm256_and_si256(_mm256_castps_si256(_mm256_loadu_ps(input + i)), mask);
-      peak8 = _mm256_max_epu32(peak8, bits);
-      lowest8 = _mm256_min_epu32(lowest8, _mm256_sub_epi32(bits, one));
-    }
-    std::array<opus_uint32, 8> peaks, lows;
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(peaks.data()), peak8);
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(lows.data()), lowest8);
-    peak = std::ranges::max(peaks);
-    lowest = std::ranges::min(lows);
-  }
-#elif defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
-  if constexpr (Count % 4 == 0) {
-    const auto mask = vdupq_n_u32(0x7fffffff), one = vdupq_n_u32(1);
-    auto peak4 = vdupq_n_u32(0), lowest4 = vdupq_n_u32(~0U);
-    for (; i < Count; i += 4) {
-      const auto bits = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(input + i)), mask);
-      peak4 = vmaxq_u32(peak4, bits);
-      lowest4 = vminq_u32(lowest4, vsubq_u32(bits, one));
-    }
-    peak = vmaxvq_u32(peak4);
-    lowest = vminvq_u32(lowest4);
-  }
-#endif
-  for (; i < Count; ++i) {
+  for (int i = 0; i < Count; ++i) {
     const auto bits = std::bit_cast<opus_uint32>(input[i]) & 0x7fffffffU;
     peak = std::max(peak, bits);
     lowest = std::min(lowest, bits - 1U);
@@ -14857,27 +14250,26 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
   if (!hold_codec_environment(original_environment))
     return false;
 
-  constexpr int half = 240;
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-  std::array<float, 4 * half> frequency, workspace;
-  pitch_fft_forward_pair(x.data(), y.data(), factor_x, factor_y, frequency, workspace);
-  auto* x_frequency = frequency.data();
-  auto* y_frequency = x_frequency + 2 * half;
-  auto* spectrum = workspace.data();
+  constexpr int half = 240, lanes = sizeof(mdct_vec) / sizeof(float);
+#if defined(OPUSCPP_SIMD_NEON)
+  constexpr bool fused = false;
 #else
-  std::array<float, 2 * half> x_buffer, y_buffer, scratch;
-  for (int i = 0; i < half; ++i) {
-    x_buffer[i] = i < half / 2 ? x[2 * i] * factor_x : 0.f;
-    x_buffer[half + i] = i < half / 2 ? x[2 * i + 1] * factor_x : 0.f;
-    y_buffer[i] = y[2 * i] * factor_y;
-    y_buffer[half + i] = y[2 * i + 1] * factor_y;
-  }
-  auto* x_frequency = celt_fft<true>(x_buffer.data(), scratch.data(), 1);
-  auto* free_buffer = x_frequency == x_buffer.data() ? scratch.data() : x_buffer.data();
-  auto* y_frequency = celt_fft<true>(y_buffer.data(), free_buffer, 1);
-  auto* spectrum = y_frequency == y_buffer.data() ? free_buffer : y_buffer.data();
-
+  constexpr bool fused = true;
 #endif
+  std::array<float, 2 * half> x_buffer{}, y_buffer, scratch;
+  const auto split = [](const float* in, float* out, int count, float factor) {
+    for (int i = 0; i < count; i += lanes) {
+      const auto a = lanes_load<mdct_vec>(in + 2 * i), b = lanes_load<mdct_vec>(in + 2 * i + lanes);
+      lanes_store(out + i, lanes_stride<0, 2>(a, b) * factor);
+      lanes_store(out + half + i, lanes_stride<1, 2>(a, b) * factor);
+    }
+  };
+  split(x.data(), x_buffer.data(), half / 2, factor_x);
+  split(y.data(), y_buffer.data(), half, factor_y);
+  auto* x_frequency = celt_fft<fused>(x_buffer.data(), scratch.data(), 1);
+  auto* free_buffer = x_frequency == x_buffer.data() ? scratch.data() : x_buffer.data();
+  auto* y_frequency = celt_fft<fused>(y_buffer.data(), free_buffer, 1);
+  auto* spectrum = y_frequency == y_buffer.data() ? free_buffer : y_buffer.data();
 
   constexpr float scale = 1.f / half;
   for (const int k : {0, half / 2}) {
@@ -14887,37 +14279,34 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
     spectrum[k] = (xe * ye + xo * yo) * scale;
     spectrum[half + k] = -(xe * yo + shift * xo * ye) * scale;
   }
-  const auto unpack = [](const float* frequency, int k) {
-    const float ar = frequency[k], ai = frequency[half + k];
-    const float br = frequency[half - k], bi = frequency[2 * half - k];
-    return std::array{kiss_twiddle_cpx{.5f * (ar + br), .5f * (ai - bi)},
-                      kiss_twiddle_cpx{.5f * (ai + bi), .5f * (br - ar)}};
+  const auto pack = [&]<bool Fused>(int k) {
+    struct complex_lanes {
+      mdct_vec r, i;
+    };
+    const int back = half - k - (lanes - 1);
+    const auto unpack = [&](const float* frequency) {
+      const auto ar = lanes_load<mdct_vec>(frequency + k), ai = lanes_load<mdct_vec>(frequency + half + k);
+      const auto br = lanes_reverse(lanes_load<mdct_vec>(frequency + back)), bi = lanes_reverse(lanes_load<mdct_vec>(frequency + half + back));
+      return std::array{complex_lanes{.5f * (ar + br), .5f * (ai - bi)}, complex_lanes{.5f * (ai + bi), .5f * (br - ar)}};
+    };
+    const auto correlate = [](const complex_lanes& a, const complex_lanes& b) {
+      return complex_lanes{lanes_mul_add<Fused>(a.r, b.r, a.i, b.i), lanes_mul_add<Fused>(a.r, b.i, -a.i, b.r)};
+    };
+    const auto [xe, xo] = unpack(x_frequency);
+    const auto [ye, yo] = unpack(y_frequency);
+    const auto a = correlate(xe, ye), b = correlate(xo, yo), c = correlate(xe, yo);
+    const auto wr = lanes_load<mdct_vec>(celt_tables.pitch_twiddles[0].data() + k), wi = lanes_load<mdct_vec>(celt_tables.pitch_twiddles[1].data() + k);
+    const auto d = correlate(complex_lanes{wr, wi}, correlate(xo, ye));
+    const auto even_r = a.r + b.r, even_i = a.i + b.i, odd_r = c.r + d.r, odd_i = c.i + d.i;
+    lanes_store(spectrum + k, (even_r - odd_i) * scale);
+    lanes_store(spectrum + half + k, -(even_i + odd_r) * scale);
+    lanes_store(spectrum + back, lanes_reverse((even_r + odd_i) * scale));
+    lanes_store(spectrum + half + back, lanes_reverse((even_i - odd_r) * scale));
   };
-  const auto correlate = [](kiss_twiddle_cpx a, kiss_twiddle_cpx b) -> kiss_twiddle_cpx {
-    return {a.r * b.r + a.i * b.i, a.r * b.i - a.i * b.r};
-  };
-  int k = 1;
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-  k = pitch_fft_pack_spectrum(spectrum, x_frequency, y_frequency);
-#endif
-  for (; k < half / 2; ++k) {
-    const auto [xe, xo] = unpack(x_frequency, k);
-    const auto [ye, yo] = unpack(y_frequency, k);
-    const auto even_first = correlate(xe, ye);
-    const auto even_second = correlate(xo, yo);
-    const float even_real = even_first.r + even_second.r;
-    const float even_imaginary = even_first.i + even_second.i;
-    const auto odd_first = correlate(xe, yo);
-    const auto odd_second = correlate(xo, ye);
-    const auto root = celt_tables.fft_twiddles[2 * k];
-    const float odd_real = odd_first.r + (odd_second.r * root.r + odd_second.i * root.i);
-    const float odd_imaginary = odd_first.i + (odd_second.i * root.r - odd_second.r * root.i);
-    spectrum[k] = (even_real - odd_imaginary) * scale;
-    spectrum[half + k] = -(even_imaginary + odd_real) * scale;
-    spectrum[half - k] = (even_real + odd_imaginary) * scale;
-    spectrum[2 * half - k] = (even_imaginary - odd_real) * scale;
-  }
-  float* res = celt_fft<true>(spectrum, x_frequency, 1);
+  pack.template operator()<true>(half / 2 - lanes);
+  for (int k = 1; k + lanes <= half / 2; k += lanes)
+    pack.template operator()<fused>(k);
+  float* res = celt_fft(spectrum, x_frequency, 1);
   const auto [peak_real, lowest_real] = pitch_fft_magnitudes<120>(res);
   const auto [peak_imaginary, lowest_imaginary] = pitch_fft_magnitudes<120>(res + half);
   const int lower = std::max(1, 1 - undo_shift), upper = std::min(254, 254 - undo_shift);
