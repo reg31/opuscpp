@@ -13039,11 +13039,7 @@ static void celt_decoder_reset_state(CeltDecoderInternal* st) {
 }
 
 template <bool Accumulate> static inline void deemphasis_output(opus_res& out, celt_sig sample) noexcept {
-  if constexpr (Accumulate) {
-    out += signal_to_float_pcm(sample);
-  } else {
-    out = signal_to_float_pcm(sample);
-  }
+  out = Accumulate ? out + signal_to_float_pcm(sample) : signal_to_float_pcm(sample);
 }
 
 template <bool Accumulate = false> static void deemphasis(celt_sig* const* in, opus_res* pcm, int N, int C, int downsample, celt_sig* mem) {
@@ -13185,17 +13181,6 @@ static bool try_deemphasis_pcm16(celt_sig* const* in, opus_int16* pcm, int frame
   return true;
 }
 
-static void deemphasis_add(celt_sig* const* in, opus_res* pcm, opus_res* scratch, int N, int C, int downsample, celt_sig* mem, int samples) {
-  if (FLT_EVAL_METHOD == 0 && samples != 0) {
-    deemphasis<true>(in, pcm, N, C, downsample, mem);
-    return;
-  }
-  deemphasis(in, scratch, N, C, downsample, mem);
-  for (int i = 0; i < samples; ++i) {
-    pcm[i] += scratch[i];
-  }
-}
-
 static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* oldBandE, int start, int effEnd, int C, int CC, int isTransient, int LM, int downsample, int silence) {
   const int N = celt_short_mdct_size << LM;
   const int M = 1 << LM;
@@ -13249,18 +13234,10 @@ static void _celt_lpc(opus_val16* lpc, const opus_val32* ac, int p) {
 static std::array<opus_val32, 2> celt_fir_c(const opus_val16* x, const opus_val16* num, opus_val16* y, int N) {
   std::array<opus_val16, celt_lpc_order> rnum;
   std::reverse_copy(num, num + celt_lpc_order, rnum.begin());
-  int i = 0;
-  for (; i < N - 3; i += 4) {
+  for (int i = 0; i < N; i += 4) {
     std::array<opus_val32, 4> sum{x[i], x[i + 1], x[i + 2], x[i + 3]};
     xcorr_kernel_c(rnum.data(), x + i - celt_lpc_order, sum, celt_lpc_order);
-    std::copy(sum.begin(), sum.end(), y + i);
-  }
-  for (; i < N; ++i) {
-    opus_val32 sum = x[i];
-    for (int j = 0; j < celt_lpc_order; ++j) {
-      sum += static_cast<opus_val32>(rnum[j]) * static_cast<opus_val32>(x[i + j - celt_lpc_order]);
-    }
-    y[i] = sum;
+    std::copy_n(sum.begin(), std::min(4, N - i), y + i);
   }
   std::array<opus_val32, 2> energy{1, 1};
   for (int j = 0; j < N; ++j)
@@ -13282,25 +13259,15 @@ static opus_val32 celt_iir(Excitation&& excitation, const opus_val16* den, opus_
   for (int i = 0; i < N - 3; i += 4) {
     auto* history = y.data() + pos;
     zero_n_items(history + celt_lpc_order, 4);
-    std::array<opus_val32, 4> sum{excitation(i), excitation(i + 1), excitation(i + 2), excitation(i + 3)};
+    std::array<opus_val32, 4> sum{excitation(), excitation(), excitation(), excitation()};
     xcorr_kernel_c(rden.data(), history, sum, celt_lpc_order);
-    history[celt_lpc_order] = -(sum[0]);
-    _y[i] = sum[0];
-    sum[1] = ((sum[1]) + static_cast<opus_val32>(history[celt_lpc_order]) * static_cast<opus_val32>(den[0]));
-    history[celt_lpc_order + 1] = -(sum[1]);
-    _y[i + 1] = sum[1];
-    sum[2] = ((sum[2]) + static_cast<opus_val32>(history[celt_lpc_order + 1]) * static_cast<opus_val32>(den[0]));
-    sum[2] = ((sum[2]) + static_cast<opus_val32>(history[celt_lpc_order]) * static_cast<opus_val32>(den[1]));
-    history[celt_lpc_order + 2] = -(sum[2]);
-    _y[i + 2] = sum[2];
-    sum[3] = ((sum[3]) + static_cast<opus_val32>(history[celt_lpc_order + 2]) * static_cast<opus_val32>(den[0]));
-    sum[3] = ((sum[3]) + static_cast<opus_val32>(history[celt_lpc_order + 1]) * static_cast<opus_val32>(den[1]));
-    sum[3] = ((sum[3]) + static_cast<opus_val32>(history[celt_lpc_order]) * static_cast<opus_val32>(den[2]));
-    history[celt_lpc_order + 3] = -(sum[3]);
-    _y[i + 3] = sum[3];
     for (int lane = 0; lane < 4; ++lane) {
-      const auto sample = _y[i + lane];
-      reconstruction_energy += static_cast<opus_val32>(sample) * static_cast<opus_val32>(sample);
+      auto* const sample = history + celt_lpc_order + lane;
+      for (int tap = 0; tap < lane; ++tap)
+        sum[lane] += sample[-tap - 1] * den[tap];
+      *sample = -sum[lane];
+      _y[i + lane] = sum[lane];
+      reconstruction_energy += sum[lane] * sum[lane];
     }
     copy_n_items(history + celt_lpc_order, 4, history);
     pos += 4;
@@ -13341,30 +13308,9 @@ static bool _celt_autocorr(const opus_val16* x, opus_val32* ac, const celt_coef*
 OPUSCPP_COLD_NOINLINE
 #endif
 static void celt_fir5_c(opus_val16* x, const opus_val16* num, int N) {
-  const opus_val16 num0 = num[0];
-  const opus_val16 num1 = num[1];
-  const opus_val16 num2 = num[2];
-  const opus_val16 num3 = num[3];
-  const opus_val16 num4 = num[4];
-  opus_val32 mem0 = 0;
-  opus_val32 mem1 = 0;
-  opus_val32 mem2 = 0;
-  opus_val32 mem3 = 0;
-  opus_val32 mem4 = 0;
-  for (int i = 0; i < N; i++) {
-    opus_val32 sum = ((x[i]));
-    sum = ((sum) + static_cast<opus_val32>(num0) * (mem0));
-    sum = ((sum) + static_cast<opus_val32>(num1) * (mem1));
-    sum = ((sum) + static_cast<opus_val32>(num2) * (mem2));
-    sum = ((sum) + static_cast<opus_val32>(num3) * (mem3));
-    sum = ((sum) + static_cast<opus_val32>(num4) * (mem4));
-    mem4 = mem3;
-    mem3 = mem2;
-    mem2 = mem1;
-    mem1 = mem0;
-    mem0 = x[i];
-    x[i] = (sum);
-  }
+  while (--N >= 0)
+    for (int tap = 0; tap < std::min(5, N); ++tap)
+      x[N] += num[tap] * x[N - tap - 1];
 }
 
 static void celt_fir5(opus_val16* x, const opus_val16* num, int N, [[maybe_unused]] bool checked_finite) {
@@ -13410,24 +13356,18 @@ static void celt_fir5(opus_val16* x, const opus_val16* num, int N, [[maybe_unuse
 static void pitch_whiten(opus_val16* x_lp, int len) {
   std::array<opus_val32, 5> ac{};
   opus_val16 tmp = 1.0f;
-  std::array<opus_val16, 4> lpc{};
-  std::array<opus_val16, 5> lpc2{};
-  opus_val16 c1 = (.8f);
+  std::array<opus_val16, 5> lpc{}, lpc2;
   const bool checked_finite = _celt_autocorr(x_lp, ac.data(), nullptr, 0, 4, len);
   ac[0] *= 1.0001f;
   for (int i = 1; i <= 4; i++) {
     ac[i] -= ac[i] * (.008f * i) * (.008f * i);
   }
   _celt_lpc(lpc.data(), ac.data(), 4);
-  for (int i = 0; i < 4; i++) {
-    tmp = (((.9f)) * (tmp));
-    lpc[i] = ((lpc[i]) * (tmp));
+  for (int i = 0; i < 5; i++) {
+    tmp *= .9f;
+    lpc[i] *= tmp;
+    lpc2[i] = lpc[i] + .8f * (i ? lpc[i - 1] : 1.f);
   }
-  lpc2[0] = lpc[0] + (.8f);
-  lpc2[1] = lpc[1] + ((c1) * (lpc[0]));
-  lpc2[2] = lpc[2] + ((c1) * (lpc[1]));
-  lpc2[3] = lpc[3] + ((c1) * (lpc[2]));
-  lpc2[4] = ((c1) * (lpc[3]));
   celt_fir5(x_lp, lpc2.data(), len, checked_finite);
 }
 
@@ -13472,7 +13412,6 @@ static void celt_apply_postfilter(CeltDecoderInternal* st, celt_sig* const* out_
 
 static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, int pitch_index, int exc_length, opus_val16 fade, bool update_lpc, opus_val16* exc) {
   constexpr int history_size = celt_decode_buffer_size;
-  opus_val16 decay, attenuation;
   opus_val32 S1 = 0;
   if (update_lpc) {
     std::array<opus_val32, celt_lpc_order + 1> ac;
@@ -13483,12 +13422,8 @@ static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, 
     }
     _celt_lpc(lpc, ac.data(), celt_lpc_order);
   }
-  const auto residual_energy = celt_fir_c(buf + history_size - exc_length, lpc, exc + celt_plc_max_period - exc_length, exc_length);
-  {
-    opus_val32 E1 = residual_energy[0], E2 = residual_energy[1];
-    E1 = std::min(E1, E2);
-    decay = static_cast<opus_val16>(std::sqrt(static_cast<float>(E1) / E2));
-  }
+  const auto [E1, E2] = celt_fir_c(buf + history_size - exc_length, lpc, exc + celt_plc_max_period - exc_length, exc_length);
+  const opus_val16 decay = std::sqrt(std::min(E1, E2) / E2);
   const auto* original_pitch = buf + history_size - pitch_index;
   for (int i = 0, j = 0; i < N + celt_default_overlap; ++i, ++j) {
     if (j >= pitch_index) {
@@ -13499,49 +13434,33 @@ static void celt_plc_extrapolate_channel(celt_sig* buf, opus_val16* lpc, int N, 
   }
   move_n_items(buf + N, static_cast<std::size_t>(history_size - N), buf);
   const auto extrapolation_offset = celt_plc_max_period - pitch_index, extrapolation_len = N + celt_default_overlap;
-  attenuation = fade * decay;
+  opus_val16 attenuation = fade * decay;
   int excitation_phase = 0;
-  const auto excitation = [&](int) noexcept -> opus_val32 {
+  const auto excitation = [&] {
     if (excitation_phase >= pitch_index) {
       excitation_phase -= pitch_index;
       attenuation *= decay;
     }
-    const opus_val32 sample = attenuation * exc[extrapolation_offset + excitation_phase];
-    ++excitation_phase;
-    return sample;
+    return attenuation * exc[extrapolation_offset + excitation_phase++];
   };
-  {
-    const opus_val32 S2 = celt_iir(excitation, lpc, buf + history_size - N, extrapolation_len);
-    if (!(S1 > 0.2f * S2)) {
-      zero_n_items(buf + history_size - N, static_cast<std::size_t>(extrapolation_len));
-    } else if (S1 < S2) {
-      const auto ratio = static_cast<opus_val16>(std::sqrt(static_cast<float>(S1 + 1) / (S2 + 1)));
-      for (int i = 0; i < extrapolation_len; ++i) {
-        buf[history_size - N + i] *= i < celt_default_overlap ? 1.0f - celt_tables.window[i] * (1.0f - ratio) : ratio;
-      }
+  const opus_val32 S2 = celt_iir(excitation, lpc, buf + history_size - N, extrapolation_len);
+  if (!(S1 > 0.2f * S2)) {
+    zero_n_items(buf + history_size - N, static_cast<std::size_t>(extrapolation_len));
+  } else if (S1 < S2) {
+    const auto ratio = static_cast<opus_val16>(std::sqrt(static_cast<float>(S1 + 1) / (S2 + 1)));
+    for (int i = 0; i < extrapolation_len; ++i) {
+      buf[history_size - N + i] *= i < celt_default_overlap ? 1.0f - celt_tables.window[i] * (1.0f - ratio) : ratio;
     }
   }
 }
 
 static inline int celt_plc_pitch_search(CeltDecoderInternal* st, const celt_decoder_views& decoder, opus_val16* lp_pitch_buf) {
-  auto fill_channel = [&]<bool Accumulate>(int channel) {
-    const auto* raw = decoder.decode_mem[channel];
-    const celt_sig first = .25f * raw[1] + .5f * raw[0];
-    if constexpr (!Accumulate)
-      lp_pitch_buf[0] = first;
-    else
-      lp_pitch_buf[0] += first;
-    for (int i = 1; i < celt_decode_buffer_size / 2; ++i) {
-      const auto value = .25f * raw[2 * i - 1] + .25f * raw[2 * i + 1] + .5f * raw[2 * i];
-      if constexpr (!Accumulate)
-        lp_pitch_buf[i] = value;
-      else
-        lp_pitch_buf[i] += value;
-    }
-  };
-  fill_channel.template operator()<false>(0);
-  if (st->channels == 2)
-    fill_channel.template operator()<true>(1);
+  zero_n_items(lp_pitch_buf, celt_decode_buffer_size / 2);
+  for (const auto* raw : std::span{decoder.decode_mem}.first(st->channels)) {
+    lp_pitch_buf[0] += .25f * raw[1] + .5f * raw[0];
+    for (int i = 1; i < celt_decode_buffer_size / 2; ++i)
+      lp_pitch_buf[i] += .25f * raw[2 * i - 1] + .25f * raw[2 * i + 1] + .5f * raw[2 * i];
+  }
   pitch_whiten(lp_pitch_buf, celt_decode_buffer_size >> 1);
   return celt_plc_max_pitch_period - pitch_search(lp_pitch_buf, celt_plc_max_pitch_period / 2,
                                                   celt_decode_buffer_size - celt_plc_max_pitch_period, celt_plc_max_pitch_period - 100);
@@ -13618,11 +13537,7 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
   auto *oldBandE = decoder.oldBandE, *oldLogE = decoder.oldLogE, *oldLogE2 = decoder.oldLogE2, *backgroundLogE = decoder.backgroundLogE;
   if (data == nullptr || len <= 1) {
     celt_decode_lost(st, N, LM, decoder, spectrum.data());
-    if (accumulate) {
-      deemphasis_add(out_syn.data(), pcm, spectrum.data(), N, CC, st->downsample, st->preemph_memD, frame_size * CC);
-    } else {
-      deemphasis(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
-    }
+    (accumulate ? deemphasis<true> : deemphasis<false>)(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
     return frame_size;
   }
   if (st->loss_duration == 0) {
@@ -13728,10 +13643,10 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
         shape_pcm_peaks(spectrum.data(), N, CC, curve);
       celt_float2int16_c(spectrum.data(), pcm16, N * CC);
     }
-  } else if (accumulate) {
-    deemphasis_add(out_syn.data(), pcm, spectrum.data(), N, CC, st->downsample, st->preemph_memD, ret < 0 ? 0 : frame_size * CC);
+  } else if (accumulate && ret > 0) {
+    deemphasis<true>(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
   } else {
-    deemphasis(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
+    deemphasis(out_syn.data(), accumulate ? spectrum.data() : pcm, N, CC, st->downsample, st->preemph_memD);
   }
   st->loss_duration = 0;
   st->last_frame_type = 1;
