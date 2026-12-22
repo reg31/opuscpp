@@ -50,10 +50,53 @@ template <class T, int N> struct lanes_type {
 };
 template <class T, int N> using Lanes = typename lanes_type<T, N>::type;
 
-template <int... I, class V> static inline V lanes_pick(V a, V b) noexcept {
+template <int... I, class V> static inline auto lanes_pick(V a, V b) noexcept {
   return __builtin_shufflevector(a, b, I...);
 }
+
+template <class M, class V> static inline V lanes_select(M mask, V a, V b) noexcept {
+  return mask ? a : b;
+}
+
+template <class V> static inline V lanes_max(V a, V b) noexcept {
+  return a < b ? b : a;
+}
+
+template <class V> static inline V lanes_min(V a, V b) noexcept {
+  return a > b ? b : a;
+}
+
+template <class To, class From> static inline To lanes_convert(From v) noexcept {
+  return __builtin_convertvector(v, To);
+}
 #else
+#define OPUSCPP_LANES_OPERATOR(op)                      \
+  friend Lanes operator op(Lanes a, Lanes b) noexcept { \
+    return map([&](int i) {                             \
+      return a.lane[i] op b.lane[i];                    \
+    });                                                 \
+  }                                                     \
+  friend Lanes operator op(Lanes a, T b) noexcept {     \
+    return map([&](int i) {                             \
+      return a.lane[i] op b;                            \
+    });                                                 \
+  }                                                     \
+  friend Lanes operator op(T a, Lanes b) noexcept {     \
+    return map([&](int i) {                             \
+      return a op b.lane[i];                            \
+    });                                                 \
+  }
+#define OPUSCPP_LANES_COMPARISON(op)                            \
+  friend Lanes<int, N> operator op(Lanes a, Lanes b) noexcept { \
+    return Lanes<int, N>::map([&](int i) {                      \
+      return -(a.lane[i] op b.lane[i]);                         \
+    });                                                         \
+  }                                                             \
+  friend Lanes<int, N> operator op(Lanes a, T b) noexcept {     \
+    return Lanes<int, N>::map([&](int i) {                      \
+      return -(a.lane[i] op b);                                 \
+    });                                                         \
+  }
 template <class T, int N> struct Lanes {
   T lane[N];
   T& operator[](int i) noexcept {
@@ -68,28 +111,19 @@ template <class T, int N> struct Lanes {
       r[i] = static_cast<T>(f(i));
     return r;
   }
-  friend Lanes operator+(Lanes a, Lanes b) noexcept {
-    return map([&](int i) {
-      return a[i] + b[i];
-    });
-  }
-  friend Lanes operator-(Lanes a, Lanes b) noexcept {
-    return map([&](int i) {
-      return a[i] - b[i];
-    });
-  }
-  friend Lanes operator*(Lanes a, Lanes b) noexcept {
-    return map([&](int i) {
-      return a[i] * b[i];
-    });
-  }
-  friend Lanes operator*(T a, Lanes b) noexcept {
-    return map([&](int i) {
-      return a * b[i];
-    });
-  }
-  friend Lanes operator*(Lanes a, T b) noexcept {
-    return b * a;
+  OPUSCPP_LANES_OPERATOR(+)
+  OPUSCPP_LANES_OPERATOR(-)
+  OPUSCPP_LANES_OPERATOR(*)
+  OPUSCPP_LANES_OPERATOR(&)
+  OPUSCPP_LANES_OPERATOR(|)
+  OPUSCPP_LANES_OPERATOR(^)
+  OPUSCPP_LANES_OPERATOR(<<)
+  OPUSCPP_LANES_OPERATOR(>>)
+  OPUSCPP_LANES_COMPARISON(>)
+  OPUSCPP_LANES_COMPARISON(<)
+  OPUSCPP_LANES_COMPARISON(==)
+  Lanes operator~() const noexcept {
+    return *this ^ T { -1 };
   }
   Lanes operator-() const noexcept {
     return map([&](int i) {
@@ -97,10 +131,35 @@ template <class T, int N> struct Lanes {
     });
   }
 };
+#undef OPUSCPP_LANES_OPERATOR
+#undef OPUSCPP_LANES_COMPARISON
 
-template <int... I, class V> static inline V lanes_pick(V a, V b) noexcept {
-  constexpr int count = sizeof...(I);
-  return V{(I < count ? a[I] : b[I - count])...};
+template <int... I, class T, int N> static inline Lanes<T, sizeof...(I)> lanes_pick(Lanes<T, N> a, Lanes<T, N> b) noexcept {
+  return {(I < N ? a[I] : b[I - N])...};
+}
+
+template <class M, class V> static inline V lanes_select(M mask, V a, V b) noexcept {
+  return V::map([&](int i) {
+    return mask[i] ? a[i] : b[i];
+  });
+}
+
+template <class V> static inline V lanes_max(V a, V b) noexcept {
+  return V::map([&](int i) {
+    return std::max(a[i], b[i]);
+  });
+}
+
+template <class V> static inline V lanes_min(V a, V b) noexcept {
+  return V::map([&](int i) {
+    return std::min(a[i], b[i]);
+  });
+}
+
+template <class To, class From> static inline To lanes_convert(From v) noexcept {
+  return To::map([&](int i) {
+    return v[i];
+  });
 }
 #endif
 
@@ -132,12 +191,266 @@ template <class V, class T> static inline void lanes_store_pairs(T* data, V even
   }(std::make_integer_sequence<int, count>{});
 }
 
+template <class V, class T> static inline void lanes_store_triples(T* data, V a, V b, V c) noexcept {
+  constexpr int count = sizeof(V) / sizeof(T);
+  const auto store = [&]<int Block, int... I>(std::integer_sequence<int, I...>) {
+    constexpr auto position = [](int i) {
+      return Block * count + i;
+    };
+    const auto pairs = lanes_pick<(position(I) / 3 + (position(I) % 3 == 1) * count)...>(a, b);
+    lanes_store(data + position(0), lanes_pick<(position(I) % 3 == 2 ? count + position(I) / 3 : I)...>(pairs, c));
+  };
+  [&]<int... Block>(std::integer_sequence<int, Block...>) {
+    (store.template operator()<Block>(std::make_integer_sequence<int, count>{}), ...);
+  }(std::make_integer_sequence<int, 3>{});
+}
+
+template <class V> static inline auto lanes_to_int16(V v) noexcept {
+  return lanes_convert<Lanes<std::int16_t, sizeof(V) / sizeof(int)>>(lanes_min(lanes_max(v, V{} - 32768), V{} + 32767));
+}
+
+template <int Shift, class V> static inline auto lanes_round_to_int16(V v) noexcept {
+  return lanes_to_int16((v + (1 << (Shift - 1))) >> Shift);
+}
+
+template <class T, class V> static inline auto lanes_array(V v) noexcept {
+  return lanes_load<std::array<T, sizeof(V) / sizeof(T)>>(&v);
+}
+
+template <class V> static inline auto lanes_magnitude(V v) noexcept {
+  return lanes_load<Lanes<int, sizeof(V) / sizeof(int)>>(&v) & 0x7fffffff;
+}
+
+template <class V> static inline V lanes_abs(V v) noexcept {
+  const auto bits = lanes_magnitude(v);
+  return lanes_load<V>(&bits);
+}
+
+template <int N> static inline void unrolled(const auto& body) noexcept {
+  [&]<int... I>(std::integer_sequence<int, I...>) {
+    (body(I), ...);
+  }(std::make_integer_sequence<int, N>{});
+}
+
 using float4 = Lanes<float, 4>;
+static inline void for_channel_lanes(int channels, const auto& run) noexcept {
+  if (channels == 2)
+    run(std::integral_constant<int, 2>{}, [](const auto& sample) {
+      return float4{sample(0), sample(1)};
+    });
+  else
+    run(std::integral_constant<int, 1>{}, [](const auto& sample) {
+      return float4{sample(0)};
+    });
+}
 #if defined(OPUSCPP_SIMD_AVX2)
-using mdct_vec = Lanes<float, 8>;
+using wide_float = Lanes<float, 8>;
 #else
-using mdct_vec = float4;
+using wide_float = float4;
 #endif
+constexpr int wide_lanes = sizeof(wide_float) / sizeof(float);
+using wide_double = Lanes<double, wide_lanes / 2>;
+using int4 = Lanes<std::int32_t, 4>;
+using wide_int = Lanes<std::int32_t, wide_lanes>;
+
+template <class V> static inline V lanes_widen(const std::int16_t* data) noexcept {
+  return lanes_convert<V>(lanes_load<Lanes<std::int16_t, sizeof(V) / sizeof(int)>>(data));
+}
+
+template <class V> using lanes_bits = Lanes<std::uint32_t, sizeof(V) / sizeof(int)>;
+
+template <class V> static inline V lanes_add(V a, V b) noexcept {
+  const auto sum = lanes_load<lanes_bits<V>>(&a) + lanes_load<lanes_bits<V>>(&b);
+  return lanes_load<V>(&sum);
+}
+
+template <class V> static inline V lanes_subtract(V a, V b) noexcept {
+  const auto difference = lanes_load<lanes_bits<V>>(&a) - lanes_load<lanes_bits<V>>(&b);
+  return lanes_load<V>(&difference);
+}
+
+template <class V> static inline V lanes_multiply(V a, V b) noexcept {
+  const auto product = lanes_load<lanes_bits<V>>(&a) * lanes_load<lanes_bits<V>>(&b);
+  return lanes_load<V>(&product);
+}
+
+template <bool Fused> static inline auto lanes_mul_add(auto a, auto b, auto sum) noexcept {
+  if constexpr (Fused)
+    return sum + a * b;
+  const auto product = a * b;
+  return sum + product;
+}
+
+template <bool Fused> static inline auto lanes_mul_add(auto a, auto b, auto c, auto d) noexcept {
+  if constexpr (Fused)
+    return a * b + c * d;
+  const auto first = a * b, second = c * d;
+  return first + second;
+}
+
+template <class V> static inline V lanes_add_pairs(V sum, V a, V b) noexcept {
+#if defined(OPUSCPP_SIMD_AVX2)
+  V pairs;
+  if constexpr (sizeof(V) == 32)
+    lanes_store(&pairs, _mm256_madd_epi16(lanes_load<__m256i>(&a), lanes_load<__m256i>(&b)));
+  else
+    lanes_store(&pairs, _mm_madd_epi16(lanes_load<__m128i>(&a), lanes_load<__m128i>(&b)));
+  return lanes_add(sum, pairs);
+#elif defined(OPUSCPP_SIMD_NEON)
+  const auto x = lanes_load<int32x4_t>(&a), y = lanes_load<int32x4_t>(&b);
+  const auto first = vmlal_s16(lanes_load<int32x4_t>(&sum), vmovn_s32(x), vmovn_s32(y));
+  const auto both = vmlal_s16(first, vshrn_n_s32(x, 16), vshrn_n_s32(y, 16));
+  return lanes_load<V>(&both);
+#else
+  return lanes_add(lanes_add(sum, (a << 16 >> 16) * (b << 16 >> 16)), (a >> 16) * (b >> 16));
+#endif
+}
+
+template <class V> static inline V lanes_mul_wb(V x, V c) noexcept {
+#if defined(OPUSCPP_SIMD_NEON)
+  const V factor = c << 15;
+  const auto product = vqdmulhq_s32(lanes_load<int32x4_t>(&x), lanes_load<int32x4_t>(&factor));
+  return lanes_load<V>(&product);
+#elif defined(OPUSCPP_SIMD_AVX2)
+  const V high = c << 16, low = c & 65535, correction = x & (c >> 31) & 65535;
+  V upper, lower;
+  if constexpr (sizeof(V) == 32) {
+    lanes_store(&upper, _mm256_madd_epi16(lanes_load<__m256i>(&x), lanes_load<__m256i>(&high)));
+    lanes_store(&lower, _mm256_mulhi_epu16(lanes_load<__m256i>(&x), lanes_load<__m256i>(&low)));
+  } else {
+    lanes_store(&upper, _mm_madd_epi16(lanes_load<__m128i>(&x), lanes_load<__m128i>(&high)));
+    lanes_store(&lower, _mm_mulhi_epu16(lanes_load<__m128i>(&x), lanes_load<__m128i>(&low)));
+  }
+  return lanes_add(upper, lower - correction);
+#else
+  return (x >> 16) * c + (((x & 65535) * c) >> 16);
+#endif
+}
+
+template <class V> static inline V lanes_apply_sign(V x, V sign) noexcept {
+  return (x ^ (sign >> 31)) - (sign >> 31);
+}
+
+template <class V> static inline std::int32_t lanes_sum(V v) noexcept {
+#if defined(OPUSCPP_SIMD_NEON)
+  return static_cast<std::int32_t>(vaddvq_u32(lanes_load<uint32x4_t>(&v)));
+#else
+  auto half = lanes_pick<0, 1, 2, 3>(v, v);
+  if constexpr (sizeof(V) == 32)
+    half = lanes_add(half, lanes_pick<4, 5, 6, 7>(v, v));
+  half = lanes_add(half, lanes_pick<2, 3, 0, 1>(half, half));
+  return static_cast<std::int32_t>(lanes_add(half, lanes_pick<1, 0, 3, 2>(half, half))[0]);
+#endif
+}
+
+namespace opuscpp_simd {
+static inline bool finite_samples(const float* input, int count) noexcept {
+  wide_int peaks{};
+  int i = 0;
+  for (; i + wide_lanes <= count; i += wide_lanes)
+    peaks = lanes_max(peaks, lanes_magnitude(lanes_load<wide_float>(input + i)));
+  int peak = lanes_sum((peaks > 0x7f7fffff) & 1);
+  for (; i < count; ++i)
+    peak |= (std::bit_cast<int>(input[i]) & 0x7fffffff) > 0x7f7fffff;
+  return peak == 0;
+}
+
+static inline int normalise_spreading(float* data, int n, float scale, bool& valid) noexcept {
+  wide_int unsafe{}, low{}, middle{}, high{};
+  for (int j = 0; j < n; j += wide_lanes) {
+    const auto y = lanes_load<wide_float>(data + j) * scale;
+    lanes_store(data + j, y);
+    const auto magnitude = lanes_magnitude(y);
+    const auto safe = (magnitude > 0x1fffffff) & (magnitude < 0x40000001);
+    unsafe = unsafe | ((magnitude > 0) & ~safe);
+    const auto clean = magnitude & safe;
+    const auto sample = lanes_load<wide_float>(&clean);
+    const auto power = sample * sample * static_cast<float>(n);
+    low = low - (power < .25f);
+    middle = middle - (power < .0625f);
+    high = high - (power < .015625f);
+  }
+  valid = lanes_sum(unsafe) == 0;
+  const int total = lanes_sum(low | (middle << 8) | (high << 16)), half = n / 2;
+  return ((total & 255) >= half) + (((total >> 8) & 255) >= half) + ((total >> 16) >= half);
+}
+
+template <std::uint32_t Multiplier, std::uint32_t Increment, int Count = 8>
+static inline void excitation8(const std::int16_t* pulses, std::uint16_t* low, std::int8_t* high, std::int32_t* residual, std::int32_t* history, const std::int32_t* prediction, int offset, std::int32_t& seed) noexcept {
+  constexpr int lanes = std::min(Count, wide_lanes);
+  using words = Lanes<std::int32_t, lanes>;
+  using bits = Lanes<std::uint32_t, lanes>;
+  constexpr auto powers = [] {
+    std::array<std::uint32_t, lanes> values{Multiplier};
+    for (int i = 1; i < lanes; ++i)
+      values[i] = values[i - 1] * Multiplier;
+    return values;
+  }();
+  words codes[Count / lanes];
+  for (int i = 0; i < Count; i += lanes) {
+    const auto pulse = lanes_widen<words>(pulses + i);
+    auto state = lanes_load<bits>(&pulse) + Increment;
+    const auto carry = [&]<int Distance>() {
+      state = state + lanes_stride<lanes - Distance, 1>(bits{}, state) * powers[Distance - 1];
+    };
+    carry.template operator()<1>();
+    carry.template operator()<2>();
+    if constexpr (lanes == 8)
+      carry.template operator()<4>();
+    state = state + lanes_load<bits>(powers.data()) * static_cast<std::uint32_t>(seed);
+    seed = static_cast<std::int32_t>(state[lanes - 1]);
+    const auto dither = lanes_subtract(lanes_load<words>(&state), pulse);
+    const auto code = lanes_apply_sign((pulse << 8) + offset + ((pulse > 0) - (pulse < 0)) * 20, dither);
+    codes[i / lanes] = code;
+    auto out = code << 6;
+    if (history) {
+      out = lanes_add(out, lanes_load<words>(prediction + i) << 1);
+      lanes_store(history + i, out << 1);
+    }
+    lanes_store(residual + i, out);
+  }
+  for (int i = 0; low && i < Count; i += lanes) {
+    lanes_store(low + i, lanes_convert<Lanes<std::uint16_t, lanes>>(codes[i / lanes]));
+    lanes_store(high + i, lanes_convert<Lanes<std::int8_t, lanes>>(codes[i / lanes] >> 16));
+  }
+}
+
+static inline int4 lookup8(const std::uint8_t* table, int4 index) noexcept {
+#if defined(OPUSCPP_SIMD_AVX2)
+  const int4 keys = index | -256;
+  const auto found = _mm_shuffle_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(table)), lanes_load<__m128i>(&keys));
+#elif defined(OPUSCPP_SIMD_NEON)
+  const int4 keys = index | -256;
+  const auto found = vqtbl1q_u8(vcombine_u8(vld1_u8(table), vdup_n_u8(0)), lanes_load<uint8x16_t>(&keys));
+#else
+  const int4 found{table[index[0] & 7], table[index[1] & 7], table[index[2] & 7], table[index[3] & 7]};
+#endif
+  return lanes_load<int4>(&found);
+}
+
+template <std::int16_t Bias>
+static inline auto nlsf_step4(std::int16_t* memory, std::int32_t* cost, int* order, std::int16_t target, std::int16_t weight, const std::uint8_t* rates, int predictor, int step, std::int16_t inverse, std::int16_t mu) noexcept {
+  using narrow = Lanes<std::int16_t, 4>;
+  const auto predicted = (lanes_widen<int4>(memory) * predictor) >> 8;
+  const auto floor = ((target - predicted) << 16 >> 16) * inverse >> 16;
+  const auto lower = lanes_max(lanes_min(floor, int4{} + 9), int4{} - 10);
+  int4 output[2], total[2];
+  unrolled<2>([&](int i) {
+    const auto index = lower + i, magnitude = lanes_max(index, -index);
+    output[i] = predicted + (((index << 10) + ((index > 0) - (index < 0)) * Bias) * step >> 16);
+    const auto error = (target - output[i]) << 16 >> 16;
+    const auto rate = lanes_select(magnitude > 3, magnitude * 43 + 108, lookup8(rates, index + 4));
+    total[i] = lanes_add(lanes_load<int4>(cost), lanes_add(lanes_multiply(error * error, int4{} + weight), rate * mu));
+  });
+  const auto exchange = total[0] > total[1];
+  lanes_store(order, int4{0, 1, 2, 3} | (exchange & 4));
+  lanes_store(memory, lanes_convert<narrow>(lanes_select(exchange, output[1], output[0])));
+  lanes_store(memory + 4, lanes_convert<narrow>(lanes_select(exchange, output[0], output[1])));
+  lanes_store(cost, lanes_min(total[0], total[1]));
+  lanes_store(cost + 4, lanes_max(total[0], total[1]));
+  return lanes_array<std::int8_t>(lanes_convert<Lanes<std::int8_t, 4>>(lower));
+}
+}
 
 using opus_int8 = std::int8_t;
 using opus_uint8 = std::uint8_t;
@@ -260,24 +573,13 @@ constexpr int silk_vad_max_work_samples = 400;
 }
 
 static void scale_q16_buffer(opus_int32* data, const int count, const opus_int32 gain_Q16) noexcept {
+  const auto fraction = wide_int{} + opus_int32{static_cast<opus_int16>(gain_Q16)};
+  const auto integer = wide_int{} + ((gain_Q16 >> 16) + ((gain_Q16 >> 15) & 1));
   int i = 0;
-#if defined(OPUSCPP_SIMD_AVX2)
-  const auto gain = _mm256_set1_epi32(gain_Q16);
-  for (; count - i >= 8; i += 8) {
-    const auto samples = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i));
-    const auto even = _mm256_mul_epi32(samples, gain);
-    const auto odd = _mm256_mul_epi32(_mm256_srli_epi64(samples, 32), gain);
-    const auto scaled = _mm256_blend_epi32(_mm256_srli_epi64(even, 16), _mm256_slli_epi64(odd, 16), 0xaa);
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i), scaled);
+  for (; count - i >= wide_lanes; i += wide_lanes) {
+    const auto samples = lanes_load<wide_int>(data + i);
+    lanes_store(data + i, lanes_add(lanes_mul_wb(samples, fraction), lanes_multiply(samples, integer)));
   }
-#elif defined(OPUSCPP_SIMD_NEON)
-  const auto fraction = vdupq_n_s32(static_cast<opus_int16>(gain_Q16) * 32768);
-  const auto integer = vdupq_n_s32((gain_Q16 >> 16) + ((gain_Q16 >> 15) & 1));
-  for (; count - i >= 4; i += 4) {
-    const auto samples = vld1q_s32(data + i);
-    vst1q_s32(data + i, vmlaq_s32(vqdmulhq_s32(samples, fraction), samples, integer));
-  }
-#endif
   for (; i < count; ++i)
     data[i] = multiply_q16(gain_Q16, data[i]);
 }
@@ -339,10 +641,6 @@ template <int Shift>
   return std::bit_cast<opus_int32>(result);
 }
 
-[[nodiscard]] static auto delayed_pulse_from_q10(opus_int32 value_q10) noexcept -> opus_int8 {
-  return static_cast<opus_int8>(rounded_rshift(value_q10, 10));
-}
-
 constexpr opus_uint32 silk_rand_multiplier = 196314165U;
 constexpr opus_uint32 silk_rand_increment = 907633515U;
 
@@ -379,50 +677,37 @@ template <typename T> [[nodiscard]] static auto offset_ptr(void* base, int offse
   return reinterpret_cast<T*>(reinterpret_cast<std::byte*>(base) + offset);
 }
 
-[[nodiscard]] static auto silk_lpc_prediction_loop(const opus_int32* history_end, const opus_int16* coefficients, const int order) noexcept -> opus_int32;
-
-template <int Order>
-  requires(Order == 10 || Order == 16)
-[[nodiscard]] static auto silk_lpc_prediction_q10_fixed(const opus_int32* history_end, const opus_int16* coefficients) noexcept -> opus_int32 {
-  auto tap = [&](const int index) noexcept {
-    return silk_mul_wb(history_end[-index - 1], coefficients[index]);
-  };
-  if constexpr (Order == 16) {
-    opus_int32 sum0 = tap(0) + tap(1) + tap(2) + tap(3);
-    opus_int32 sum1 = tap(4) + tap(5) + tap(6) + tap(7);
-    opus_int32 sum2 = tap(8) + tap(9) + tap(10) + tap(11);
-    const opus_int32 sum3 = tap(12) + tap(13) + tap(14) + tap(15);
-    return static_cast<opus_int32>(8 + (sum0 + sum1) + (sum2 + sum3));
-  }
-  return silk_lpc_prediction_loop(history_end, coefficients, Order);
+template <int Order> [[nodiscard]] static auto silk_lpc_prediction_q10(const opus_int32* history_end, const opus_int16* coefficients) noexcept -> opus_int32 {
+  opus_int32 sum = Order / 2;
+  unrolled<Order>([&](int tap) {
+    sum = silk_mla_wb(sum, history_end[-tap - 1], coefficients[tap]);
+  });
+  return sum;
 }
 
 static inline void silk_decode_lpc_subframe_q14(opus_int32* sLPC_Q14, opus_int16* pxq, const int length, const opus_int16* A_Q12, const opus_int32 gain_Q10, const bool order16) noexcept {
   const auto synthesize = [&]<int Order>() noexcept {
-#if defined(OPUSCPP_HAS_SIMD)
-    opuscpp_simd::DecoderLpcTaps taps;
-    if constexpr (Order == 16)
-      taps = opuscpp_simd::prepare_decoder_lpc(A_Q12);
-    opus_int32 h1 = sLPC_Q14[15], h2 = sLPC_Q14[14], h3 = sLPC_Q14[13], h4 = sLPC_Q14[12];
-#endif
+    constexpr int newest_taps = Order == 16 ? 4 : Order;
+    constexpr int groups = (Order - newest_taps) / 4;
+    std::array<int4, groups> older;
+    for (int tap = newest_taps; tap < Order; ++tap)
+      older[(Order - 1 - tap) / 4][(Order - 1 - tap) % 4] = A_Q12[tap];
+    opus_int32 newest[]{sLPC_Q14[15], sLPC_Q14[14], sLPC_Q14[13], sLPC_Q14[12]};
     for (int i = 0; i < length; ++i) {
-      const auto pred_Q10 = [&] {
-#if defined(OPUSCPP_HAS_SIMD)
-        if constexpr (Order == 16)
-          return opuscpp_simd::decoder_lpc16(sLPC_Q14 + 16 + i, taps, h1, h2, h3, h4);
-#endif
-        return silk_lpc_prediction_q10_fixed<Order>(sLPC_Q14 + 16 + i, A_Q12);
-      }();
-      const opus_int32 value = saturating_add_int32(sLPC_Q14[16 + i], saturating_left_shift<4>(pred_Q10));
-      sLPC_Q14[16 + i] = value;
-#if defined(OPUSCPP_HAS_SIMD)
-      if constexpr (Order == 16) {
-        h4 = h3;
-        h3 = h2;
-        h2 = h1;
-        h1 = value;
-      }
-#endif
+      const auto* oldest = sLPC_Q14 + 16 - Order + i;
+      int4 terms{};
+      unrolled<groups>([&](int group) {
+        terms = lanes_add(terms, lanes_mul_wb(lanes_load<int4>(oldest + 4 * group), older[group]));
+      });
+      auto prediction = static_cast<opus_uint32>(lanes_sum(terms)) + Order / 2;
+      unrolled<newest_taps>([&](int tap) {
+        prediction += static_cast<opus_uint32>(silk_mul_wb(tap < 4 ? newest[tap] : oldest[Order - 1 - tap], A_Q12[tap]));
+      });
+      unrolled<3>([&](int age) {
+        newest[3 - age] = newest[2 - age];
+      });
+      newest[0] = saturating_add_int32(sLPC_Q14[16 + i], saturating_left_shift<4>(std::bit_cast<opus_int32>(prediction)));
+      sLPC_Q14[16 + i] = newest[0];
     }
   };
   if (order16) {
@@ -432,11 +717,6 @@ static inline void silk_decode_lpc_subframe_q14(opus_int32* sLPC_Q14, opus_int16
   }
   for (int j = 0; j < length; ++j)
     pxq[j] = scale_and_saturate_q14<8>(sLPC_Q14[16 + j], gain_Q10);
-}
-
-[[nodiscard]] static auto silk_lpc_prediction_q10(const opus_int32* history_end, const opus_int16* coefficients, const int order) noexcept -> opus_int32 {
-  return order == 10 ? silk_lpc_prediction_q10_fixed<10>(history_end, coefficients)
-                     : silk_lpc_prediction_q10_fixed<16>(history_end, coefficients);
 }
 
 [[nodiscard]] static auto silk_lpc_prediction_loop(const opus_int32* history_end, const opus_int16* coefficients, const int order) noexcept -> opus_int32 {
@@ -457,6 +737,14 @@ static void silk_lpc_synth_q14(opus_int32* s, opus_int32* history, const opus_in
     frame[i] = Mix ? saturate_int16_from_int32(frame[i] + sample) : sample;
   }
   std::memcpy(history, s + n - 16, static_cast<std::size_t>(16 * sizeof(opus_int32)));
+}
+
+template <class V> [[nodiscard]] static inline V silk_ltp_prediction_lanes(const opus_int32* pred_lag_ptr, const opus_int16* coefficients) noexcept {
+  auto prediction = V{} + 2;
+  unrolled<5>([&](int tap) {
+    prediction = lanes_add(prediction, lanes_mul_wb(lanes_load<V>(pred_lag_ptr - tap), V{} + opus_int32{coefficients[tap]}));
+  });
+  return prediction;
 }
 
 [[nodiscard]] static auto silk_ltp_prediction_5tap(const opus_int32* pred_lag_ptr, const opus_int16* coefficients) noexcept -> opus_int32 {
@@ -903,12 +1191,10 @@ struct classical_leak_state {
   opus_uint8 write_pos;
   opus_uint8 read_pos;
   opus_uint8 read_subframe;
-  bool initialized;
   float hp_ener_accum;
   float rnn_state[24];
   opus_val32 downmix_state[3];
   bool pcm_bounded;
-  bool nearest_history_valid;
   classical_leak_record info[100];
   classical_leak_info out_info;
   opus_int8 analysis_read_pos_bak;
@@ -960,10 +1246,6 @@ struct alignas(8) CeltDecoderInternal {
   celt_sig preemph_memD[2];
 };
 static_assert(sizeof(CeltDecoderInternal) == 40);
-
-[[nodiscard]] constexpr auto bitrate_to_bits(opus_int32 bitrate, opus_int32 sample_rate, opus_int32 frame_size) noexcept -> opus_int32 {
-  return bitrate * 6 / (6 * sample_rate / frame_size);
-}
 
 [[nodiscard]] constexpr auto bits_to_bitrate_for_frame_rate(opus_int32 bits, int frame_rate) noexcept -> opus_int32 {
   return frame_rate == 16 ? bits * 100 / 6 : frame_rate == 12 ? bits * 100 / 8
@@ -1111,69 +1393,17 @@ static void clt_mdct_forward_energy_prefix(float*, float*, float*, float*, int);
 static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift, int stride);
 
 [[nodiscard]] static constexpr int ref_opus_packet_get_bandwidth(const unsigned char* data);
-struct celt_peak_result {
-  opus_val32 peak;
-  bool verified_finite;
-};
-
-[[nodiscard]] static celt_peak_result celt_maxabs16(const opus_val16* x, int len) noexcept {
-  if (len <= 0) {
-    return {0, len == 0};
-  }
-#if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
-  if (len >= 16 && len % 8 == 0) {
-    const auto signless = _mm256_set1_epi32(0x7fffffff);
-    auto largest = _mm256_setzero_si256();
-    auto smallest = _mm256_set1_epi32(-1);
-    for (int i = 0; i < len; i += 8) {
-      const auto bits = _mm256_and_si256(_mm256_castps_si256(_mm256_loadu_ps(x + i)), signless);
-      largest = _mm256_max_epi32(largest, bits);
-      smallest = _mm256_min_epu32(smallest, _mm256_sub_epi32(bits, _mm256_set1_epi32(1)));
-    }
-    const auto invalid = _mm256_cmpgt_epi32(largest, _mm256_set1_epi32(0x7f800000));
-    const auto tiny = _mm256_max_epu32(smallest, _mm256_set1_epi32(0x007fffff));
-    const auto unusual = _mm256_or_si256(invalid, _mm256_xor_si256(tiny, smallest));
-    if (_mm256_testz_si256(unusual, unusual)) {
-      auto peak = _mm_max_epi32(_mm256_castsi256_si128(largest), _mm256_extracti128_si256(largest, 1));
-      peak = _mm_max_epi32(peak, _mm_srli_si128(peak, 8));
-      const auto maximum = _mm_cvtsi128_si32(_mm_max_epi32(peak, _mm_srli_si128(peak, 4)));
-      return {maximum == 0 ? -x[0] : std::bit_cast<float>(maximum), maximum < 0x7f800000};
-    }
-  }
-#elif defined(OPUSCPP_SIMD_NEON) && FLT_EVAL_METHOD == 0
-  if (len >= 16) {
-    constexpr opus_uint32 signless = 0x7fffffff, infinity = 0x7f800000;
-    constexpr opus_uint32 subnormal_limit = 0x007fffff;
-    const auto mask = vdupq_n_u32(signless);
-    const auto one = vdupq_n_u32(1);
-    auto largest = vdupq_n_u32(0);
-    auto smallest_nonzero_minus_one = vdupq_n_u32(0xffffffff);
-    int i = 0;
-    for (; i + 3 < len; i += 4) {
-      const auto bits = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(x + i)), mask);
-      largest = vmaxq_u32(largest, bits);
-      smallest_nonzero_minus_one = vminq_u32(smallest_nonzero_minus_one, vsubq_u32(bits, one));
-    }
-    auto maximum = vmaxvq_u32(largest);
-    auto minimum_nonzero_minus_one = vminvq_u32(smallest_nonzero_minus_one);
-    for (; i < len; ++i) {
-      const auto bits = std::bit_cast<opus_uint32>(x[i]) & signless;
-      maximum = std::max(maximum, bits);
-      minimum_nonzero_minus_one = std::min(minimum_nonzero_minus_one, bits - 1);
-    }
-    if (maximum <= infinity && minimum_nonzero_minus_one >= subnormal_limit)
-      return {maximum == 0 ? -x[0] : std::bit_cast<float>(maximum), maximum < infinity};
-  }
-#endif
-
-  auto mn = x[0];
-  auto mx = x[0];
-  for (int index = 1; index < len; ++index) {
-    const auto sample = x[index];
-    mn = std::min(mn, sample);
-    mx = std::max(mx, sample);
-  }
-  return {mx > -mn ? mx : -mn, false};
+[[nodiscard]] static opus_val32 celt_maxabs16(const opus_val16* x, int len) noexcept {
+  wide_float peaks{};
+  int i = 0;
+  for (; i + wide_lanes <= len; i += wide_lanes)
+    peaks = lanes_max(peaks, lanes_abs(lanes_load<wide_float>(x + i)));
+  opus_val32 peak = 0;
+  for (const float lane : lanes_array<float>(peaks))
+    peak = std::max(peak, lane);
+  for (; i < len; ++i)
+    peak = std::max(peak, std::abs(x[i]));
+  return peak;
 }
 
 [[nodiscard]] static constexpr auto celt_atan_norm(float x) noexcept -> float {
@@ -1365,7 +1595,6 @@ struct silk_resampler_state_struct {
 
 static void silk_resampler_init(silk_resampler_state_struct* S, opus_int32 Fs_Hz_in, opus_int32 Fs_Hz_out, int forEnc);
 static void silk_resampler(silk_resampler_state_struct* S, opus_int16 out[], const opus_int16 in[], opus_int32 inLen);
-static int silk_sigm_Q15(int in_Q5);
 static void silk_decode_pitch(opus_int16 lagIndex, opus_uint8 contourIndex, int pitch_lags[], const int Fs_kHz, const int nb_subfr);
 static void silk_LPC_fit(opus_int32* a_QIN, int d);
 template <std::totally_ordered T, bool Increasing> static inline void silk_insertion_sort_top_k(T* a, int* idx, const int L, const int K);
@@ -2059,58 +2288,19 @@ int opus_packet_get_nb_samples(const unsigned char* packet, int len, int Fs) noe
 
 struct pitch_window_power {
   std::array<opus_val32, celt_max_pitch_period / 2 + 1> lookup;
-  opus_val32 terminal;
   bool active = false;
 };
 
-struct pitch_fine_correlations {
-  std::array<std::pair<int, int>, 2> intervals{};
-  std::array<opus_val32, 10> raw;
-  bool active = false;
-};
-
-static bool pitch_fine_correlation_lookup(const pitch_fine_correlations* fine, int period, opus_val32& value) {
-  if (fine == nullptr || !fine->active)
-    return false;
-  const int index = celt_max_pitch_period / 2 - period;
-  int offset = 0;
-  for (const auto [begin, end] : fine->intervals) {
-    if (index >= begin && index < end) {
-      value = fine->raw[offset + index - begin];
-      return true;
-    }
-    offset += end - begin;
-  }
-  return false;
-}
-
-static opus_val16 refine_pitch(const opus_val16*, int, int*, int, opus_val16, pitch_window_power&, const pitch_fine_correlations&);
+static opus_val16 refine_pitch(const opus_val16*, int, int*, int, opus_val16, pitch_window_power&);
 static void pitch_downsample(celt_sig* const* x, int channels, opus_val16* x_lp, int len, celt_sig* const* tail, int split);
 static void xcorr_kernel_c(const opus_val16* x, const opus_val16* y, std::span<opus_val32, 4> sum, int len) {
-  if (len <= 0)
-    return;
-  if constexpr (FLT_EVAL_METHOD == 0) {
-    std::array<opus_val32, 4> accum{sum[0], sum[1], sum[2], sum[3]};
-    for (int i = 0; i < len; ++i) {
-      const auto sample = x[i];
-      for (int lane = 0; lane < 4; ++lane)
-        accum[lane] += sample * y[i + lane];
-    }
-    std::ranges::copy(accum, sum.begin());
-  } else {
-    opus_val32 y0 = y[0], y1 = y[1], y2 = y[2];
-    for (int index = 0; index < len; ++index) {
-      const opus_val32 y3 = y[index + 3];
-      const opus_val32 sample = x[index];
-      sum[0] += sample * y0;
-      sum[1] += sample * y1;
-      sum[2] += sample * y2;
-      sum[3] += sample * y3;
-      y0 = y1;
-      y1 = y2;
-      y2 = y3;
-    }
+  std::array<opus_val32, 4> accum{sum[0], sum[1], sum[2], sum[3]};
+  for (int i = 0; i < len; ++i) {
+    const auto sample = x[i];
+    for (int lane = 0; lane < 4; ++lane)
+      accum[lane] += sample * y[i + lane];
   }
+  std::ranges::copy(accum, sum.begin());
 }
 
 static void dual_inner_prod_c(const opus_val16* x, const opus_val16* y01, const opus_val16* y02, int N, opus_val32& xy1, opus_val32& xy2) {
@@ -2279,16 +2469,16 @@ template <int Shift>
 }
 
 [[nodiscard]] static auto saturating_subtract_int32(opus_int32 lhs, opus_int32 rhs) noexcept -> opus_int32 {
-  const auto lhs_bits = std::bit_cast<opus_uint32>(lhs), rhs_bits = std::bit_cast<opus_uint32>(rhs);
-  const auto result = lhs_bits - rhs_bits;
-  if (((lhs_bits ^ rhs_bits) & (lhs_bits ^ result) & 0x80000000U) != 0)
-    return std::bit_cast<opus_int32>(0x7fffffffU + (lhs_bits >> 31));
-  return std::bit_cast<opus_int32>(result);
+  return saturate_int32(static_cast<opus_int64>(lhs) - rhs);
+}
+
+[[nodiscard]] static auto silk_dot(const opus_int16* a, const opus_int16* b, int n) noexcept -> opus_int64 {
+  return std::inner_product(a, a + n, b, opus_int64{});
 }
 
 [[nodiscard]] static auto inverse_prediction_step(opus_int32 lhs, opus_int32 rhs, opus_int32 rc_q31, opus_int32 rc_mult2, int mult2_q) noexcept -> opus_int64 {
-  const auto reflected = saturating_subtract_int32(lhs, static_cast<opus_int32>(rounded_rshift(static_cast<opus_int64>(rhs) * rc_q31, 31)));
-  return rounded_rshift(static_cast<opus_int64>(reflected) * rc_mult2, mult2_q);
+  const auto reflected = saturate_int32(lhs - ((static_cast<opus_int64>(rhs) * rc_q31 + (1 << 30)) >> 31));
+  return (static_cast<opus_int64>(reflected) * rc_mult2 + (opus_int64{1} << (mult2_q - 1))) >> mult2_q;
 }
 
 template <typename T> static void silk_bwexpander(T* ar, std::size_t count, opus_int32 chirp_Q16) {
@@ -2358,20 +2548,8 @@ static inline opus_int32 LPC_inverse_pred_gain_QA_c(std::span<opus_int32> A_QA) 
     for (int n = 0; n < (k + 1) >> 1; n++) {
       const opus_int32 tmp1 = A_QA[n];
       const opus_int32 tmp2 = A_QA[k - n - 1];
-#if defined(OPUSCPP_SIMD_NEON)
-      const auto left = vset_lane_s32(tmp2, vdup_n_s32(tmp1), 1);
-      const auto right = vrev64_s32(left);
-      const auto term = vmovn_s64(vrshrq_n_s64(vmull_n_s32(right, rc_Q31), 31));
-      const auto sub = vsub_s32(left, term);
-      const auto overflow = vand_s32(veor_s32(left, term), veor_s32(left, sub));
-      const auto saturated = veor_s32(vshr_n_s32(left, 31), vdup_n_s32(opus_int32_max));
-      const auto reflected = vbsl_s32(vreinterpret_u32_s32(vshr_n_s32(overflow, 31)), saturated, sub);
-      const auto result = vrshlq_s64(vmull_n_s32(reflected, rc_mult2), vdupq_n_s64(-mult2Q));
-      const opus_int64 steps[]{vgetq_lane_s64(result, 0), vgetq_lane_s64(result, 1)};
-#else
       const opus_int64 steps[]{inverse_prediction_step(tmp1, tmp2, rc_Q31, rc_mult2, mult2Q),
                                inverse_prediction_step(tmp2, tmp1, rc_Q31, rc_mult2, mult2Q)};
-#endif
       for (const int side : {0, 1}) {
         if (steps[side] > opus_int32_max || steps[side] < opus_int32_min) {
           return 0;
@@ -2610,25 +2788,13 @@ static void silk_gains_dequant(opus_int32 gain_Q16[4], const opus_int8 ind[4], o
   const auto count = samples.size();
   const auto even_count = count & ~std::size_t{1};
   std::size_t index = 0;
-#if defined(OPUSCPP_SIMD_AVX2)
-  auto accumulated = _mm256_setzero_si256();
-  const auto shift = _mm_cvtsi32_si128(shft);
-  for (; index + 16 <= count; index += 16) {
-    const auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(samples.data() + index));
-    accumulated = _mm256_add_epi32(accumulated, _mm256_srl_epi32(_mm256_madd_epi16(x, x), shift));
+  Lanes<opus_uint32, wide_lanes> energies{};
+  for (; index + 2 * wide_lanes <= count; index += 2 * wide_lanes) {
+    const auto pairs = lanes_load<wide_int>(samples.data() + index);
+    const auto squares = lanes_add_pairs(wide_int{}, pairs, pairs);
+    energies = energies + (lanes_load<decltype(energies)>(&squares) >> shft);
   }
-  energy = wrap_add(energy, opuscpp_simd::sum_words(accumulated));
-#elif defined(OPUSCPP_SIMD_NEON)
-  auto accumulated = vdupq_n_u32(0);
-  const auto shift = vdupq_n_s32(-shft);
-  for (; index + 8 <= count; index += 8) {
-    const auto x = vld1q_s16(samples.data() + index);
-    const auto low = vget_low_s16(x);
-    const auto pairs = vpaddq_s32(vmull_s16(low, low), vmull_high_s16(x, x));
-    accumulated = vaddq_u32(accumulated, vshlq_u32(vreinterpretq_u32_s32(pairs), shift));
-  }
-  energy = wrap_add(energy, std::bit_cast<opus_int32>(vaddvq_u32(accumulated)));
-#endif
+  energy = wrap_add(energy, lanes_sum(energies));
   for (; index < even_count; index += 2) {
     const auto first = static_cast<opus_int32>(samples[index]);
     auto pair_energy = first * first;
@@ -2670,12 +2836,6 @@ static void silk_stereo_swap_history(std::array<opus_int16, 2>& history, opus_in
   std::memcpy(history.data(), &x[frame_length], static_cast<std::size_t>(2 * sizeof(opus_int16)));
 }
 
-#if defined(OPUSCPP_SIMD_AVX2)
-static inline __m256i silk_stereo_load_wide(const opus_int16* input) noexcept {
-  return _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(input)));
-}
-#endif
-
 template <int Sign>
 static void silk_stereo_predict_side(std::array<opus_int16, 2>& pred_prev_Q13, const opus_int32 pred_Q13[], const opus_int16 mid[],
                                      opus_int16 side[], int fs_kHz, int frame_length, int width_Q14 = 16384, int previous_width_Q14 = 16384) {
@@ -2684,58 +2844,20 @@ static void silk_stereo_predict_side(std::array<opus_int16, 2>& pred_prev_Q13, c
   const opus_int32 delta1_Q13 = Sign * rounded_i16_product_shift<16>(pred_Q13[1] - pred_prev_Q13[1], denom_Q16);
   const int deltaw_Q14 = silk_mul_wb(width_Q14 - previous_width_Q14, denom_Q16);
   const auto predict = [&](int n, int end, int pred0, int pred1, int width, int delta0, int delta1, int deltaw) {
-#if defined(OPUSCPP_SIMD_AVX2)
-    const auto offsets = _mm256_setr_epi32(1, 2, 3, 4, 5, 6, 7, 8);
-    const auto d0 = _mm256_set1_epi32(delta0), d1 = _mm256_set1_epi32(delta1), dw = _mm256_set1_epi32(deltaw);
-    auto c0 = _mm256_add_epi32(_mm256_set1_epi32(pred0), _mm256_mullo_epi32(offsets, d0));
-    auto c1 = _mm256_add_epi32(_mm256_set1_epi32(pred1), _mm256_mullo_epi32(offsets, d1));
-    auto cw = _mm256_add_epi32(_mm256_set1_epi32(width), _mm256_mullo_epi32(offsets, dw));
-    const auto step0 = _mm256_slli_epi32(d0, 3), step1 = _mm256_slli_epi32(d1, 3), stepw = _mm256_slli_epi32(dw, 3);
-    for (; n + 8 <= end; n += 8) {
-      const auto center = silk_stereo_load_wide(mid + n + 1);
-      const auto low = _mm256_add_epi32(_mm256_slli_epi32(center, 1), _mm256_add_epi32(silk_stereo_load_wide(mid + n), silk_stereo_load_wide(mid + n + 2)));
-      const auto c0i = _mm256_srai_epi32(_mm256_slli_epi32(c0, 16), 16);
-      const auto upper = _mm256_mullo_epi32(_mm256_srai_epi32(low, 7), c0i);
-      const auto lower = _mm256_mullo_epi32(_mm256_and_si256(low, _mm256_set1_epi32(127)), c0i);
-      const auto t0 = _mm256_add_epi32(upper, _mm256_srai_epi32(lower, 7));
-      const auto t1 = _mm256_srai_epi32(_mm256_mullo_epi32(center, _mm256_srai_epi32(_mm256_slli_epi32(c1, 16), 16)), 5);
-      const auto side_in = silk_stereo_load_wide(side + n + 1);
-      const auto side_q8 = Sign == 1 ? _mm256_slli_epi32(side_in, 8) : _mm256_srai_epi32(_mm256_mullo_epi32(side_in, cw), 6);
-      const auto out = _mm256_srai_epi32(_mm256_add_epi32(_mm256_add_epi32(t0, t1), _mm256_add_epi32(side_q8, _mm256_set1_epi32(128))), 8);
-      const auto result = _mm_packs_epi32(_mm256_castsi256_si128(out), _mm256_extracti128_si256(out, 1));
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(side + n + 1), result);
-      c0 = _mm256_add_epi32(c0, step0);
-      c1 = _mm256_add_epi32(c1, step1);
-      cw = _mm256_add_epi32(cw, stepw);
+    wide_int offsets;
+    for (int lane = 0; lane < wide_lanes; ++lane)
+      offsets[lane] = lane + 1;
+    for (; n + wide_lanes <= end; n += wide_lanes) {
+      const auto center = lanes_widen<wide_int>(mid + n + 1), low = lanes_widen<wide_int>(mid + n) + center * 2 + lanes_widen<wide_int>(mid + n + 2);
+      const auto ramp0 = (offsets * delta0 + pred0) << 16 >> 16, ramp1 = (offsets * delta1 + pred1) << 16 >> 16;
+      const auto side_in = lanes_widen<wide_int>(side + n + 1);
+      const auto side_Q8 = Sign == 1 ? side_in << 8 : (side_in * (offsets * deltaw + width)) >> 6;
+      const auto sum = lanes_mul_wb(low << 9, ramp0) + lanes_mul_wb(center << 11, ramp1);
+      lanes_store(side + n + 1, lanes_round_to_int16<8>(side_Q8 + sum));
+      pred0 += wide_lanes * delta0;
+      pred1 += wide_lanes * delta1;
+      width += wide_lanes * deltaw;
     }
-    pred0 = _mm256_extract_epi32(c0, 0) - delta0;
-    pred1 = _mm256_extract_epi32(c1, 0) - delta1;
-    width = _mm256_extract_epi32(cw, 0) - deltaw;
-#elif defined(OPUSCPP_SIMD_NEON)
-    const int32x4_t offsets{1, 2, 3, 4};
-    auto c0 = vmlaq_n_s32(vdupq_n_s32(pred0), offsets, delta0);
-    auto c1 = vmlaq_n_s32(vdupq_n_s32(pred1), offsets, delta1);
-    auto cw = vmlaq_n_s32(vdupq_n_s32(width), offsets, deltaw);
-    const auto step0 = vdupq_n_s32(delta0 * 4), step1 = vdupq_n_s32(delta1 * 4), stepw = vdupq_n_s32(deltaw * 4);
-    const auto load = [](const opus_int16* p) {
-      return vmovl_s16(vld1_s16(p));
-    };
-    for (; n + 4 <= end; n += 4) {
-      const auto center = load(mid + n + 1);
-      const auto low = vaddq_s32(vshlq_n_s32(center, 1), vaddq_s32(load(mid + n), load(mid + n + 2)));
-      const auto t0 = vqdmulhq_s32(vshlq_n_s32(low, 8), vshlq_n_s32(c0, 16));
-      const auto t1 = vqdmulhq_s32(vshlq_n_s32(center, 10), vshlq_n_s32(c1, 16));
-      const auto side_in = load(side + n + 1);
-      const auto side_q8 = Sign == 1 ? vshlq_n_s32(side_in, 8) : vshrq_n_s32(vmulq_s32(side_in, cw), 6);
-      vst1_s16(side + n + 1, vqrshrn_n_s32(vaddq_s32(vaddq_s32(t0, t1), side_q8), 8));
-      c0 = vaddq_s32(c0, step0);
-      c1 = vaddq_s32(c1, step1);
-      cw = vaddq_s32(cw, stepw);
-    }
-    pred0 = vgetq_lane_s32(c0, 0) - delta0;
-    pred1 = vgetq_lane_s32(c1, 0) - delta1;
-    width = vgetq_lane_s32(cw, 0) - deltaw;
-#endif
     for (; n < end; ++n) {
       pred0 += delta0;
       pred1 += delta1;
@@ -2756,21 +2878,11 @@ static void silk_stereo_MS_to_LR(stereo_dec_state* state, opus_int16 x1[], opus_
   silk_stereo_swap_history(state->sSide, x2, frame_length);
   silk_stereo_predict_side<1>(state->pred_prev_Q13, pred_Q13, x1, x2, fs_kHz, frame_length);
   int index = 1;
-#if defined(OPUSCPP_SIMD_AVX2)
-  for (; index + 15 <= frame_length; index += 16) {
-    const auto mid = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x1 + index));
-    const auto side = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x2 + index));
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(x1 + index), _mm256_adds_epi16(mid, side));
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(x2 + index), _mm256_subs_epi16(mid, side));
+  for (; index + wide_lanes <= frame_length + 1; index += wide_lanes) {
+    const auto mid = lanes_widen<wide_int>(x1 + index), side = lanes_widen<wide_int>(x2 + index);
+    lanes_store(x1 + index, lanes_to_int16(mid + side));
+    lanes_store(x2 + index, lanes_to_int16(mid - side));
   }
-#elif defined(OPUSCPP_SIMD_NEON)
-  for (; index + 7 <= frame_length; index += 8) {
-    const auto mid = vld1q_s16(x1 + index);
-    const auto side = vld1q_s16(x2 + index);
-    vst1q_s16(x1 + index, vqaddq_s16(mid, side));
-    vst1q_s16(x2 + index, vqsubq_s16(mid, side));
-  }
-#endif
   for (; index <= frame_length; ++index) {
     const opus_int32 sum = x1[index] + static_cast<opus_int32>(x2[index]);
     const opus_int32 diff = x1[index] - static_cast<opus_int32>(x2[index]);
@@ -2810,7 +2922,6 @@ static void silk_PLC_Reset(silk_decoder_state* psDec) {
   psDec->sPLC.subfr_length = 20;
   psDec->sPLC.nb_subfr = 2;
 }
-static void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, bool allow_low_activity_collapse, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected = false, int capacity_bits = 0);
 constexpr int silk_ltp_order = 5;
 constexpr int silk_ltp_matrix_values = silk_ltp_order * (silk_ltp_order + 1) / 2;
 constexpr int silk_ltp_row_offset(int row) noexcept {
@@ -2818,7 +2929,6 @@ constexpr int silk_ltp_row_offset(int row) noexcept {
 }
 
 static opus_int32 silk_lin2log(const opus_int32 inLin);
-static void silk_control_SNR(silk_encoder_state* psEncC, opus_int32 TargetRate_bps);
 struct silk_shape_state_FLP {
   opus_int8 LastGainIndex;
   float HarmShapeGain_smth, Tilt_smth;
@@ -2869,7 +2979,6 @@ struct silk_sample_history {
 };
 static_assert(sizeof(silk_sample_history) == 1476);
 
-#if defined(OPUSCPP_HAS_SIMD)
 struct silk_warp_cache {
   struct pattern {
     std::array<opus_int16, 16> impulses{};
@@ -2884,16 +2993,9 @@ struct silk_warp_cache {
     auto write = id.impulses.begin();
     const auto dither = std::bit_cast<opus_uint32>(1.e-6f);
     for (int i = 0; i < count; i += 8) {
-#if defined(OPUSCPP_SIMD_AVX2)
-      const auto bits = _mm256_castps_si256(_mm256_loadu_ps(p + i));
-      if (_mm256_testz_si256(bits, bits))
+      const auto block = lanes_load<std::array<std::uint64_t, 4>>(p + i);
+      if ((block[0] | block[1] | block[2] | block[3]) == 0)
         continue;
-#else
-      const auto a = vreinterpretq_u32_f32(vld1q_f32(p + i));
-      const auto b = vreinterpretq_u32_f32(vld1q_f32(p + i + 4));
-      if (vmaxvq_u32(vorrq_u32(a, b)) == 0)
-        continue;
-#endif
       for (int j = i; j < i + 8; ++j) {
         const auto u = std::bit_cast<opus_uint32>(p[j]);
         if (u == 0)
@@ -2920,112 +3022,42 @@ struct silk_silent_cycle {
   opus_uint8 outcome[2][4], turn;
 
   static bool zero(const opus_int16* data, int count) noexcept {
-    if (count % 16)
-      return false;
-#if defined(OPUSCPP_SIMD_AVX2)
-    auto bits = _mm256_setzero_si256();
-    for (int i = 0; i < count; i += 16)
-      bits = _mm256_or_si256(bits, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i)));
-    return _mm256_testz_si256(bits, bits);
-#else
-    auto a = vdupq_n_u16(0), b = a;
-    for (int i = 0; i < count; i += 16) {
-      a = vorrq_u16(a, vreinterpretq_u16_s16(vld1q_s16(data + i)));
-      b = vorrq_u16(b, vreinterpretq_u16_s16(vld1q_s16(data + i + 8)));
-    }
-    return vmaxvq_u16(vorrq_u16(a, b)) == 0;
-#endif
+    return count % 16 == 0 && data[0] == 0 && std::memcmp(data, data + 1, (count - 1) * sizeof(*data)) == 0;
   }
-
-  template <std::size_t N>
-  static void restore(opus_int32* dst, const std::array<opus_int16, N>& src) noexcept {
-    static_assert(N % 8 == 0);
-    for (std::size_t i = 0; i < N; i += 8) {
-#if defined(OPUSCPP_SIMD_AVX2)
-      const auto half = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src.data() + i));
-      _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_cvtepi16_epi32(half));
-#else
-      const auto half = vld1q_s16(src.data() + i);
-      vst1q_s32(dst + i, vmovl_s16(vget_low_s16(half)));
-      vst1q_s32(dst + i + 4, vmovl_high_s16(half));
-#endif
-    }
-  }
-
-  struct comparison {
-#if defined(OPUSCPP_SIMD_AVX2)
-    __m256i wide{}, changed{};
-    bool matches() const noexcept {
-      return _mm256_testz_si256(changed, changed);
-    }
-    bool fits() const noexcept {
-      return _mm256_testz_si256(wide, wide);
-    }
-#else
-    int32x4_t wide{}, changed{};
-    bool matches() const noexcept {
-      return vmaxvq_u32(vreinterpretq_u32_s32(changed)) == 0;
-    }
-    bool fits() const noexcept {
-      return vmaxvq_u32(vreinterpretq_u32_s32(wide)) == 0;
-    }
-#endif
-
-    template <std::size_t N>
-    void exchange(std::array<opus_int16, N>& saved, const opus_int32* from, const opus_int32* next) noexcept {
-      static_assert(N % 8 == 0);
-      for (std::size_t i = 0; i < N; i += 8) {
-#if defined(OPUSCPP_SIMD_AVX2)
-        const auto old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(saved.data() + i));
-        const auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(from + i));
-        const auto b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(next + i));
-        const auto half = _mm_packs_epi32(_mm256_castsi256_si128(a), _mm256_extracti128_si256(a, 1));
-        wide = _mm256_or_si256(wide, _mm256_xor_si256(a, _mm256_cvtepi16_epi32(half)));
-        changed = _mm256_or_si256(changed, _mm256_xor_si256(b, _mm256_cvtepi16_epi32(old)));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(saved.data() + i), half);
-#else
-        const auto old = vld1q_s16(saved.data() + i);
-        const auto a = vld1q_s32(from + i), b = vld1q_s32(from + i + 4);
-        const auto narrow = vcombine_s16(vmovn_s32(a), vmovn_s32(b));
-        wide = vorrq_s32(wide, veorq_s32(a, vmovl_s16(vget_low_s16(narrow))));
-        wide = vorrq_s32(wide, veorq_s32(b, vmovl_high_s16(narrow)));
-        changed = vorrq_s32(changed, veorq_s32(vld1q_s32(next + i), vmovl_s16(vget_low_s16(old))));
-        changed = vorrq_s32(changed, veorq_s32(vld1q_s32(next + i + 4), vmovl_high_s16(old)));
-        vst1q_s16(saved.data() + i, narrow);
-#endif
-      }
-    }
-  };
 
   void load(silk_nsq_state& dst) const noexcept {
     std::fill_n(dst.xq, shape.size(), 0);
-    restore(dst.sLTP_shp_Q14, shape);
-    restore(dst.sLPC_Q14, lpc);
-    restore(dst.sAR2_Q14, feedback);
+    std::ranges::copy(shape, dst.sLTP_shp_Q14);
+    std::ranges::copy(lpc, dst.sLPC_Q14);
+    std::ranges::copy(feedback, dst.sAR2_Q14);
     dst.sLF_AR_shp_Q14 = low;
     dst.sDiff_shp_Q14 = diff;
   }
 
   bool rotate(const silk_nsq_history& before, const silk_nsq_state& next) noexcept {
-    comparison check{};
-    check.exchange(shape, before.sLTP_shp_Q14, next.sLTP_shp_Q14);
-    check.exchange(lpc, before.sLPC_Q14, next.sLPC_Q14);
-    check.exchange(feedback, before.sAR2_Q14, next.sAR2_Q14);
-    const bool same = next.sLF_AR_shp_Q14 == low && next.sDiff_shp_Q14 == diff && check.matches();
+    opus_int32 wide = 0, changed = (next.sLF_AR_shp_Q14 ^ low) | (next.sDiff_shp_Q14 ^ diff);
+    const auto exchange = [&](auto& saved, const opus_int32* from, const opus_int32* following) {
+      for (std::size_t i = 0; i < saved.size(); ++i) {
+        changed |= following[i] ^ saved[i];
+        saved[i] = static_cast<opus_int16>(from[i]);
+        wide |= from[i] ^ saved[i];
+      }
+    };
+    exchange(shape, before.sLTP_shp_Q14, next.sLTP_shp_Q14);
+    exchange(lpc, before.sLPC_Q14, next.sLPC_Q14);
+    exchange(feedback, before.sAR2_Q14, next.sAR2_Q14);
     low = before.sLF_AR_shp_Q14;
     diff = before.sDiff_shp_Q14;
-    turn = check.fits() ? static_cast<opus_uint8>((turn & 1) + 1) : 0;
-    return same;
+    turn = wide ? 0 : static_cast<opus_uint8>((turn & 1) + 1);
+    return changed == 0;
   }
 };
-#endif
 
 struct silk_encoder_state_FLP {
   silk_encoder_state sCmn;
   silk_shape_state_FLP sShape;
   float LTPCorr;
   silk_sample_history x_buf;
-#if defined(OPUSCPP_HAS_SIMD)
   silk_silent_cycle cycle;
   struct {
     std::array<opus_int16, 16> input, decoded, prediction;
@@ -3033,7 +3065,6 @@ struct silk_encoder_state_FLP {
     int activity, survivors, subframes;
   } flat;
   silk_warp_cache warp;
-#endif
 };
 
 struct silk_encoder_control_FLP {
@@ -3201,10 +3232,6 @@ static void reset_vbr_budget(OpusEncoder* st) noexcept {
 
 [[nodiscard]] static constexpr auto encoder_silk_offset(int channels, int application) noexcept -> int {
   return align(sizeof(OpusEncoder)) + align(static_cast<int>(encoder_delay_buffer_count(channels, application) * sizeof(opus_res)));
-}
-
-[[nodiscard]] static constexpr auto encoder_celt_offset(int channels, int application) noexcept -> int {
-  return encoder_silk_offset(channels, application) + (encoder_uses_silk(application) ? align(silk_encoder_get_size(channels)) : 0);
 }
 
 [[nodiscard]] static inline auto encoder_delay_buffer(OpusEncoder* st) noexcept -> opus_res* {
@@ -3660,11 +3687,8 @@ static void update_voip_noise_confidence(OpusEncoder* st, const frame_activity_m
   if (!history.out_info.valid || history.count < 8 || history.prev_tonality < .125f)
     return false;
   const int first_upper_band = held ? 7 : 4;
-  float low = 0.f, high = 0.f;
-  for (int i = 0; i < first_upper_band; ++i)
-    low += history.meanE[i];
-  for (int i = first_upper_band; i < std::ssize(history.meanE); ++i)
-    high += history.meanE[i];
+  const auto split = std::begin(history.meanE) + first_upper_band;
+  const float low = std::accumulate(std::begin(history.meanE), split, 0.f), high = std::accumulate(split, std::end(history.meanE), 0.f);
   return high < (held ? 1e-3f : 1e-6f) * low;
 }
 
@@ -3683,10 +3707,7 @@ static void update_voip_noise_confidence(OpusEncoder* st, const frame_activity_m
 }
 
 [[nodiscard]] static int bandwidth_floor(opus_int32 rate, int channels, bool celt) noexcept {
-  return rate <= 18000 * channels && celt ? 1101 : rate <= 24000 * channels && celt ? 1102
-                                               : rate <= 30000 * channels           ? 1103
-                                               : rate <= 44000 * channels           ? 1104
-                                                                                    : 1105;
+  return 1101 + (!celt || rate > 18000 * channels) + (!celt || rate > 24000 * channels) + (rate > 30000 * channels) + (rate > 44000 * channels);
 }
 
 [[nodiscard]] static int classifier_voice_estimate(OpusEncoder* st) noexcept {
@@ -4003,7 +4024,7 @@ template <std::size_t Capacity>
   const double cross = 2.0 * moments.XY;
   const double mid = total + cross;
   const double side = std::max(0.0, total - cross);
-  const int bits = bitrate_to_bits(equivalent_rate, sample_rate, frame_size);
+  const int bits = equivalent_rate * 6 / (6 * sample_rate / frame_size);
   return side > 0 && bits > 0 && frame_size > 1 && side > mid * std::exp2(-2.0 * bits / (frame_size - 1));
 }
 
@@ -4037,7 +4058,7 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
     st->classical_leak.pcm_bounded = !float_api;
     classical_leak_ingest_pcm(&st->classical_leak, pcm, frame_size, st->channels, st->Fs, lsb_depth);
     classical_leak_get_info(&st->classical_leak, st->Fs, frame_size);
-  } else if (st->classical_leak.initialized) {
+  } else if (st->classical_leak.mem_fill != 0) {
     classical_leak_reset(&st->classical_leak);
   }
   st->bitrate_bps = user_bitrate_to_bitrate(st, frame_rate, max_data_bytes);
@@ -4232,12 +4253,8 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   const auto sample_rate_bandwidth = 1101 + (st->Fs >= 12000) + (st->Fs >= 16000) + (st->Fs >= 24000) + (st->Fs >= 48000);
   celt_enc->lsb_depth = lsb_depth;
   const int det_band = st->classical_leak.out_info.bandwidth;
-  const int detected_bandwidth_limit = !st->classical_leak.out_info.valid ? 0
-                                       : det_band <= 12                   ? 1101
-                                       : det_band <= 14                   ? 1102
-                                       : det_band <= 16                   ? 1103
-                                       : det_band <= 18                   ? 1104
-                                                                          : 1105;
+  const int detected_bandwidth_limit =
+      st->classical_leak.out_info.valid ? 1101 + (det_band > 12) + (det_band > 14) + (det_band > 16) + (det_band > 18) : 0;
   const auto clamp_detected_bandwidth = [&](int bandwidth, opus_int32 rate, bool celt) {
     return detected_bandwidth_limit != 0 ? std::min(bandwidth, std::max(detected_bandwidth_limit, bandwidth_floor(rate, st->stream_channels, celt))) : bandwidth;
   };
@@ -5570,13 +5587,9 @@ static int encode_pcm16_input(OpusEncoder* st, const opus_int16* pcm, int frame_
 }
 
 int opus_encode(OpusEncoder* st, const opus_int16* pcm, int analysis_frame_size, unsigned char* data, int max_data_bytes) noexcept {
-  if (st == nullptr || !has_required_storage(pcm, analysis_frame_size) || !has_required_storage(data, max_data_bytes)) {
+  const int frame_size = st == nullptr ? OPUS_BAD_ARG : frame_size_select(analysis_frame_size, st->Fs);
+  if (frame_size <= 0 || !has_required_storage(pcm, frame_size) || !has_required_storage(data, max_data_bytes))
     return OPUS_BAD_ARG;
-  }
-  const int frame_size = frame_size_select(analysis_frame_size, st->Fs);
-  if (frame_size <= 0) {
-    return -1;
-  }
   constexpr int short_capacity = celt_max_frame_samples * celt_max_channels;
   const int bytes = frame_size * st->channels <= short_capacity ? encode_pcm16_input<short_capacity>(st, pcm, frame_size, data, max_data_bytes)
                                                                 : encode_pcm16_input<opus_max_pcm_samples>(st, pcm, frame_size, data, max_data_bytes);
@@ -5592,13 +5605,9 @@ int opus_encode(OpusEncoder* st, std::span<const opus_int16> pcm, std::span<unsi
 }
 
 int opus_encode_float(OpusEncoder* st, const float* pcm, int analysis_frame_size, unsigned char* data, int out_data_bytes) noexcept {
-  if (st == nullptr || !has_required_storage(pcm, analysis_frame_size) || !has_required_storage(data, out_data_bytes)) {
+  const int frame_size = st == nullptr ? OPUS_BAD_ARG : frame_size_select(analysis_frame_size, st->Fs);
+  if (frame_size <= 0 || !has_required_storage(pcm, frame_size) || !has_required_storage(data, out_data_bytes))
     return OPUS_BAD_ARG;
-  }
-  const int frame_size = frame_size_select(analysis_frame_size, st->Fs);
-  if (frame_size <= 0) {
-    return -1;
-  }
   const int bytes = encode_native(st, pcm, frame_size, data, out_data_bytes, 24, true);
   return replace_sealed_silk_backup(st, data, bytes);
 }
@@ -5751,28 +5760,11 @@ static void compute_band_energies_and_normalise(celt_sig* X, celt_ener* bandE, c
         if (i < analysis_prefix || i >= start) {
           const opus_val16 gain = 1.f / (1e-27f + bandE[i + energy_offset]);
           if (spreading_counts != nullptr && spreading_counts->valid && i >= start && band_width > 8) {
-            opus_uint32 unsafe = 0;
-            const auto energy_bits = std::bit_cast<opus_uint32>(bandE[i + energy_offset]);
-            const bool safe_energy = energy_bits >= 0x29000000U && energy_bits < 0x7f800000U;
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-            if (safe_energy && (band_width & 7) == 0) {
-              static_assert(celt_max_band_samples < 256);
-              spreading_counts->score += opuscpp_simd::normalise_spreading(band, band_width, gain, spreading_counts->valid);
-              ++spreading_counts->bands;
-            } else
-#endif
-            {
-              spreading_counts->score += celt_spreading_band_score(band_width, [&](int j) {
-                band[j] *= gain;
-                const auto bits = std::bit_cast<opus_uint32>(band[j]);
-                const auto magnitude = bits & 0x7fffffffU;
-                const bool safe = safe_energy && (magnitude == 0 || (magnitude >= 0x20000000U && magnitude <= 0x40000000U));
-                unsafe |= static_cast<opus_uint32>(!safe);
-                return std::bit_cast<float>(bits & (0U - static_cast<opus_uint32>(safe)));
-              });
-              ++spreading_counts->bands;
-              spreading_counts->valid = unsafe == 0;
-            }
+            ++spreading_counts->bands;
+            spreading_counts->score += band_width % 8 == 0 ? opuscpp_simd::normalise_spreading(band, band_width, gain, spreading_counts->valid)
+                                                           : celt_spreading_band_score(band_width, [&](int j) {
+                                                               return band[j] *= gain;
+                                                             });
           } else {
             for (int j = 0; j < band_width; ++j) {
               band[j] *= gain;
@@ -5915,75 +5907,35 @@ static void remap_hadamard(celt_norm* X, int N0, int stride, int hadamard, const
   copy_n_items(tmp.data(), static_cast<std::size_t>(N0 * stride), X);
 }
 
-#if defined(OPUSCPP_SIMD_NEON)
-template <int Stride>
-static inline void haar_band_pairs(celt_norm* X, int pairs, int runtime_stride = Stride) {
-  const int stride = Stride != 0 ? Stride : runtime_stride;
+template <int Fixed> static void haar_pairs(celt_norm* X, int pairs, int stride) {
+  if constexpr (Fixed != 0)
+    stride = Fixed;
   for (int pair = 0; pair < pairs; ++pair) {
     auto* low = X + 2 * pair * stride;
     auto* high = low + stride;
-    for (int lane = 0; lane < stride; ++lane) {
-      const opus_val32 left = .70710678f * low[lane], right = .70710678f * high[lane];
-      low[lane] = left + right;
-      high[lane] = left - right;
-    }
-  }
-}
-
-static inline void haar_stride4_pairs(celt_norm* X, int pairs) {
-#if defined(__clang__)
-#pragma clang loop vectorize(disable)
-#endif
-  for (int pair = 0; pair < pairs; ++pair) {
-    auto* low = X + 8 * pair;
-    auto* high = low + 4;
-    for (int lane = 0; lane < 4; ++lane) {
-      const opus_val32 left = .70710678f * low[lane], right = .70710678f * high[lane];
-      low[lane] = left + right;
-      high[lane] = left - right;
-    }
+    if constexpr (Fixed == 4) {
+      const auto a = .70710678f * lanes_load<float4>(low), b = .70710678f * lanes_load<float4>(high);
+      lanes_store(low, a + b);
+      lanes_store(high, a - b);
+    } else
+      for (int i = 0; i < stride; ++i) {
+        const opus_val32 a = .70710678f * low[i], b = .70710678f * high[i];
+        low[i] = a + b;
+        high[i] = a - b;
+      }
   }
 }
 
 static void haar1(celt_norm* X, int N0, int stride) {
-  const auto pairs = N0 >> 1;
-  switch (stride) {
-  case 1:
-    haar_band_pairs<1>(X, pairs);
-    break;
-  case 2:
-    haar_band_pairs<2>(X, pairs);
-    break;
-  case 4:
-    haar_stride4_pairs(X, pairs);
-    break;
-  case 8:
-    haar_band_pairs<8>(X, pairs);
-    break;
-  default:
-    haar_band_pairs<0>(X, pairs, stride);
-    break;
-  }
+  const auto run = stride == 1 ? haar_pairs<1> : stride == 2 ? haar_pairs<2>
+                                             : stride == 4   ? haar_pairs<4>
+                                             : stride == 8   ? haar_pairs<8>
+                                                             : haar_pairs<0>;
+  run(X, N0 >> 1, stride);
 }
-#else
-static void haar1(celt_norm* X, int N0, int stride) {
-  for (int i = 0; i < stride; i++) {
-    for (int j = 0; j < N0 >> 1; j++) {
-      celt_norm* p = X + stride * 2 * j + i;
-      const opus_val32 a = .70710678f * p[0], b = .70710678f * p[stride];
-      p[0] = a + b;
-      p[stride] = a - b;
-    }
-  }
-}
-#endif
 
 static constexpr auto celt_qn_table = numeric_blob_array<opus_uint8>(
     R"blob(01010101020202020202020202040404040404060606060808080A0A0C0C0E0E1012141416181A1E2022262A2E32363A40464C525A626C76808C98A6B6C6D8EA00)blob");
-[[nodiscard]] static constexpr auto celt_quantized_theta_runtime(const int theta, const int qn) noexcept -> int {
-  return celt_udiv(static_cast<opus_uint32>(theta) * 16384U, static_cast<opus_uint32>(qn));
-}
-
 constexpr int celt_max_theta_intervals = 256;
 static bool celt_side_only(const celt_norm* X, int N, int band, int LM) {
   constexpr int theta_endpoint = (1 << 14) - (1 << 13) / celt_max_theta_intervals;
@@ -6157,7 +6109,7 @@ struct celt_split_angle {
 };
 
 static constexpr auto celt_split_value(int i, int qn) noexcept -> celt_split_angle {
-  const auto angle = celt_quantized_theta_runtime(i, qn);
+  const int angle = celt_udiv(static_cast<opus_uint32>(i) * 16384U, static_cast<opus_uint32>(qn));
   const auto gains = celt_theta_gains(angle);
   const int balance = i == 0 || i == qn ? 0 : bitexact_log2tan(gains[1], gains[0]);
   return {static_cast<opus_int16>(angle), static_cast<opus_int16>(gains[0]), static_cast<opus_int16>(gains[1]), static_cast<opus_int16>(balance)};
@@ -6488,6 +6440,19 @@ static constexpr auto celt_pvq_u_fast_rows_storage = [] {
   return celt_pvq_u_entry(dimensions, pulses) + celt_pvq_u_entry(dimensions, pulses + 1);
 }
 
+static int monotone_floor8(const opus_uint32* table, int top, opus_uint32 value) noexcept {
+  for (int lo = std::max(0, top + 1 - wide_lanes);; lo = std::max(0, lo - wide_lanes)) {
+    const auto above = lanes_load<Lanes<opus_uint32, wide_lanes>>(table + lo) > value;
+#if defined(OPUSCPP_SIMD_AVX2)
+    const int count = std::popcount(static_cast<unsigned>(_mm256_movemask_ps(lanes_load<__m256>(&above))));
+#else
+    const int count = -lanes_sum(above);
+#endif
+    if (count < wide_lanes)
+      return lo + wide_lanes - 1 - count;
+  }
+}
+
 static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) noexcept -> opus_uint32 {
   opus_uint32 yy = 0;
   int position = 0;
@@ -6495,39 +6460,13 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
     opus_uint32 p, q;
     const int k0 = k;
     int sign;
-#if defined(OPUSCPP_HAS_SIMD)
     if (n <= 8 || k >= n) {
-#if defined(OPUSCPP_SIMD_AVX2)
-      auto key = opuscpp_simd::pvq_key(index);
-      do {
-        const int k1 = k;
-        k = opuscpp_simd::pvq_floor8(celt_pvq_row(static_cast<unsigned>(n)), k, key, sign);
-        const auto value = static_cast<opus_int16>((k1 - k + sign) ^ sign);
-        out[position++] = value;
-        yy += static_cast<opus_uint32>(value * value);
-      } while (--n > 4 && (n <= 8 || k >= n));
-      index = opuscpp_simd::pvq_index(key);
-      continue;
-#else
       const auto* row = celt_pvq_row(static_cast<unsigned>(n));
       const auto threshold = row[k + 1];
       sign = -(index >= threshold);
       index = index < threshold ? index : index - threshold;
-      k = opuscpp_simd::monotone_floor8(row, k, index);
+      k = monotone_floor8(row, k, index);
       p = row[k];
-#endif
-#else
-    if (k >= n) {
-      const auto* row = celt_pvq_row(static_cast<unsigned>(n));
-      p = row[k + 1];
-      sign = -(index >= p);
-      index -= p & sign;
-      if (row[n] > index) {
-        for (k = n; (p = celt_pvq_row(static_cast<unsigned>(--k))[n]) > index;) {}
-      } else {
-        for (p = row[k]; p > index; p = row[--k]) {}
-      }
-#endif
     } else {
       const int limit = std::max(4, k);
       const auto* lower = celt_pvq_row(static_cast<unsigned>(k)) + n;
@@ -7265,25 +7204,25 @@ OPUSCPP_COLD_NOINLINE static auto celt_preserve_slope(const float* x, int* y, in
 }
 
 static void celt_envelope_products(const float* v, const float* change, const float* extra, int n, float* sum) {
-  constexpr int width = sizeof(mdct_vec) / sizeof(float);
+  constexpr int width = wide_lanes;
   for (int m = 0; m < celt_envelope::lags; m += width) {
-    auto total = lanes_load<mdct_vec>(sum + m);
+    auto total = lanes_load<wide_float>(sum + m);
     for (int j = 0; j < n; ++j) {
-      const auto near = lanes_load<mdct_vec>(v + j + 1 + m) + lanes_reverse(lanes_load<mdct_vec>(v + j - m - width));
-      total = total + change[j] * (extra ? near + lanes_load<mdct_vec>(extra + j + 1 + m) : near);
+      const auto near = lanes_load<wide_float>(v + j + 1 + m) + lanes_reverse(lanes_load<wide_float>(v + j - m - width));
+      total = total + change[j] * (extra ? near + lanes_load<wide_float>(extra + j + 1 + m) : near);
     }
     lanes_store(sum + m, total);
   }
 }
 
 OPUSCPP_COLD_NOINLINE static void celt_lean_to_envelope(const celt_envelope& env, celt_norm* x, int n) {
-  constexpr int lags = celt_envelope::lags, width = sizeof(mdct_vec) / sizeof(float);
+  constexpr int lags = celt_envelope::lags, width = wide_lanes;
   const float* v = env.current.data() + (x - env.band) + lags;
   std::array<float, celt_max_band_samples> pull;
   for (int j = 0; j < n; j += width) {
-    mdct_vec sum{};
+    wide_float sum{};
     for (int m = 1; m <= lags; ++m)
-      sum = sum + env.error[m - 1] * (lanes_load<mdct_vec>(v + j + m) + lanes_load<mdct_vec>(v + j - m));
+      sum = sum + env.error[m - 1] * (lanes_load<wide_float>(v + j + m) + lanes_load<wide_float>(v + j - m));
     lanes_store(pull.data() + j, sum);
   }
   float power = 0;
@@ -8074,10 +8013,7 @@ static int celt_donor_shortlist(const celt_norm* x_orig, int band_i, int spread,
     if (tot <= 1e-12)
       continue;
     const double lead2 = (sl[0] + sl[1]) / tot;
-    double max_sl = 0.0;
-    for (int s = 0; s < 8; ++s)
-      max_sl = std::max(max_sl, sl[s] / tot);
-    if (lead2 <= 0.08 && max_sl >= 0.25) {
+    if (lead2 <= 0.08 && std::ranges::max(sl) / tot >= 0.25) {
       const double e = bandE[(r_L_dom ? 0 : nbEBands) + r];
       receiver_pressure += (static_cast<double>(N) / nr) * (.25 - lead2) * e * e;
     }
@@ -8549,123 +8485,39 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
     *seed = ctx.seed;
 }
 
-static void comb_filter_const_c(opus_val32* y, opus_val32* x, int T, int N, celt_coef g10, celt_coef g11, celt_coef g12) {
-  for (int i = 0; i < N; ++i) {
-    const opus_val32 delayed_0 = x[i - T];
-    const opus_val32 delayed_1 = x[i - T + 1] + x[i - T - 1];
-    const opus_val32 delayed_2 = x[i - T + 2] + x[i - T - 2];
-    y[i] = x[i] + g10 * delayed_0 + g11 * delayed_1 + g12 * delayed_2;
-  }
-}
-
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-[[nodiscard]] static inline auto comb_filter_sample(opus_val32 center, const opus_val32* delayed, celt_coef g10,
-                                                    celt_coef g11, celt_coef g12) noexcept -> opus_val32 {
-  const opus_val32 delayed_0 = delayed[0];
-  const opus_val32 delayed_1 = delayed[1] + delayed[-1];
-  const opus_val32 delayed_2 = delayed[2] + delayed[-2];
-  return center + g10 * delayed_0 + g11 * delayed_1 + g12 * delayed_2;
-}
-
-static void comb_filter_const_tiled(opus_val32* y, opus_val32* x, int T, int N, celt_coef g10, celt_coef g11, celt_coef g12) {
-  int i = 0;
-  constexpr int width = 8;
-  if (T >= 18 && N >= width) {
-    const auto before = std::less<const opus_val32*>{};
-    const bool disjoint = !before(y, x + N) || !before(x - T - 2, y + N);
-    if ((x == y || disjoint) && std::isfinite(g10) && std::isfinite(g11) && std::isfinite(g12)) {
-      const auto* delayed = x - T - 2;
-      const bool joined = T <= N + 2;
-      const int delayed_length = joined ? N + T + 2 : N + 4;
-      if (opuscpp_simd::finite_samples(delayed, delayed_length) &&
-          (joined || opuscpp_simd::finite_samples(x, N))) {
-        const auto* history = x - T;
-        for (; i + width <= N; i += width) {
-          std::array<opus_val32, width> samples;
-          for (int lane = 0; lane < width; ++lane)
-            samples[lane] = comb_filter_sample(x[i + lane], history + i + lane, g10, g11, g12);
-          std::ranges::copy(samples, y + i);
-        }
-      }
-    }
-  }
-  if (i < N)
-    comb_filter_const_c(y + i, x + i, T, N - i, g10, g11, g12);
-}
-
-#endif
-
-static void comb_filter(opus_val32* y, opus_val32* x, int T0, int T1, int N, opus_val16 g0, opus_val16 g1, int tapset0, int tapset1, int overlap) {
-  int i;
-  celt_coef g00, g01, g02, g10, g11, g12;
+static void comb_filter(opus_val32* y, const opus_val32* x, int T0, int T1, int N, opus_val16 g0, opus_val16 g1, int tapset0, int tapset1, int overlap) {
   if (g0 == 0 && g1 == 0) {
-    if (x != y) {
+    if (x != y)
       move_n_items(x, static_cast<std::size_t>(N), y);
-    }
     return;
   }
   T0 = std::max(T0, 15);
   T1 = std::max(T1, 15);
-  g00 = ((g0) * (comb_filter_tapset_gains[tapset0][0]));
-  g01 = ((g0) * (comb_filter_tapset_gains[tapset0][1]));
-  g02 = ((g0) * (comb_filter_tapset_gains[tapset0][2]));
-  g10 = ((g1) * (comb_filter_tapset_gains[tapset1][0]));
-  g11 = ((g1) * (comb_filter_tapset_gains[tapset1][1]));
-  g12 = ((g1) * (comb_filter_tapset_gains[tapset1][2]));
-  if (g0 == g1 && T0 == T1 && tapset0 == tapset1) {
+  if (g0 == g1 && T0 == T1 && tapset0 == tapset1)
     overlap = 0;
-  }
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-  i = 0;
-  constexpr int width = 8;
-  if (overlap >= width && T0 >= 18 && T1 >= 18) {
-    const auto [near, far] = std::minmax(T0, T1);
-    const auto before = std::less<const opus_val32*>{};
-    const bool disjoint = !before(y, x + overlap) || !before(x - far - 2, y + overlap);
-    if ((x == y || disjoint) && std::isfinite(g0) && std::isfinite(g1)) {
-      const int distance = far - near;
-      const auto* oldest = x - far - 2;
-      const bool finite_history = distance <= overlap + 4
-                                      ? opuscpp_simd::finite_samples(oldest, overlap + 4 + distance)
-                                      : opuscpp_simd::finite_samples(oldest, overlap + 4) &&
-                                            opuscpp_simd::finite_samples(x - near - 2, overlap + 4);
-      if (finite_history && opuscpp_simd::finite_samples(x, overlap)) {
-        for (; i + width <= overlap; i += width) {
-          std::array<opus_val32, width> samples;
-          for (int lane = 0; lane < width; ++lane) {
-            const int j = i + lane;
-            const celt_coef f = celt_tables.comb_fade[j];
-            const celt_coef complement = celt_tables.comb_fade_complement[j];
-            const opus_val32 old_period = g00 * x[j - T0] + g01 * (x[j - T0 + 1] + x[j - T0 - 1]) + g02 * (x[j - T0 + 2] + x[j - T0 - 2]);
-            const opus_val32 new_period = g10 * x[j - T1] + g11 * (x[j - T1 + 1] + x[j - T1 - 1]) + g12 * (x[j - T1 + 2] + x[j - T1 - 2]);
-            samples[lane] = x[j] + complement * old_period + f * new_period;
-          }
-          std::ranges::copy(samples, y + i);
-        }
-      }
-    }
-  }
-  for (; i < overlap; i++) {
-#else
-  for (i = 0; i < overlap; i++) {
-#endif
-    const celt_coef f = celt_tables.comb_fade[i];
-    const celt_coef complement = celt_tables.comb_fade_complement[i];
-    const opus_val32 old_period = g00 * x[i - T0] + g01 * (x[i - T0 + 1] + x[i - T0 - 1]) + g02 * (x[i - T0 + 2] + x[i - T0 - 2]);
-    const opus_val32 new_period = g10 * x[i - T1] + g11 * (x[i - T1 + 1] + x[i - T1 - 1]) + g12 * (x[i - T1 + 2] + x[i - T1 - 2]);
-    y[i] = x[i] + complement * old_period + f * new_period;
+  const auto& taps0 = comb_filter_tapset_gains[tapset0];
+  const auto& taps1 = comb_filter_tapset_gains[tapset1];
+  const celt_coef g00 = g0 * taps0[0], g01 = g0 * taps0[1], g02 = g0 * taps0[2];
+  const celt_coef g10 = g1 * taps1[0], g11 = g1 * taps1[1], g12 = g1 * taps1[2];
+  const auto load = [](const float* p) {
+    return lanes_load<wide_float>(p);
+  };
+  int i = 0;
+  for (; i < overlap; i += wide_lanes) {
+    const auto *old = x + i - T0, *next = x + i - T1;
+    const auto old_period = g00 * load(old) + g01 * (load(old + 1) + load(old - 1)) + g02 * (load(old + 2) + load(old - 2));
+    const auto new_period = g10 * load(next) + g11 * (load(next + 1) + load(next - 1)) + g12 * (load(next + 2) + load(next - 2));
+    lanes_store(y + i, load(x + i) + load(&celt_tables.comb_fade_complement[i]) * old_period + load(&celt_tables.comb_fade[i]) * new_period);
   }
   if (g1 == 0) {
-    if (x != y) {
+    if (x != y)
       move_n_items(x + overlap, static_cast<std::size_t>(N - overlap), y + overlap);
-    }
     return;
   }
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-  comb_filter_const_tiled(y + i, x + i, T1, N - i, g10, g11, g12);
-#else
-  comb_filter_const_c(y + i, x + i, T1, N - i, g10, g11, g12);
-#endif
+  for (; i < N; i += wide_lanes) {
+    const auto* delayed = x + i - T1;
+    lanes_store(y + i, load(x + i) + g10 * load(delayed) + g11 * (load(delayed + 1) + load(delayed - 1)) + g12 * (load(delayed + 2) + load(delayed - 2)));
+  }
 }
 
 static constexpr std::array<std::array<signed char, 8>, 4> tf_select_table =
@@ -8736,17 +8588,13 @@ static void celt_commit_band_state(celt_glog* old_band, celt_glog* old_log, celt
     auto* band = old_band + channel * nbEBands;
     auto* log = old_log + channel * nbEBands;
     auto* log2 = old_log2 + channel * nbEBands;
-    auto clear_range = [&](int offset, std::size_t length) {
+    auto clear_range = [&](int offset, int length) {
       std::fill_n(band + offset, length, 0.f);
       std::fill_n(log + offset, length, -(28.f));
       std::fill_n(log2 + offset, length, -(28.f));
     };
-    if (start > 0) {
-      clear_range(0, static_cast<std::size_t>(start));
-    }
-    if (end < nbEBands) {
-      clear_range(end, static_cast<std::size_t>(nbEBands - end));
-    }
+    clear_range(0, start);
+    clear_range(end, nbEBands - end);
   }
 }
 
@@ -8851,84 +8699,27 @@ struct celt_encoder_views {
 }
 
 static bool celt_reflect_mdct(const float* input, float* spectrum, int length) {
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0 && !defined(__FAST_MATH__)
   const int count = length + celt_default_overlap;
-  constexpr auto bound = std::bit_cast<opus_int32>(1e12f);
-#if defined(OPUSCPP_SIMD_AVX2)
-  const auto sign = _mm256_set1_epi32(opus_int32_min);
-  const auto load = [](const float* p) {
-    return _mm256_castps_si256(_mm256_loadu_ps(p));
-  };
-  const auto zero = _mm256_setzero_si256();
-  for (int i = 0; i < count; i += 8) {
-    const auto x = load(input + i);
-    const auto y = load(input + count + i);
-    const auto opposite = _mm256_cmpeq_epi32(_mm256_xor_si256(x, y), sign);
-    const auto zeros = _mm256_cmpeq_epi32(_mm256_andnot_si256(sign, _mm256_or_si256(x, y)), zero);
-    const auto large = _mm256_cmpgt_epi32(_mm256_andnot_si256(sign, x), _mm256_set1_epi32(bound));
-    const auto valid = _mm256_andnot_si256(large, _mm256_or_si256(opposite, zeros));
-    if (_mm256_movemask_epi8(valid) != -1)
+  for (int i = 0; i < count; ++i)
+    if (input[i] != -input[count + i])
       return false;
+  bool exact = true;
+  for (int i = 0; i < length; ++i) {
+    spectrum[length + i] = -spectrum[i];
+    exact &= spectrum[i] != 0;
   }
-  if (std::fegetround() != FE_TONEAREST)
-    return false;
-  auto uncertain = zero;
-  for (int i = 0; i < length; i += 8) {
-    const auto x = load(spectrum + i);
-    uncertain = _mm256_or_si256(uncertain, _mm256_cmpeq_epi32(_mm256_andnot_si256(sign, x), zero));
-    _mm256_storeu_ps(spectrum + length + i, _mm256_castsi256_ps(_mm256_xor_si256(x, sign)));
-  }
-  return _mm256_testz_si256(uncertain, uncertain) != 0;
-#else
-  const auto sign = vdupq_n_u32(0x80000000U);
-  const auto load = [](const float* p) {
-    return vreinterpretq_u32_f32(vld1q_f32(p));
-  };
-  for (int i = 0; i < count; i += 4) {
-    const auto x = load(input + i);
-    const auto y = load(input + count + i);
-    const auto opposite = vceqq_u32(veorq_u32(x, y), sign);
-    const auto zeros = vceqzq_u32(vbicq_u32(vorrq_u32(x, y), sign));
-    const auto valid = vandq_u32(vcleq_u32(vbicq_u32(x, sign), vdupq_n_u32(bound)), vorrq_u32(opposite, zeros));
-    if (vminvq_u32(valid) == 0)
-      return false;
-  }
-  if (std::fegetround() != FE_TONEAREST)
-    return false;
-  auto uncertain = vdupq_n_u32(0);
-  for (int i = 0; i < length; i += 4) {
-    const auto x = load(spectrum + i);
-    uncertain = vorrq_u32(uncertain, vceqzq_u32(vbicq_u32(x, sign)));
-    vst1q_f32(spectrum + length + i, vreinterpretq_f32_u32(veorq_u32(x, sign)));
-  }
-  return vmaxvq_u32(uncertain) == 0;
-#endif
-#else
-  static_cast<void>(input);
-  static_cast<void>(spectrum);
-  static_cast<void>(length);
-  return false;
-#endif
+  return exact;
 }
 
 static void compute_mdcts(int shortBlocks, celt_sig* in, celt_sig* out, int C, int CC, int LM, int upsample, float* forward_scratch) {
   const int overlap = celt_default_overlap;
-  int N, B, shift, i, b, c;
-  if (shortBlocks) {
-    B = shortBlocks;
-    N = celt_short_mdct_size;
-    shift = celt_max_lm;
-  } else {
-    B = 1;
-    N = celt_short_mdct_size << LM;
-    shift = celt_max_lm - LM;
-  }
-  const int bn = B * N;
+  const int B = std::max(shortBlocks, 1), shift = shortBlocks ? celt_max_lm : celt_max_lm - LM;
+  const int N = celt_short_mdct_size << (celt_max_lm - shift), bn = B * N;
   const bool same_input = C == 1 && CC == 2 && std::memcmp(in, in + bn + overlap, static_cast<std::size_t>(bn + overlap) * sizeof(celt_sig)) == 0;
-  for (c = 0; c < (same_input ? 1 : CC); ++c) {
+  for (int c = 0; c < (same_input ? 1 : CC); ++c) {
     if (c == 1 && celt_reflect_mdct(in, out, bn))
       break;
-    for (b = 0; b < B; b++) {
+    for (int b = 0; b < B; b++) {
       clt_mdct_forward_c(in + c * (B * N + overlap) + b * N, &out[b + c * N * B], shift,
                          B, forward_scratch);
     }
@@ -8936,12 +8727,12 @@ static void compute_mdcts(int shortBlocks, celt_sig* in, celt_sig* out, int C, i
   if (same_input)
     copy_n_items(out, static_cast<std::size_t>(bn), out + bn);
   if (CC == 2 && C == 1) {
-    for (i = 0; i < bn; i++) {
+    for (int i = 0; i < bn; i++) {
       out[i] = .5f * out[i] + .5f * out[bn + i];
     }
   }
   if (upsample != 1) {
-    for (c = 0; c < C; ++c) {
+    for (int c = 0; c < C; ++c) {
       const int bound = B * N / upsample;
       auto* band = out + c * B * N;
       for (int j = 0; j < bound; ++j) {
@@ -9251,19 +9042,13 @@ static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog*
   }
   if (C == 2) {
     opus_val16 sum = 0, minXC;
-    for (int i = 0; i < 8; i++) {
-      const int band_start = eband5ms[i] << LM;
-      opus_val32 partial = celt_inner_prod_c(&X[band_start], &X[N0 + band_start], (eband5ms[i + 1] - eband5ms[i]) << LM);
-      sum = ((sum) + (((partial))));
-    }
+    for (int i = 0; i < 8; i++)
+      sum += celt_band_correlation(X, i, LM, N0);
     sum = (((1.f / 8)) * (sum));
     sum = std::min(1.0f, std::fabs(sum));
     minXC = sum;
-    for (int i = 8; i < intensity; i++) {
-      const int band_start = eband5ms[i] << LM;
-      opus_val32 partial = celt_inner_prod_c(&X[band_start], &X[N0 + band_start], (eband5ms[i + 1] - eband5ms[i]) << LM);
-      minXC = std::min(minXC, std::fabs(partial));
-    }
+    for (int i = 8; i < intensity; i++)
+      minXC = std::min(minXC, std::fabs(celt_band_correlation(X, i, LM, N0)));
     const opus_val16 logXC = (static_cast<float>(1.442695040888963387 * std::log((1.001f) - (static_cast<opus_val32>(sum) * static_cast<opus_val32>(sum)))));
     const opus_val16 min_logXC =
         static_cast<float>(1.442695040888963387 * std::log((1.001f) - (static_cast<opus_val32>(minXC) * static_cast<opus_val32>(minXC))));
@@ -9334,33 +9119,6 @@ static int stereo_analysis_tf(const celt_norm* X, int LM, int N0, int intensity,
   const int thetas = bands - (LM <= 1 ? std::min(8, bands) : 0);
   const int band_width = eband5ms[bands] << (LM + 1);
   return (band_width + thetas) * sumMS > band_width * sumLR;
-}
-
-struct stereo_tf_basis_choice {
-  std::uint64_t key = std::numeric_limits<std::uint64_t>::max();
-  int choice = 0;
-};
-
-static int stereo_analysis_tf(const celt_norm* X, int LM, int N0, int intensity, int transient, const int* tf_res,
-                              stereo_tf_basis_choice& cached) {
-  constexpr unsigned level_bits = std::bit_width(static_cast<unsigned>(2 * celt_max_lm));
-  static_assert(celt_stereo_analysis_bands * level_bits < std::numeric_limits<std::uint64_t>::digits);
-  static_assert([] {
-    for (const auto& row : tf_select_table)
-      for (auto level : row)
-        if (level < -celt_max_lm || level > celt_max_lm)
-          return false;
-    return true;
-  }());
-  std::uint64_t key = 0;
-  const int bands = std::min(celt_stereo_analysis_bands, intensity);
-  for (int i = 0; i < bands; ++i)
-    key = (key << level_bits) | static_cast<std::uint64_t>(tf_res[i] + celt_max_lm);
-  if (cached.key != key) {
-    cached.choice = stereo_analysis_tf(X, LM, N0, intensity, transient, tf_res);
-    cached.key = key;
-  }
-  return cached.choice;
 }
 
 static celt_glog median_of_5(const celt_glog* x) {
@@ -9444,8 +9202,7 @@ OPUSCPP_COLD_NOINLINE static void celt_fund_stereo_rise(const celt_norm* x, cons
   }
   if (donor < 0)
     return;
-  const auto* left = x + (eband5ms[peak] << lm);
-  if (std::abs(celt_inner_prod_c(left, left + (celt_short_mdct_size << lm), width << lm)) > .5f)
+  if (std::abs(celt_band_correlation(x, peak, lm, celt_short_mdct_size << lm)) > .5f)
     return;
   int last = end;
   while (last > intensity && !offsets[last - 1])
@@ -9787,11 +9544,10 @@ static void prepare_pitch_window_power(const opus_val16* x, int len, opus_val32 
             (static_cast<opus_val32>(x[len - i]) * static_cast<opus_val32>(x[len - i]));
     power.lookup[i] = std::max(0.f, value);
   }
-  power.terminal = value;
 }
 
-template <bool SharedPower>
-static void find_best_pitch_impl(const opus_val32* xcorr, const opus_val16* y, int len, int max_pitch, int* best_pitch, const pitch_window_power* power, std::span<const std::pair<int, int>> intervals = {}) {
+template <bool SharedPower = false>
+static void find_best_pitch(const opus_val32* xcorr, const opus_val16* y, int len, int max_pitch, int* best_pitch, const pitch_window_power* power = nullptr, std::span<const std::pair<int, int>> intervals = {}) {
   opus_val32 Syy = 1;
   opus_val16 best_num0 = -1, best_num1 = -1;
   opus_val32 best_den0 = 0, best_den1 = 0;
@@ -9838,10 +9594,6 @@ static void find_best_pitch_impl(const opus_val32* xcorr, const opus_val16* y, i
   best_pitch[1] = best_pitch1;
 }
 
-static void find_best_pitch(const opus_val32* xcorr, const opus_val16* y, int len, int max_pitch, int* best_pitch) {
-  find_best_pitch_impl<false>(xcorr, y, len, max_pitch, best_pitch, nullptr);
-}
-
 static void celt_pitch_xcorr_c(const opus_val16* x, const opus_val16* y, opus_val32* xcorr, int len, int max_pitch) {
   int i;
   for (i = 0; i < max_pitch - 3; i += 4) {
@@ -9853,6 +9605,18 @@ static void celt_pitch_xcorr_c(const opus_val16* x, const opus_val16* y, opus_va
     xcorr[i] = celt_inner_prod_c(x, y + i, len);
 }
 
+template <class V, int Vectors>
+static inline void pitch_xcorr_lanes(const float* x, const float* y, float* xcorr, int len, int second) noexcept {
+  V sums[Vectors]{};
+  for (int i = 0; i < len; ++i)
+    unrolled<Vectors>([&](int vector) {
+      sums[vector] = lanes_mul_add<false>(V{} + x[i], lanes_load<V>(y + i + vector * second), sums[vector]);
+    });
+  unrolled<Vectors>([&](int vector) {
+    lanes_store(xcorr + vector * second, sums[vector]);
+  });
+}
+
 static inline bool celt_pitch_xcorr(const opus_val16* x, const opus_val16* y, opus_val32* xcorr, int len, int max_pitch) {
 #if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
   constexpr int minimum_vector_lags = 5;
@@ -9861,9 +9625,9 @@ static inline bool celt_pitch_xcorr(const opus_val16* x, const opus_val16* y, op
       opuscpp_simd::finite_samples(y, len + max_pitch - 1)) {
     int i = 0;
     for (; i < max_pitch - 7; i += 8)
-      opuscpp_simd::pitch_xcorr<>(x, y + i, xcorr + i, len);
+      pitch_xcorr_lanes<wide_float, 8 / wide_lanes>(x, y + i, xcorr + i, len, 4);
     if (max_pitch - i >= minimum_vector_lags) {
-      opuscpp_simd::pitch_xcorr<true>(x, y + i, xcorr + i, len, max_pitch - i);
+      pitch_xcorr_lanes<float4, 2>(x, y + i, xcorr + i, len, max_pitch - i - 4);
       return true;
     }
     if (i < max_pitch)
@@ -9886,7 +9650,7 @@ static int pitch_parabolic_offset(const opus_val32 a, const opus_val32 b, const 
   return 0;
 }
 
-static int pitch_search(const opus_val16* y, int current_offset, int len, int max_pitch, pitch_window_power* power = nullptr, pitch_fine_correlations* fine = nullptr) {
+static int pitch_search(const opus_val16* y, int current_offset, int len, int max_pitch, pitch_window_power* power = nullptr) {
   const auto* x_lp = y + current_offset;
   const int coarse_offset = current_offset >> 1;
   const int coarse_length = len >> 2;
@@ -9915,25 +9679,12 @@ static int pitch_search(const opus_val16* y, int current_offset, int len, int ma
     fine_intervals[0].second = std::max(fine_intervals[0].second, fine_intervals[1].second);
     fine_intervals[1] = {0, 0};
   }
-  if (fine != nullptr) {
-    fine->intervals = fine_intervals;
-    const int count = fine_intervals[0].second - fine_intervals[0].first + fine_intervals[1].second - fine_intervals[1].first;
-    fine->active = FLT_EVAL_METHOD == 0 && len > 0 && len <= celt_max_frame_samples && current_offset == celt_max_pitch_period / 2 &&
-                   count >= 0 && count <= static_cast<int>(fine->raw.size());
-  }
-  int raw_offset = 0;
   for (const auto [begin, end] : fine_intervals) {
     if (begin >= end)
       continue;
     celt_pitch_xcorr(x_lp, y + begin, xcorr.data() + begin, len >> 1, end - begin);
-    for (int i = begin; i < end; ++i) {
-      if (fine != nullptr && fine->active) {
-        fine->raw[raw_offset++] = xcorr[i];
-        if ((std::bit_cast<opus_uint32>(xcorr[i]) & 0x7f800000U) == 0x7f800000U)
-          fine->active = false;
-      }
+    for (int i = begin; i < end; ++i)
       xcorr[i] = std::max(-1.f, xcorr[i]);
-    }
   }
   if (power != nullptr)
     power->active = false;
@@ -9941,7 +9692,7 @@ static int pitch_search(const opus_val16* y, int current_offset, int len, int ma
       current_offset == celt_max_pitch_period / 2 && std::fegetround() == FE_TONEAREST) {
     prepare_pitch_window_power(x_lp, len >> 1, celt_inner_prod_c(x_lp, x_lp, len >> 1), *power);
     power->active = true;
-    find_best_pitch_impl<true>(xcorr.data(), y, len >> 1, max_pitch >> 1, best_pitch.data(), power, fine_intervals);
+    find_best_pitch<true>(xcorr.data(), y, len >> 1, max_pitch >> 1, best_pitch.data(), power, fine_intervals);
   } else {
     find_best_pitch(xcorr.data(), y, len >> 1, max_pitch >> 1, best_pitch.data());
   }
@@ -9992,9 +9743,8 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
       auto* pitch_buf = pitch_storage.data();
       pitch_downsample(FLT_EVAL_METHOD != 0 ? pre.data() : history.data(), CC, pitch_buf, (max_period + N) >> 1, samples.data(), max_period >> 1);
       pitch_window_power shared_power;
-      pitch_fine_correlations fine_correlations;
-      pitch_index = max_period - pitch_search(pitch_buf, max_period / 2, N, max_period - 3 * min_period, &shared_power, &fine_correlations);
-      gain1 = refine_pitch(pitch_buf, N, &pitch_index, st->prefilter_period, st->prefilter_gain, shared_power, fine_correlations);
+      pitch_index = max_period - pitch_search(pitch_buf, max_period / 2, N, max_period - 3 * min_period, &shared_power);
+      gain1 = refine_pitch(pitch_buf, N, &pitch_index, st->prefilter_period, st->prefilter_gain, shared_power);
       gain1 = (((.7f)) * (gain1));
       if (st->loss_rate > 2)
         gain1 *= .5f;
@@ -10175,20 +9925,6 @@ struct celt_input_metrics {
   const int len2 = len / 2;
   const float forward_decay = allow_weak_transients ? .03125f : .0625f;
   *weak_transient = false;
-  const auto account_channel = [&](float mean, float maxE, const float* values, int stride, int c) {
-    mean = std::sqrt(mean * maxE * .5f * len2);
-    const opus_val32 norm = static_cast<opus_val32>(len2) / (1e-15f + mean);
-    opus_int32 unmask = 0;
-    for (int i = 12; i < len2 - 5; i += 4) {
-      const int id = static_cast<int>(std::min(127.f, 64 * norm * (values[stride * i] + 1e-15f)));
-      unmask += inv_table[id];
-    }
-    unmask = 64 * unmask * 4 / (6 * (len2 - 17));
-    if (unmask > mask_metric) {
-      *tf_chan = c;
-      mask_metric = unmask;
-    }
-  };
   const auto highpass = [](auto& memory0, auto& memory1, auto x) {
     const auto y = memory0 + x;
     const auto previous = memory0;
@@ -10196,132 +9932,49 @@ struct celt_input_metrics {
     memory1 = x - previous;
     return y;
   };
-  bool equivalent = C == 2;
-  int serial_channels = C;
-#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-  if (C == 2 && len % 8 == 0) {
-    const auto signless = _mm256_set1_epi32(0x7fffffff);
-    const auto limit = _mm256_set1_epi32(std::bit_cast<opus_int32>(1e12f));
-    auto diff = _mm256_setzero_si256();
-    auto peak = diff;
-    for (int i = 0; i < len; i += 8) {
-      const auto left = _mm256_castps_si256(_mm256_loadu_ps(in + i));
-      const auto right = _mm256_castps_si256(_mm256_loadu_ps(in + len + i));
-      diff = _mm256_or_si256(diff, _mm256_xor_si256(left, right));
-      peak = _mm256_max_epi32(peak, _mm256_max_epi32(_mm256_and_si256(left, signless), _mm256_and_si256(right, signless)));
-    }
-    const auto too_large = _mm256_cmpgt_epi32(peak, limit);
-    if (_mm256_testz_si256(diff, diff)) {
-      serial_channels = 1;
-      equivalent = false;
-    } else if (_mm256_testz_si256(too_large, too_large)) {
-      auto filter0 = _mm_setzero_ps(), filter1 = filter0, mean = filter0, memory = filter0;
-      const auto forward = _mm_set1_ps(1.f - forward_decay);
-      const auto scale = _mm_set1_ps(forward_decay);
-      for (int i = 0; i < len2; ++i) {
-        const auto load_pair = [](const float* x) {
-          return _mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(x)));
-        };
-        const auto xy = _mm_unpacklo_ps(load_pair(in + 2 * i), load_pair(in + len + 2 * i));
-        auto y0 = highpass(filter0, filter1, _mm_movelh_ps(xy, xy));
-        auto y1 = highpass(filter0, filter1, _mm_movehl_ps(xy, xy));
-        if (i < 6) {
-          y0 = _mm_setzero_ps();
-          y1 = y0;
-        }
-        const auto energy = y0 * y0 + y1 * y1;
-        mean += energy;
-        memory = energy + forward * memory;
-        _mm_storel_epi64(reinterpret_cast<__m128i*>(envelope + 2 * i), _mm_castps_si128(scale * memory));
-      }
-      memory = _mm_setzero_ps();
-      auto largest = memory;
-      for (int i = len2 - 1; i >= 0; --i) {
-        memory = _mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(envelope + 2 * i))) + .875f * memory;
-        const auto value = .125f * memory;
-        _mm_storel_epi64(reinterpret_cast<__m128i*>(envelope + 2 * i), _mm_castps_si128(value));
-        largest = _mm_max_ps(value, largest);
-      }
-      account_channel(mean[0], largest[0], envelope, 2, 0);
-      account_channel(mean[1], largest[1], envelope + 1, 2, 1);
-      serial_channels = 0;
-    }
-  }
-#elif defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
-  if (C == 2 && len % 4 == 0) {
-    const auto signless = vdupq_n_u32(0x7fffffff);
-    const auto limit = vdupq_n_u32(std::bit_cast<opus_uint32>(1e12f));
-    auto diff = vdupq_n_u32(0);
-    auto too_large = diff;
-    for (int i = 0; i < len; i += 4) {
-      const auto left = vreinterpretq_u32_f32(vld1q_f32(in + i));
-      const auto right = vreinterpretq_u32_f32(vld1q_f32(in + len + i));
-      diff = vorrq_u32(diff, veorq_u32(left, right));
-      const auto peak = vmaxq_u32(vandq_u32(left, signless), vandq_u32(right, signless));
-      too_large = vorrq_u32(too_large, vcgtq_u32(peak, limit));
-    }
-    if (vmaxvq_u32(diff) == 0) {
-      serial_channels = 1;
-      equivalent = false;
-    } else if (vmaxvq_u32(too_large) == 0) {
-      auto filter0 = vdup_n_f32(0.f), filter1 = filter0, mean = filter0, memory = filter0;
-      for (int i = 0; i < len2; ++i) {
-        auto y0 = highpass(filter0, filter1, float32x2_t{in[2 * i], in[len + 2 * i]});
-        auto y1 = highpass(filter0, filter1, float32x2_t{in[2 * i + 1], in[len + 2 * i + 1]});
-        if (i < 6) {
-          y0 = vdup_n_f32(0.f);
-          y1 = y0;
-        }
-        const auto energy = y0 * y0 + y1 * y1;
-        mean += energy;
-        memory = energy + (1.f - forward_decay) * memory;
-        vst1_f32(envelope + 2 * i, forward_decay * memory);
-      }
-      memory = vdup_n_f32(0.f);
-      auto largest = memory;
-      for (int i = len2 - 1; i >= 0; --i) {
-        memory = vld1_f32(envelope + 2 * i) + .875f * memory;
-        const auto value = .125f * memory;
-        vst1_f32(envelope + 2 * i, value);
-        largest = vbsl_f32(vcgt_f32(value, largest), value, largest);
-      }
-      account_channel(vget_lane_f32(mean, 0), vget_lane_f32(largest, 0), envelope, 2, 0);
-      account_channel(vget_lane_f32(mean, 1), vget_lane_f32(largest, 1), envelope + 1, 2, 1);
-      serial_channels = 0;
-    }
-  }
-#endif
-  for (int c = 0; c < serial_channels; ++c) {
-    if (c == 1 && equivalent)
-      break;
-    opus_val32 filter_mem0 = 0, filter_mem1 = 0;
-    opus_val32 mean = 0, mem0 = 0;
+  for_channel_lanes(C, [&](auto channels, const auto& gather) {
+    const auto input = [&](int i) {
+      return gather([&](int c) {
+        return in[c * len + i];
+      });
+    };
+    using word = std::conditional_t<channels == 2, std::uint64_t, std::uint32_t>;
+    using packed = Lanes<word, 16 / sizeof(word)>;
+    const auto store = [&](int i, float4 v) {
+      lanes_store(envelope + channels * i, lanes_load<packed>(&v)[0]);
+    };
+    float4 filter0{}, filter1{}, energies{}, memory{}, largest{};
     for (int i = 0; i < len2; ++i) {
-      const opus_val32 x0 = in[2 * i + c * len];
-      opus_val32 y0 = highpass(filter_mem0, filter_mem1, x0);
-      const opus_val32 x1 = in[2 * i + 1 + c * len];
-      opus_val32 y1 = highpass(filter_mem0, filter_mem1, x1);
-      if (equivalent)
-        equivalent = std::bit_cast<opus_uint32>(x0) == std::bit_cast<opus_uint32>(in[2 * i + len]) &&
-                     std::bit_cast<opus_uint32>(x1) == std::bit_cast<opus_uint32>(in[2 * i + 1 + len]);
-      if (i < 6) {
-        y0 = 0;
-        y1 = 0;
-      }
-      const opus_val32 x2 = y0 * y0 + y1 * y1;
-      mean += x2;
-      mem0 = x2 + (1.f - forward_decay) * mem0;
-      envelope[i] = forward_decay * mem0;
+      auto y0 = highpass(filter0, filter1, input(2 * i));
+      auto y1 = highpass(filter0, filter1, input(2 * i + 1));
+      if (i < 6)
+        y0 = y1 = float4{};
+      const float4 energy = y0 * y0 + y1 * y1;
+      energies = energies + energy;
+      memory = energy + (1.f - forward_decay) * memory;
+      store(i, forward_decay * memory);
     }
-    mem0 = 0;
-    float maxE = 0;
+    memory = float4{};
     for (int i = len2 - 1; i >= 0; --i) {
-      mem0 = envelope[i] + 0.875f * mem0;
-      envelope[i] = 0.125f * mem0;
-      maxE = std::max(maxE, 0.125f * mem0);
+      const packed smoothed{lanes_load<word>(envelope + channels * i)};
+      memory = lanes_load<float4>(&smoothed) + .875f * memory;
+      const float4 value = .125f * memory;
+      store(i, value);
+      largest = lanes_max(largest, value);
     }
-    account_channel(mean, maxE, envelope, 1, c);
-  }
+    unrolled<channels>([&](int c) {
+      const float mean = std::sqrt(energies[c] * largest[c] * .5f * len2);
+      const opus_val32 norm = static_cast<opus_val32>(len2) / (1e-15f + mean);
+      opus_int32 unmask = 0;
+      for (int i = 12; i < len2 - 5; i += 4)
+        unmask += inv_table[static_cast<int>(std::min(127.f, 64 * norm * (envelope[channels * i + c] + 1e-15f)))];
+      unmask = 64 * unmask * 4 / (6 * (len2 - 17));
+      if (unmask > mask_metric) {
+        *tf_chan = c;
+        mask_metric = unmask;
+      }
+    });
+  });
   is_transient = mask_metric > 200;
   if (toneishness > .98f && tone_freq < .026f) {
     is_transient = 0;
@@ -10418,98 +10071,51 @@ static double celt_upper_band_density(const celt_sig* spectrum, int start, int e
 [[nodiscard]] static inline auto celt_preemphasise_input(CeltEncoderInternal* st, const opus_res* pcm, celt_sig* in, celt_sig* prefilter_mem, int N) -> celt_input_metrics {
   const int channels = st->channels;
   constexpr int overlap = celt_default_overlap;
-  const auto preemphasise = [](const opus_res* pcmp, celt_sig* inp, int N, int CC, int upsample, celt_sig* mem, bool clip) -> opus_val32 {
-    opus_val32 abs_sum = 0;
-    celt_sig m = *mem;
-    const auto emphasise = [&](int i, celt_sig x) {
-      inp[i] = x - m;
-      abs_sum += std::abs(inp[i]);
-      m = celt_preemphasis[0] * x;
-    };
-    if (upsample == 1 && !clip) {
-      for (int i = 0; i < N; ++i)
-        emphasise(i, 32768.f * pcmp[CC * i]);
-    } else {
-      if (upsample != 1)
-        zero_n_items(inp, static_cast<std::size_t>(N));
-      for (int i = 0; i < N / upsample; ++i) {
-        const celt_sig x = 32768.f * pcmp[CC * i];
-        inp[i * upsample] = clip ? std::clamp(x, -65536.f, 65536.f) : x;
-      }
-      for (int i = 0; i < N; ++i)
-        emphasise(i, inp[i]);
-    }
-    *mem = m;
-    return abs_sum;
-  };
+  const int upsample = st->upsample;
   celt_input_metrics metrics;
-  const int head_samples = channels * (N - overlap) / st->upsample;
-  const auto head = celt_maxabs16(pcm, head_samples);
-  opus_val32 sample_max = std::max<opus_val32>(st->overlap_max, head.peak);
-  const auto tail = celt_maxabs16(pcm + head_samples, channels * overlap / st->upsample);
-  st->overlap_max = tail.peak;
+  const int head_samples = channels * (N - overlap) / upsample;
+  opus_val32 sample_max = std::max(st->overlap_max, celt_maxabs16(pcm, head_samples));
+  st->overlap_max = celt_maxabs16(pcm + head_samples, channels * overlap / upsample);
   sample_max = std::max(sample_max, st->overlap_max);
   metrics.silence = sample_max <= static_cast<opus_val16>(1) / (1 << st->lsb_depth);
-  const bool need_clip = sample_max > 65536.f;
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0 && !defined(__FAST_MATH__)
-  if (channels == 2 && st->upsample == 1 && !need_clip && N % 4 == 0 &&
-      opuscpp_simd::finite_samples(st->preemph_memE, 2) &&
-      ((head.verified_finite && tail.verified_finite) || opuscpp_simd::finite_samples(pcm, N * 2))) {
-    auto* const left = in + overlap;
-    auto* const right = left + N + overlap;
-#if defined(OPUSCPP_SIMD_AVX2)
-    const auto initial = _mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(st->preemph_memE)));
-    auto memory = _mm_movelh_ps(initial, initial);
-    auto sum = _mm_setzero_ps();
-    const auto pair = [&](const float* p) {
-      const auto x = _mm_mul_ps(_mm_loadu_ps(p), _mm_set1_ps(32768.f));
-      const auto next = _mm_mul_ps(x, _mm_set1_ps(celt_preemphasis[0]));
-      const auto y = _mm_sub_ps(x, _mm_shuffle_ps(memory, next, _MM_SHUFFLE(1, 0, 3, 2)));
-      memory = next;
-      const auto magnitude = _mm_andnot_ps(_mm_set1_ps(-0.f), y);
-      sum = _mm_add_ps(sum, _mm_movelh_ps(magnitude, magnitude));
-      sum = _mm_add_ps(sum, _mm_movehl_ps(magnitude, magnitude));
-      return y;
-    };
-    for (int i = 0; i < N; i += 4) {
-      const auto a = pair(pcm + 2 * i);
-      const auto b = pair(pcm + 2 * i + 4);
-      _mm_storeu_ps(left + i, _mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)));
-      _mm_storeu_ps(right + i, _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
-    }
-    _mm_storel_epi64(reinterpret_cast<__m128i*>(st->preemph_memE), _mm_castps_si128(_mm_movehl_ps(memory, memory)));
-    _mm_storel_epi64(reinterpret_cast<__m128i*>(metrics.abs_sum.data()), _mm_castps_si128(sum));
-#else
-    auto memory = vld1_f32(st->preemph_memE);
-    auto sum = vdup_n_f32(0.f);
-    const auto pair = [&](const float* p) {
-      const auto x = vmulq_n_f32(vld1q_f32(p), 32768.f);
-      const auto next = vmulq_n_f32(x, celt_preemphasis[0]);
-      const auto y = vsubq_f32(x, vcombine_f32(memory, vget_low_f32(next)));
-      memory = vget_high_f32(next);
-      sum = vadd_f32(sum, vabs_f32(vget_low_f32(y)));
-      sum = vadd_f32(sum, vabs_f32(vget_high_f32(y)));
-      return y;
-    };
-    for (int i = 0; i < N; i += 4) {
-      const auto a = pair(pcm + 2 * i);
-      const auto b = pair(pcm + 2 * i + 4);
-      vst1q_f32(left + i, vuzp1q_f32(a, b));
-      vst1q_f32(right + i, vuzp2q_f32(a, b));
-    }
-    vst1_f32(st->preemph_memE, memory);
-    vst1_f32(metrics.abs_sum.data(), sum);
-#endif
-    for (int c = 0; c < 2; ++c)
-      copy_n_items(&prefilter_mem[(1 + c) * celt_max_pitch_period - overlap], static_cast<std::size_t>(overlap), in + c * (N + overlap));
-    return metrics;
+  std::array<opus_res, celt_max_channels * celt_max_frame_samples> expanded;
+  if (const bool need_clip = sample_max > 65536.f; upsample != 1 || need_clip) {
+    const float limit = need_clip ? 2.f : std::numeric_limits<float>::infinity();
+    expanded.fill(0.f);
+    for (int i = 0; i < N / upsample; ++i)
+      for (int c = 0; c < channels; ++c)
+        expanded[channels * upsample * i + c] = std::clamp(pcm[channels * i + c], -limit, limit);
+    pcm = expanded.data();
   }
-#endif
-  for (int c = 0; c < channels; ++c) {
-    metrics.abs_sum[static_cast<std::size_t>(c)] =
-        preemphasise(pcm + c, in + c * (N + overlap) + overlap, N, channels, st->upsample, st->preemph_memE + c, need_clip);
+  for_channel_lanes(channels, [&](auto count, const auto&) {
+    float4 memory{};
+    std::array<float, 2> sum{};
+    unrolled<count>([&](int c) {
+      memory[4 - count + c] = st->preemph_memE[c];
+    });
+    for (int i = 0; i < N; i += 4) {
+      float4 y[count];
+      unrolled<count>([&](int part) {
+        const float4 x = 32768.f * lanes_load<float4>(pcm + count * i + 4 * part), next = celt_preemphasis[0] * x;
+        y[part] = x - lanes_stride<4 - count, 1>(memory, next);
+        memory = next;
+        const float4 magnitude = lanes_abs(y[part]);
+        unrolled<4>([&](int lane) {
+          sum[lane % count] += magnitude[lane];
+        });
+      });
+      unrolled<count>([&](int c) {
+        lanes_store(in + c * (N + overlap) + overlap + i, count == 1 ? y[0] : c == 0 ? lanes_stride<0, 2>(y[0], y[count - 1])
+                                                                                     : lanes_stride<1, 2>(y[0], y[count - 1]));
+      });
+    }
+    unrolled<count>([&](int c) {
+      st->preemph_memE[c] = memory[4 - count + c];
+      metrics.abs_sum[c] = sum[c];
+    });
+  });
+  for (int c = 0; c < channels; ++c)
     copy_n_items(&prefilter_mem[(1 + c) * celt_max_pitch_period - overlap], static_cast<std::size_t>(overlap), in + c * (N + overlap));
-  }
   return metrics;
 }
 
@@ -10574,13 +10180,7 @@ static void celt_update_signal_bw_retained(CeltEncoderInternal* st, const celt_g
   }
 }
 
-namespace {
-template <typename T> struct max_abs_result {
-  T value;
-  int index;
-};
-
-template <typename T> [[nodiscard]] constexpr auto max_abs_index(std::span<const T> coefs) noexcept -> max_abs_result<T> {
+template <typename T> [[nodiscard]] static constexpr std::pair<T, int> max_abs_index(std::span<const T> coefs) noexcept {
   auto max_abs = T{-1};
   auto max_index = 0;
   for (auto index = 0; index < static_cast<int>(coefs.size()); ++index) {
@@ -10591,7 +10191,6 @@ template <typename T> [[nodiscard]] constexpr auto max_abs_index(std::span<const
     }
   }
   return {max_abs, max_index};
-}
 }
 
 inline void celt_fold_attack::align(celt_norm* X, int N, const celt_ener* bandE, int coded, int intensity, const int* tf, const int* pulses) {
@@ -10627,7 +10226,7 @@ inline void celt_fold_attack::align(celt_norm* X, int N, const celt_ener* bandE,
     if (tf[b] > 0 || major[b] <= 2.f * minor[b])
       continue;
     const int pos = b * blocks;
-    if (max_abs_index<float>({src + pos, blocks}).index == onset && max_abs_index<float>({dst + pos, blocks}).index != onset) {
+    if (max_abs_index<float>({src + pos, blocks}).second == onset && max_abs_index<float>({dst + pos, blocks}).second != onset) {
       std::copy_n(src + pos, blocks, dst + pos);
       if (quiet && b >= 5)
         std::copy_n(src + pos, blocks, original.data() + blocks * (b - 5));
@@ -11664,7 +11263,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   celt_intensity_split intensity_split{X, bandE, 0, tf_res.data(), {}};
   int spread_decision, dual_stereo, anti_collapse_rsv, codedBands;
   opus_int32 balance;
-  stereo_tf_basis_choice tf_basis_choice;
   int tf_basis_dual_stereo = analyzed_dual_stereo;
   int analyzed_alloc_trim = -1;
   opus_val16 analyzed_stereo_saving = 0;
@@ -12158,7 +11756,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         if (uniform_tf_retry != 2 && tf_basis_dual_stereo == analyzed_dual_stereo && enable_tf_analysis && std::any_of(tf_res.data(), tf_res.data() + std::min(celt_stereo_analysis_bands, analyzed_intensity), [](int tf) {
               return tf != 0;
             }))
-          dual_stereo = stereo_analysis_tf(X, LM, N, analyzed_intensity, isTransient, tf_res.data(), tf_basis_choice);
+          dual_stereo = stereo_analysis_tf(X, LM, N, analyzed_intensity, isTransient, tf_res.data());
         if (dual_stereo != tf_basis_dual_stereo && shared_stereo) {
           tf_basis_dual_stereo = dual_stereo;
           if (!pair_peak)
@@ -13008,9 +12606,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       auto seed = st->rng;
       std::array<unsigned char, 2 * celt_default_nb_ebands> masks;
       quant_all_bands(0, start, end, copy, copy + N, masks.data(), nullptr, pulses.data(), shortBlocks, spread_decision, dual_stereo, edge, tf_res.data(), nbCompressedBytes * (8 << 3) - anti_collapse_rsv, balance, &reader, LM, codedBands, &seed, 0);
-      if (reader.error || reader.rng != packet.rng || reader.nbits_total != packet.nbits_total)
-        return false;
-      return true;
+      return !reader.error && reader.rng == packet.rng && reader.nbits_total == packet.nbits_total;
     };
     const auto trial_fits = [&] {
       if (!intensity_split.onset || enc->error || enc->storage > energy_stage_buffer.size() || intensity_split.onset->storage != enc->storage)
@@ -13202,147 +12798,52 @@ static void celt_decoder_reset_state(CeltDecoderInternal* st) {
   st->skip_plc = 1;
 }
 
-template <bool Accumulate> static inline void deemphasis_output(opus_res& out, celt_sig sample) noexcept {
-  out = Accumulate ? out + signal_to_float_pcm(sample) : signal_to_float_pcm(sample);
-}
-
-template <bool Accumulate = false> static void deemphasis(celt_sig* const* in, opus_res* pcm, int N, int C, int downsample, celt_sig* mem) {
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-  if (C == 2
-#if defined(OPUSCPP_SIMD_NEON)
-      && opuscpp_simd::finite_samples(mem, 2) && opuscpp_simd::finite_samples(in[0], N) && opuscpp_simd::finite_samples(in[1], N)
-#endif
-  ) {
-    celt_sig left_mem = mem[0], right_mem = mem[1];
-    const auto* left = in[0];
-    const auto* right = in[1];
-    int output = 0;
-    int next_output = 0;
-    for (int j = 0; j < N; ++j) {
-      const celt_sig left_sample = left[j] + 1e-30f + left_mem;
-      const celt_sig right_sample = right[j] + 1e-30f + right_mem;
-      left_mem = celt_preemphasis[0] * left_sample;
-      right_mem = celt_preemphasis[0] * right_sample;
-      if (j == next_output) {
-        deemphasis_output<Accumulate>(pcm[output], left_sample);
-        deemphasis_output<Accumulate>(pcm[output + 1], right_sample);
-        output += 2;
-        next_output += downsample;
+template <bool Accumulate = false, class Sample>
+static bool deemphasis(celt_sig* const* in, Sample* pcm, int N, int C, int downsample, celt_sig* mem) {
+  constexpr bool to_pcm16 = std::is_same_v<Sample, opus_int16>;
+  bool valid = true;
+  for_channel_lanes(C, [&](auto count, const auto& gather) {
+    constexpr int frames = 4 / count;
+    float4 memory{mem[0], mem[1]};
+    auto peak = lanes_magnitude(float4{});
+    for (int i = 0, next = 0; i < N; i += frames) {
+      float4 samples[frames];
+      unrolled<frames>([&](int frame) {
+        samples[frame] = gather([&](int c) {
+                           return in[c][i + frame];
+                         }) +
+                         1e-30f + memory;
+        memory = celt_preemphasis[0] * samples[frame];
+      });
+      if constexpr (to_pcm16) {
+        float4 block;
+        if constexpr (count == 2)
+          block = lanes_pick<0, 1, 4, 5>(samples[0], samples[1]);
+        else
+          block = float4{samples[0][0], samples[1][0], samples[2][0], samples[3][0]};
+        peak = lanes_max(peak, lanes_magnitude(block));
+        const float4 rounded = block + 12582912.f;
+        lanes_store(pcm + count * i, lanes_convert<Lanes<std::int16_t, 4>>(lanes_load<int4>(&rounded)));
+      } else {
+        unrolled<frames>([&](int frame) {
+          if (i + frame != next)
+            return;
+          unrolled<count>([&](int c) {
+            *pcm = Accumulate ? *pcm + signal_to_float_pcm(samples[frame][c]) : signal_to_float_pcm(samples[frame][c]);
+            ++pcm;
+          });
+          next += downsample;
+        });
       }
     }
-    mem[0] = zero_tiny_float_mem(left_mem);
-    mem[1] = zero_tiny_float_mem(right_mem);
-    return;
-  }
-#endif
-  for (int c = 0; c < C; ++c) {
-    celt_sig m = mem[c];
-    const auto* x = in[c];
-    int output = c;
-    int next_output = 0;
-    for (int j = 0; j < N; ++j) {
-      const celt_sig sample = x[j] + 1e-30f + m;
-      m = celt_preemphasis[0] * sample;
-      if (j == next_output) {
-        deemphasis_output<Accumulate>(pcm[output], sample);
-        output += C;
-        next_output += downsample;
-      }
-    }
-    mem[c] = zero_tiny_float_mem(m);
-  }
-}
-
-static bool try_deemphasis_pcm16(celt_sig* const* in, opus_int16* pcm, int frames, int channels, celt_sig* mem) {
-  static_assert(celt_short_mdct_size % 4 == 0);
-  std::array<float, 2> next{};
-#if defined(OPUSCPP_SIMD_AVX2) && FLT_EVAL_METHOD == 0
-  if (channels == 2) {
-    auto previous = _mm_setr_ps(mem[0], mem[1], 0.f, 0.f);
-    const auto scale = _mm_set1_ps(celt_preemphasis[0]);
-    const auto offset = _mm_set1_ps(1e-30f);
-    const auto sign = _mm_set1_ps(-0.f);
-    auto high = _mm_setzero_si128();
-    const auto pair = [&](__m128 samples) {
-      const auto first = _mm_add_ps(samples, previous);
-#if defined(__FMA__)
-      const auto step = _mm_movelh_ps(_mm_setzero_ps(), _mm_mul_ps(scale, first));
-      const auto stereo = _mm_add_ps(first, step);
-      previous = _mm_movehl_ps(_mm_setzero_ps(), _mm_mul_ps(scale, stereo));
-      return stereo;
-#else
-      const auto second = _mm_add_ps(_mm_movehl_ps(samples, samples), _mm_mul_ps(scale, first));
-      previous = _mm_mul_ps(scale, second);
-      return _mm_movelh_ps(first, second);
-#endif
-    };
-    for (int i = 0; i < frames; i += 4) {
-      const auto a = _mm_add_ps(_mm_loadu_ps(in[0] + i), offset);
-      const auto b = _mm_add_ps(_mm_loadu_ps(in[1] + i), offset);
-      const auto x = pair(_mm_unpacklo_ps(a, b));
-      const auto y = pair(_mm_unpackhi_ps(a, b));
-      const auto xp = _mm_castps_si128(_mm_andnot_ps(sign, x));
-      const auto yp = _mm_castps_si128(_mm_andnot_ps(sign, y));
-      high = _mm_max_epu32(high, _mm_max_epu32(xp, yp));
-      const auto samples = _mm_packs_epi32(_mm_cvtps_epi32(x), _mm_cvtps_epi32(y));
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(pcm + 2 * i), samples);
-    }
-    if (_mm_movemask_ps(_mm_cmpnle_ps(_mm_castsi128_ps(high), _mm_set1_ps(32768.f))))
-      return false;
-    next[0] = _mm_cvtss_f32(previous);
-    next[1] = _mm_cvtss_f32(_mm_shuffle_ps(previous, previous, _MM_SHUFFLE(1, 1, 1, 1)));
-  } else
-#elif defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
-  if (channels == 2) {
-    auto previous = vld1_f32(mem);
-    auto high = vdupq_n_f32(0.f);
-    const auto apply = [&](int i) {
-      const float32x2_t input{in[0][i], in[1][i]};
-      const auto sample = input + 1e-30f + previous;
-      previous = celt_preemphasis[0] * sample;
-      return sample;
-    };
-    for (int i = 0; i < frames; i += 2) {
-      const auto a = apply(i);
-      const auto b = apply(i + 1);
-      const auto stereo = vcombine_f32(a, b);
-      high = vmaxq_f32(high, vabsq_f32(stereo));
-      vst1_s16(pcm + 2 * i, vqmovn_s32(vcvtnq_s32_f32(stereo)));
-    }
-    if (!(vmaxvq_f32(high) <= 32768.f))
-      return false;
-    vst1_f32(next.data(), previous);
-  } else
-#endif
-  {
-    if (channels == 1) {
-      float value = mem[0];
-      for (int i = 0; i < frames; ++i) {
-        const float sample = in[0][i] + 1e-30f + value;
-        value = celt_preemphasis[0] * sample;
-        if (!(std::abs(sample) <= 32767.f)) [[unlikely]]
-          return false;
-        pcm[i] = static_cast<opus_int16>(pcm_float2int(sample));
-      }
-      mem[0] = zero_tiny_float_mem(value);
-      return true;
-    }
-    next[0] = mem[0];
-    next[1] = mem[1];
-    for (int i = 0; i < frames; ++i) {
-      const float left = in[0][i] + 1e-30f + next[0];
-      const float right = in[1][i] + 1e-30f + next[1];
-      next[0] = celt_preemphasis[0] * left;
-      next[1] = celt_preemphasis[0] * right;
-      if (!(std::abs(left) <= 32767.f && std::abs(right) <= 32767.f)) [[unlikely]]
-        return false;
-      pcm[2 * i] = static_cast<opus_int16>(pcm_float2int(left));
-      pcm[2 * i + 1] = static_cast<opus_int16>(pcm_float2int(right));
-    }
-  }
-  for (int c = 0; c < channels; ++c)
-    mem[c] = zero_tiny_float_mem(next[c]);
-  return true;
+    if constexpr (to_pcm16)
+      valid = std::ranges::max(lanes_array<opus_int32>(peak)) <= std::bit_cast<opus_int32>(32767.f);
+    if (valid)
+      unrolled<count>([&](int c) {
+        mem[c] = zero_tiny_float_mem(memory[c]);
+      });
+  });
+  return valid;
 }
 
 static void celt_synthesis(celt_norm* X, celt_sig* const* out_syn, celt_glog* oldBandE, int start, int effEnd, int C, int CC, int isTransient, int LM, int downsample, int silence) {
@@ -13481,32 +12982,16 @@ static void celt_fir5(opus_val16* x, const opus_val16* num, int N, [[maybe_unuse
   constexpr int lanes = 8;
   if (checked_finite && N >= lanes + 5 && opuscpp_simd::finite_samples(num, 5)) {
     const std::array coefficients{num[0], num[1], num[2], num[3], num[4]};
-    const auto filter = [&](const float* samples) {
-#if defined(OPUSCPP_SIMD_AVX2)
-      const auto load = [](const float* p) {
-        return _mm256_loadu_ps(p);
-      };
-#else
-      const auto load = [](const float* p) {
-        return vld1q_f32(p);
-      };
-#endif
-      auto sum = load(samples) + coefficients[0] * load(samples - 1);
-      sum = sum + coefficients[1] * load(samples - 2);
-      sum = sum + coefficients[2] * load(samples - 3);
-      sum = sum + coefficients[3] * load(samples - 4);
-      return sum + coefficients[4] * load(samples - 5);
-    };
     for (; N >= lanes + 5; N -= lanes) {
       auto* samples = x + N - lanes;
-#if defined(OPUSCPP_SIMD_AVX2)
-      _mm256_storeu_ps(samples, filter(samples));
-#else
-      const auto first = filter(samples);
-      const auto last = filter(samples + 4);
-      vst1q_f32(samples, first);
-      vst1q_f32(samples + 4, last);
-#endif
+      const auto load = [&](int delay) {
+        return lanes_load<Lanes<float, lanes>>(samples - delay);
+      };
+      auto sum = load(0) + coefficients[0] * load(1);
+      sum = sum + coefficients[1] * load(2);
+      sum = sum + coefficients[2] * load(3);
+      sum = sum + coefficients[3] * load(4);
+      lanes_store(samples, sum + coefficients[4] * load(5));
     }
     celt_fir5_c(x, coefficients.data(), N);
     return;
@@ -13699,7 +13184,7 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
   auto *oldBandE = decoder.oldBandE, *oldLogE = decoder.oldLogE, *oldLogE2 = decoder.oldLogE2, *backgroundLogE = decoder.backgroundLogE;
   if (data == nullptr || len <= 1) {
     celt_decode_lost(st, N, LM, decoder, spectrum.data());
-    (accumulate ? deemphasis<true> : deemphasis<false>)(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
+    (accumulate ? deemphasis<true, opus_res> : deemphasis<false, opus_res>)(out_syn.data(), pcm, N, CC, st->downsample, st->preemph_memD);
     return frame_size;
   }
   if (st->loss_duration == 0) {
@@ -13799,7 +13284,7 @@ static int celt_decode_with_ec(CeltDecoderInternal* st, const unsigned char* dat
   const int ret = ec_tell(dec) > 8 * len ? -3 : frame_size;
   if (output) {
     const auto [pcm16, curve] = *output;
-    if (curve[0] || curve[1] || !try_deemphasis_pcm16(out_syn.data(), pcm16, N, CC, st->preemph_memD)) {
+    if (curve[0] || curve[1] || !deemphasis(out_syn.data(), pcm16, N, CC, 1, st->preemph_memD)) {
       deemphasis(out_syn.data(), spectrum.data(), N, CC, 1, st->preemph_memD);
       if (ret > 0)
         shape_pcm_peaks(spectrum.data(), N, CC, curve);
@@ -14005,20 +13490,6 @@ static bool fill_celt_tables(celt_generated_tables& tables) noexcept {
   return default_environment && restored;
 }
 
-template <bool Fused> static inline auto lanes_mul_add(auto a, auto b, auto sum) noexcept {
-  if constexpr (Fused)
-    return sum + a * b;
-  const auto product = a * b;
-  return sum + product;
-}
-
-template <bool Fused> static inline auto lanes_mul_add(auto a, auto b, auto c, auto d) noexcept {
-  if constexpr (Fused)
-    return a * b + c * d;
-  const auto first = a * b, second = c * d;
-  return first + second;
-}
-
 struct fft_lanes {
   float4 r, i;
   friend fft_lanes operator+(fft_lanes a, fft_lanes b) noexcept {
@@ -14031,12 +13502,6 @@ struct fft_lanes {
     return {i, -r};
   }
 };
-
-template <int N> static inline void unrolled(const auto& body) noexcept {
-  [&]<int... I>(std::integer_sequence<int, I...>) {
-    (body(I), ...);
-  }(std::make_integer_sequence<int, N>{});
-}
 
 template <int R, bool Fused> static inline std::array<fft_lanes, R> fft_butterfly(const float* x, int total, int stride) noexcept {
   std::array<fft_lanes, R> z;
@@ -14187,9 +13652,9 @@ static void clt_mdct_backward_transform(const float* in, float* out, int shift, 
   const float* trig = celt_tables.mdct_trig.data() + (celt_mdct_size - N);
   float* work = out + (celt_default_overlap >> 1);
   float* first = fft_input(work, scratch, shift);
-  constexpr int lanes = sizeof(mdct_vec) / sizeof(float);
+  constexpr int lanes = wide_lanes;
   const auto load = [](const float* p) {
-    return lanes_load<mdct_vec>(p);
+    return lanes_load<wide_float>(p);
   };
   const auto each_block = [&](const auto& body) {
     for (int i = 0; i < N4 / 2; i += lanes) {
@@ -14201,7 +13666,7 @@ static void clt_mdct_backward_transform(const float* in, float* out, int shift, 
     each_block([&](int front, int back) {
       const auto a = load(in + 2 * front), b = load(in + 2 * front + lanes);
       const auto c = load(in + 2 * back), d = load(in + 2 * back + lanes);
-      const auto apply = [&](int k, mdct_vec x1, mdct_vec x2) {
+      const auto apply = [&](int k, wide_float x1, wide_float x2) {
         const auto t0 = load(trig + k), t1 = load(trig + N4 + k);
         lanes_store(first + k, x1 * t0 - x2 * t1);
         lanes_store(first + N4 + k, x2 * t0 + x1 * t1);
@@ -14228,11 +13693,6 @@ static void clt_mdct_backward_transform(const float* in, float* out, int shift, 
   });
 }
 
-static void clt_mdct_backward_short(const float* in, float* out, int shift, int stride) {
-  float scratch[celt_max_frame_samples / 2];
-  clt_mdct_backward_transform(in, out, shift, stride, scratch);
-}
-
 static void clt_mdct_backward_overlap_c(float* out) {
   const auto* window = celt_tables.window.data();
   for (int i = 0; i < celt_default_overlap / 2; i += 4) {
@@ -14245,10 +13705,8 @@ static void clt_mdct_backward_overlap_c(float* out) {
 }
 
 static void clt_mdct_backward_c(float* in, float* out, float* mirror, int shift, int stride) {
-  if (shift == 0)
-    clt_mdct_backward_transform(in, out, shift, stride, in);
-  else
-    clt_mdct_backward_short(in, out, shift, stride);
+  float scratch[celt_max_frame_samples / 2];
+  clt_mdct_backward_transform(in, out, shift, stride, shift == 0 ? in : scratch);
   if (mirror != nullptr) {
     copy_n_items(out + (celt_default_overlap >> 1), static_cast<std::size_t>((celt_mdct_size >> shift) >> 1), mirror + (celt_default_overlap >> 1));
     clt_mdct_backward_overlap_c(mirror);
@@ -14321,7 +13779,7 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
   if (!hold_codec_environment(original_environment))
     return false;
 
-  constexpr int half = 240, lanes = sizeof(mdct_vec) / sizeof(float);
+  constexpr int half = 240, lanes = wide_lanes;
 #if defined(OPUSCPP_SIMD_NEON)
   constexpr bool fused = false;
 #else
@@ -14330,7 +13788,7 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
   std::array<float, 2 * half> x_buffer{}, y_buffer, scratch;
   const auto split = [](const float* in, float* out, int count, float factor) {
     for (int i = 0; i < count; i += lanes) {
-      const auto a = lanes_load<mdct_vec>(in + 2 * i), b = lanes_load<mdct_vec>(in + 2 * i + lanes);
+      const auto a = lanes_load<wide_float>(in + 2 * i), b = lanes_load<wide_float>(in + 2 * i + lanes);
       lanes_store(out + i, lanes_stride<0, 2>(a, b) * factor);
       lanes_store(out + half + i, lanes_stride<1, 2>(a, b) * factor);
     }
@@ -14352,12 +13810,12 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
   }
   const auto pack = [&]<bool Fused>(int k) {
     struct complex_lanes {
-      mdct_vec r, i;
+      wide_float r, i;
     };
     const int back = half - k - (lanes - 1);
     const auto unpack = [&](const float* frequency) {
-      const auto ar = lanes_load<mdct_vec>(frequency + k), ai = lanes_load<mdct_vec>(frequency + half + k);
-      const auto br = lanes_reverse(lanes_load<mdct_vec>(frequency + back)), bi = lanes_reverse(lanes_load<mdct_vec>(frequency + half + back));
+      const auto ar = lanes_load<wide_float>(frequency + k), ai = lanes_load<wide_float>(frequency + half + k);
+      const auto br = lanes_reverse(lanes_load<wide_float>(frequency + back)), bi = lanes_reverse(lanes_load<wide_float>(frequency + half + back));
       return std::array{complex_lanes{.5f * (ar + br), .5f * (ai - bi)}, complex_lanes{.5f * (ai + bi), .5f * (br - ar)}};
     };
     const auto correlate = [](const complex_lanes& a, const complex_lanes& b) {
@@ -14366,7 +13824,7 @@ static bool pitch_coarse_fft480(std::span<const opus_val16, 240> x, std::span<co
     const auto [xe, xo] = unpack(x_frequency);
     const auto [ye, yo] = unpack(y_frequency);
     const auto a = correlate(xe, ye), b = correlate(xo, yo), c = correlate(xe, yo);
-    const auto wr = lanes_load<mdct_vec>(celt_tables.pitch_twiddles[0].data() + k), wi = lanes_load<mdct_vec>(celt_tables.pitch_twiddles[1].data() + k);
+    const auto wr = lanes_load<wide_float>(celt_tables.pitch_twiddles[0].data() + k), wi = lanes_load<wide_float>(celt_tables.pitch_twiddles[1].data() + k);
     const auto d = correlate(complex_lanes{wr, wi}, correlate(xo, ye));
     const auto even_r = a.r + b.r, even_i = a.i + b.i, odd_r = c.r + d.r, odd_i = c.i + d.i;
     lanes_store(spectrum + k, (even_r - odd_i) * scale);
@@ -14469,26 +13927,6 @@ static float classifier_sqrt_d(double x) {
   return static_cast<float>(std::sqrt(x));
 }
 
-static float classifier_fast_atan2f(float y, float x) {
-  const float cA = 0.43157974f;
-  const float cB = 0.67848403f;
-  const float cC = 0.08595542f;
-  const float cE = static_cast<float>(3.14159265358979323846 / 2);
-  float x2, y2;
-  x2 = x * x;
-  y2 = y * y;
-  if (x2 + y2 < 1e-18f) {
-    return 0;
-  }
-  if (x2 < y2) {
-    float den = (y2 + cB * x2) * (y2 + cC * x2);
-    return -x * y * (y2 + cA * x2) / den + (y < 0 ? -cE : cE);
-  } else {
-    float den = (x2 + cB * y2) * (x2 + cC * y2);
-    return x * y * (x2 + cA * y2) / den + (y < 0 ? -cE : cE) - (x * y < 0 ? -cE : cE);
-  }
-}
-
 static constexpr std::array<opus_int8, 800> classifier_layer0_weights = numeric_blob_array<opus_int8>(
     R"blob(E2F702F405FF08090908F312EFDEFB11F500FC0A020A0FF802FF00050DFDF001FB0307E4F30624FD13C4EFE407F5E2F902D6EBFD06EA21F707E215F218F5ECEEFBF40CCFCECF1009DBFF0922F3E1E10C102CD602F708EEFA0924130B0D0CEB03E4F4032119F20B01A2D912F4F5F1F931340AD509390815FA0EF12CF807E2F3FEF719FE8112F5CC1AE51B0AF6072B06E8290AEEE50A11090AEFF614FA163723B02419E8DC0F09ED581340CDDD1100F929F01B040FFF12F02FD9CAF80DE7EC66EEFB2C0BE44702CDFB0502ADF7E30815CB3ADBF90D260922FFD71504E8DCDFEB204BFE01BCFF2FE320140CBFA90510F418280F0713E6EF1106FEDBE2F72081D900E1E504EA17FAB323C320DBE80DF5FFD8FD11F90D0B3BED0A06EE000D03FAE9130BEF0DFFB028CB45E3CA00FC21E7FE262324F12E02F3F0F8F80CE8F7C9FBF7200B070CEEF6AADA3625E712D507E5E5CA0D0916460623F917F1D4FA07BEAB2028EDF7F90CF1070206DD0B1C001A0E0101040C122316EEFD0EFF070EF8F2FD04FDEDF9FFE7E519E6FE21EAE5E704F707151AE20AF7EC0B1B0A05EE0EFC02EFFBF9F7F30F1D01F6F0F62324F9EAD4111E1615FF16F520F8F905F6051EEC1DECDE0CFCFA06F30AFBBCFF180913E8C01F131BE64BD32927D6080617E210E71E2208DAFD1210E116FCF701140926E000D300FAF30BE7E0EA1FE8F5F5FCFC14DE161409E71BFB1CE31D0615FAEE3604D21715F2E124D7E804160A0B0724E0F3CCEF181CDBDCFF1809DA23301202FF2D0A2718DA0D08F008190B07E3F50714E2DAD30EEEE4F7413D16CBDAF0242E14D920C3FAFADCDFEEE438652D0BE4E9E3C314D102301BEF01280103CD0F231C162335C3E30CFAEB0A03EC02E701FA1F0BFD01F6CC067E977A7F807F7F807F6C0C7F3080DC807F7F80807F59807F8080807F7F8080A3AE147D41AE7F26B65158A84F33D191E60E53A89018239B629DD0D32E53C4B12DECD7090434365DF6040D037B065E91BBF2E10A0C35B1F5EBFED4B85C41C738DA7FC8807F7F805675B5807FED9D907F807FD07276808075EFFA79807F805236967F7FDF64D9E912B2DEE3FFE27FE67F807E801BE9B188817F48421D07BEC88B80)blob");
 
@@ -14542,9 +13980,7 @@ static void classifier_gemm_accum(float* out, const opus_int8* weights, auto row
 
 static void classifier_compute_dense(float* output, const float* input, const opus_int8* weights,
                                      const opus_int8* bias, int nb_inputs, int nb_neurons, bool sigmoid) {
-  for (int i = 0; i < nb_neurons; ++i) {
-    output[i] = bias[i];
-  }
+  std::copy_n(bias, nb_neurons, output);
   classifier_gemm_accum(output, weights, nb_neurons, nb_inputs, nb_neurons, input);
   for (int i = 0; i < nb_neurons; ++i) {
     output[i] *= classifier_weights_scale;
@@ -14559,8 +13995,7 @@ static void classifier_compute_gru(float* state, const float* input, const opus_
   constexpr std::integral_constant<int, 3 * rows> stride{};
   std::array<float, rows> gate, z, reset_state;
   for (int offset = 0; offset < stride; offset += rows) {
-    for (int i = 0; i < rows; ++i)
-      gate[i] = bias[offset + i];
+    std::copy_n(bias + offset, +rows, gate.begin());
     classifier_gemm_accum(gate.data(), weights + offset, rows, input_columns, stride, input);
     classifier_gemm_accum(gate.data(), recur_weights + offset, rows, rows, stride, offset == 2 * rows ? reset_state.data() : state);
     if (offset == 0) {
@@ -14670,10 +14105,9 @@ static inline float classifier_atan2_lane(float y, float x) {
   return classifier_select(small, 0.f, result);
 }
 
-template <bool Fast> static inline float classifier_round(float x) {
-  if constexpr (!Fast) {
+static inline float classifier_round(float x) {
+  if constexpr (FLT_EVAL_METHOD != 0)
     return std::nearbyintf(x);
-  }
   constexpr float magic = 12582912.f;
   return classifier_select(std::fabs(x) < 4194304.f, (x + magic) - magic, x);
 }
@@ -14684,7 +14118,6 @@ struct classifier_phase_output {
   float tonality2[240];
 };
 
-template <bool Fast>
 static void classifier_phase_pass(const float* out, classical_leak_state& history, classifier_phase_output& phase) {
   constexpr float pi4 = static_cast<float>(3.141592653 * 3.141592653 * 3.141592653 * 3.141592653);
   constexpr float angle_scale = static_cast<float>(.5f / 3.141592653);
@@ -14693,17 +14126,17 @@ static void classifier_phase_pass(const float* out, classical_leak_state& histor
     const float X1i = out[480 + i] - out[960 - i];
     const float X2r = out[480 + i] + out[960 - i];
     const float X2i = out[480 - i] - out[i];
-    const float angle = angle_scale * (Fast ? classifier_atan2_lane(X1i, X1r) : classifier_fast_atan2f(X1i, X1r));
+    const float angle = angle_scale * classifier_atan2_lane(X1i, X1r);
     const float d_angle = angle - history.angle[i];
     const float d2_angle = d_angle - history.d_angle[i];
-    const float angle2 = angle_scale * (Fast ? classifier_atan2_lane(X2i, X2r) : classifier_fast_atan2f(X2i, X2r));
+    const float angle2 = angle_scale * classifier_atan2_lane(X2i, X2r);
     const float d_angle2 = angle2 - angle;
     const float d2_angle2 = d_angle2 - d_angle;
-    float mod1 = d2_angle - classifier_round<Fast>(d2_angle);
+    float mod1 = d2_angle - classifier_round(d2_angle);
     float noisy = std::fabs(mod1);
     mod1 *= mod1;
     mod1 *= mod1;
-    float mod2 = d2_angle2 - classifier_round<Fast>(d2_angle2);
+    float mod2 = d2_angle2 - classifier_round(d2_angle2);
     noisy += std::fabs(mod2);
     mod2 *= mod2;
     mod2 *= mod2;
@@ -14718,9 +14151,7 @@ static void classifier_phase_pass(const float* out, classical_leak_state& histor
 }
 
 static void classical_leak_features(classical_leak_state* tonal, classical_leak_record* info, const float* out,
-                                    const float* tonality, const float* noisiness, int lsb_depth, int Fs, float hp_ener, bool nearest) {
-  const bool reuse_history = nearest && tonal->nearest_history_valid;
-  tonal->nearest_history_valid = false;
+                                    const float* tonality, const float* noisiness, int lsb_depth, int Fs, float hp_ener) {
   const int N = 480;
   float band_tonality[18];
   std::array<float, 18> raw_band_energy;
@@ -14801,11 +14232,9 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
 
     float L1 = 0;
     float L2 = 0;
+    tonal->E_root[tonal->E_count][b] = classifier_sqrt_d(E);
     for (int i = 0; i < 8; ++i) {
-      if (nearest && (!reuse_history || i == tonal->E_count)) {
-        tonal->E_root[i][b] = classifier_sqrt_d(tonal->E[i][b]);
-      }
-      L1 += nearest ? tonal->E_root[i][b] : classifier_sqrt_d(tonal->E[i][b]);
+      L1 += tonal->E_root[i][b];
       L2 += tonal->E[i][b];
     }
 
@@ -14823,28 +14252,23 @@ static void classical_leak_features(classical_leak_state* tonal, classical_leak_
     tonal->prev_band_tonality[b] = band_tonality[b];
   }
 
-  const auto history_distance = [&](int first, int second) {
-    float distance = 0;
-    for (int band = 0; band < 18; ++band) {
-      const float difference = tonal->logE[first][band] - tonal->logE[second][band];
-      distance += difference * difference;
-    }
-    return distance;
-  };
   for (int i = 0; i < 8; ++i) {
     float minimum = 1e15f;
     for (int j = 0; j < 8; ++j) {
       const int lo = std::min(i, j), pair = lo * (13 - lo) / 2 + std::max(i, j) - 1;
-      if (nearest && j > i && (!reuse_history || i == tonal->E_count || j == tonal->E_count)) {
-        tonal->pair_distance[pair] = history_distance(i, j);
+      if (j > i && (i == tonal->E_count || j == tonal->E_count)) {
+        float distance = 0;
+        for (int band = 0; band < 18; ++band) {
+          const float difference = tonal->logE[i][band] - tonal->logE[j][band];
+          distance += difference * difference;
+        }
+        tonal->pair_distance[pair] = distance;
       }
-      if (j != i) {
-        minimum = std::min(minimum, nearest ? tonal->pair_distance[pair] : history_distance(i, j));
-      }
+      if (j != i)
+        minimum = std::min(minimum, tonal->pair_distance[pair]);
     }
     spec_variability += minimum;
   }
-  tonal->nearest_history_valid = nearest;
   spec_variability = classifier_sqrt_d(spec_variability / 8 / 18);
   float bandwidth_mask = 0;
   int bandwidth = 0;
@@ -15015,17 +14439,12 @@ static void classical_leak_analyze(classical_leak_state* tonal, const opus_res* 
   }
 
   auto& phase = *::new (static_cast<void*>(&analysis.phase)) classifier_phase_output;
-  const bool nearest = FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST && std::fetestexcept(FE_INEXACT) != 0;
-  if (nearest) {
-    classifier_phase_pass<true>(out, *tonal, phase);
-  } else {
-    classifier_phase_pass<false>(out, *tonal, phase);
-  }
+  classifier_phase_pass(out, *tonal, phase);
   for (int i = 2; i < N2 - 1; ++i) {
     const float tt = std::min(phase.tonality2[i], std::max(phase.tonality2[i - 1], phase.tonality2[i + 1]));
     phase.tonality[i] = .9f * std::max(phase.tonality[i], tt - .1f);
   }
-  classical_leak_features(tonal, info, out, phase.tonality, phase.noisiness, lsb_depth, Fs, hp_ener, nearest);
+  classical_leak_features(tonal, info, out, phase.tonality, phase.noisiness, lsb_depth, Fs, hp_ener);
 }
 
 static void classical_leak_get_info(classical_leak_state* tonal, int Fs, int len) {
@@ -15110,10 +14529,8 @@ static void classical_leak_reset(classical_leak_state* s) {
 }
 
 static void classical_leak_ingest_pcm(classical_leak_state* s, const opus_res* pcm, int frame_size, int channels, int Fs, int lsb_depth) {
-  if (!s->initialized) {
+  if (s->mem_fill == 0)
     s->mem_fill = 240;
-    s->initialized = 1;
-  }
   int pcm_len = frame_size;
   int analysis_offset = 0;
   const int step = Fs / 50;
@@ -15180,37 +14597,13 @@ static opus_val16 compute_pitch_gain(opus_val32 xy, opus_val32 xx, opus_val32 yy
 }
 
 constexpr std::array<opus_uint8, 16> second_check{0, 0, 3, 2, 3, 2, 5, 2, 3, 2, 3, 2, 5, 2, 3, 2};
-static void celt_pitch_interpolation3(const opus_val16* x, int period, int length, std::span<opus_val32, 3> correlation) {
-  opus_val32 sum0 = 0, sum1 = 0, sum2 = 0;
-  if (length > 0) {
-    const auto* y = x - period - 1;
-    opus_val32 y0 = y[0], y1 = y[1];
-    for (int i = 0; i < length; ++i) {
-      const opus_val32 y2 = y[i + 2];
-      const opus_val32 sample = x[i];
-      sum0 += sample * y2;
-      sum1 += sample * y1;
-      sum2 += sample * y0;
-      y0 = y1;
-      y1 = y2;
-    }
-  }
-  correlation[0] = sum0;
-  correlation[1] = sum1;
-  correlation[2] = sum2;
-}
-
 static opus_val16 refine_pitch(const opus_val16* x, int N, int* T0_, int prev_period, opus_val16 prev_gain,
-                               pitch_window_power& power, const pitch_fine_correlations& fine) {
-  const bool strict = FLT_EVAL_METHOD != 0 || N < 0 || N > celt_max_frame_samples || *T0_ < celt_min_pitch_period;
-  const bool shared_power = !strict && power.active;
-  const auto* reusable_fine = shared_power ? &fine : nullptr;
-
+                               pitch_window_power& power) {
+  const bool shared_power = power.active;
   constexpr int maxperiod = celt_max_pitch_period / 2;
   constexpr int minperiod = celt_min_pitch_period / 2;
   constexpr int minperiod0 = celt_min_pitch_period;
   opus_val32 xy, xx;
-  std::array<opus_val32, 3> xcorr;
   *T0_ /= 2;
   prev_period /= 2;
   N /= 2;
@@ -15222,16 +14615,13 @@ static opus_val16 refine_pitch(const opus_val16* x, int N, int* T0_, int prev_pe
   const int T0 = T;
   if (shared_power) {
     xx = power.lookup[0];
-    if (!pitch_fine_correlation_lookup(reusable_fine, T0, xy))
-      xy = celt_inner_prod_c(x, x - T0, N);
+    xy = celt_inner_prod_c(x, x - T0, N);
   } else {
     dual_inner_prod_c(x, x, x - T0, N, xx, xy);
     prepare_pitch_window_power(x, N, xx, power);
   }
   const auto* yy_lookup = power.lookup.data();
-  auto yy = power.terminal;
-  const bool finite_interpolation = !strict && ((std::bit_cast<opus_uint32>(xx) & 0x7f800000U) != 0x7f800000U) && ((std::bit_cast<opus_uint32>(yy) & 0x7f800000U) != 0x7f800000U) && ((std::bit_cast<opus_uint32>(prev_gain) & 0x7f800000U) != 0x7f800000U);
-  yy = yy_lookup[T0];
+  auto yy = yy_lookup[T0];
   opus_val32 best_xy = xy;
   opus_val32 best_yy = yy;
   opus_val16 g = compute_pitch_gain(xy, xx, yy);
@@ -15254,19 +14644,12 @@ static opus_val16 refine_pitch(const opus_val16* x, int N, int* T0_, int prev_pe
       a[lane] = x - periods[lane < count ? lane : 0];
       b[lane] = x - second_periods[lane < count ? lane : 0];
     }
-    opus_val32 sa0 = 0, sb0 = 0, sa1 = 0, sb1 = 0, sa2 = 0, sb2 = 0, sa3 = 0, sb3 = 0;
-    for (int index = 0; index < N; ++index) {
-      const auto sample = static_cast<opus_val32>(x[index]);
-      sa0 += sample * static_cast<opus_val32>(a[0][index]);
-      sb0 += sample * static_cast<opus_val32>(b[0][index]);
-      sa1 += sample * static_cast<opus_val32>(a[1][index]);
-      sb1 += sample * static_cast<opus_val32>(b[1][index]);
-      sa2 += sample * static_cast<opus_val32>(a[2][index]);
-      sb2 += sample * static_cast<opus_val32>(b[2][index]);
-      sa3 += sample * static_cast<opus_val32>(a[3][index]);
-      sb3 += sample * static_cast<opus_val32>(b[3][index]);
-    }
-    const opus_val32 sa[4]{sa0, sa1, sa2, sa3}, sb[4]{sb0, sb1, sb2, sb3};
+    opus_val32 sa[4]{}, sb[4]{};
+    for (int index = 0; index < N; ++index)
+      unrolled<4>([&](int lane) {
+        sa[lane] += x[index] * a[lane][index];
+        sb[lane] += x[index] * b[lane][index];
+      });
     for (int lane = 0; lane < count; ++lane) {
       const int k = group + lane;
       const int T1 = periods[lane];
@@ -15303,19 +14686,9 @@ static opus_val16 refine_pitch(const opus_val16* x, int N, int* T0_, int prev_pe
   }
   best_xy = std::max(0.f, best_xy);
   const opus_val16 pg = std::min(g, best_yy <= best_xy ? 1.0f : static_cast<float>(best_xy) / (best_yy + 1));
-  const bool reused_interpolation = finite_interpolation &&
-                                    pitch_fine_correlation_lookup(reusable_fine, T - 1, xcorr[0]) &&
-                                    pitch_fine_correlation_lookup(reusable_fine, T, xcorr[1]) &&
-                                    pitch_fine_correlation_lookup(reusable_fine, T + 1, xcorr[2]);
-  if (!reused_interpolation) {
-    if (finite_interpolation) {
-      celt_pitch_interpolation3(x, T, N, xcorr);
-    } else {
-      for (int k = 0; k < 3; ++k)
-        xcorr[static_cast<std::size_t>(k)] = celt_inner_prod_c(x, x - (T + k - 1), N);
-    }
-  }
-  *T0_ = 2 * T + pitch_parabolic_offset(xcorr[0], xcorr[1], xcorr[2]);
+  std::array<opus_val32, 4> xcorr{};
+  xcorr_kernel_c(x, x - T - 1, xcorr, N);
+  *T0_ = 2 * T + pitch_parabolic_offset(xcorr[2], xcorr[1], xcorr[0]);
   if (*T0_ < minperiod0) {
     *T0_ = minperiod0;
   }
@@ -15341,50 +14714,8 @@ constexpr std::array<opus_val16, 4> beta_coef = numeric_blob_array<opus_val16>(R
 constexpr opus_val16 beta_intra = 4915 / 32768.;
 constexpr std::array<std::array<unsigned char, 42>, 8> e_prob_model = numeric_blob_matrix<unsigned char, 42>(
     R"blob(487F41814280418040803E80408040805C4E5C4F5C4E5A4F742973287228841A841A9111A10CB00AB10B18B3308A3687368435863885378437843D7246604A584B58574A59425B43643B6C3278287A25612B4E32534E5451584B564A57475A495D4A5D4A6D287224752275228F1191129213A20CA50AB207BD06BE08B10917B236733F66426245634A59475B495B4E5956505C425D40663B673C683C75347B2C8A23851F61264D2D3D5A5D3C692A6B296E2D7426712670267C1A841B88138C149B0E9F109E12AA0DB10ABB08C006AF099F0A15B23B6E47564B5554535B42584957485C4B6248693A6B367334723770388133842896218C1D62234D2A2A7960426C2B6F28752C7B20782477217F2186228B15931798149E199A1AA615AD10B80DB80A960D8B0F16B23F724A5254535C52673E6048604365496B48713776347D3476347537873189279D20911D61214D28)blob");
-template <bool Fine = false>
-[[nodiscard]] constexpr auto floor_to_int_reference(opus_val32 value, int fine_bits = 0) noexcept -> int {
-  const auto reference_floor = [fine_bits](opus_val32 input) constexpr noexcept -> int {
-    const auto quantized = static_cast<int>(std::floor(static_cast<double>(input)));
-    if constexpr (Fine) {
-      return std::clamp(quantized, 0, (1 << fine_bits) - 1);
-    }
-    return quantized;
-  };
-  const auto bits = std::bit_cast<opus_uint32>(value);
-  const auto exponent = (bits >> 23) & 255u;
-  const bool negative = (bits >> 31) != 0;
-  if constexpr (Fine) {
-    if (exponent >= 158u || (exponent == 0 && (bits & 0x7fffffu) != 0)) {
-      return reference_floor(value);
-    }
-    if (negative || exponent < 127u) {
-      return 0;
-    }
-    if (exponent >= 127u + static_cast<opus_uint32>(fine_bits)) {
-      return (1 << fine_bits) - 1;
-    }
-    const auto mantissa = (bits & 0x7fffffu) | 0x800000u;
-    return static_cast<int>(mantissa >> (150u - exponent));
-  } else {
-    if (exponent < 127u) {
-      if (exponent == 0 && (bits & 0x7fffffu) != 0) {
-        return reference_floor(value);
-      }
-      return (bits & 0x7fffffffu) == 0 ? 0 : negative ? -1
-                                                      : 0;
-    }
-    if (exponent < 150u) {
-      const auto mantissa = (bits & 0x7fffffu) | 0x800000u;
-      const auto shift = 150u - exponent;
-      const auto whole = static_cast<int>(mantissa >> shift);
-      const auto fraction = static_cast<int>((mantissa & ((1u << shift) - 1u)) != 0);
-      return negative ? -whole - fraction : whole;
-    }
-    if (exponent < 158u) {
-      return static_cast<int>(value);
-    }
-    return reference_floor(value);
-  }
+[[nodiscard]] static int floor_to_int(opus_val32 value) noexcept {
+  return static_cast<int>(std::floor(value));
 }
 
 OPUSCPP_COLD_NOINLINE static bool celt_eval_intra_adj_pair_cold(
@@ -15520,7 +14851,7 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
         const celt_glog input_energy = eBands[index];
         const opus_val32 residual = input_energy - coef * old_energy - prev[c];
         const opus_val32 rd_bias = fine_quant == nullptr ? .3390359525563189f : celt_coarse_fine_power_rounding[fine_quant[i]];
-        qi = floor_to_int_reference(rd_bias + residual);
+        qi = floor_to_int(rd_bias + residual);
         const int qi_raw = qi;
         const auto decay_bound = std::max(-28.f, oldEBands[index]) - max_decay;
         if (qi < 0 && input_energy < decay_bound && !empty_channel[c]) {
@@ -15553,8 +14884,8 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
               const celt_glog db_j = std::max(-28.f, oldEBands[idx_j]) - max_decay;
               const opus_val32 ra = in_j - coef * oe_j - pa;
               const opus_val32 rb = in_j - coef * oe_j - pb;
-              int qa = (j == i) ? qi : floor_to_int_reference(bj + ra);
-              int qb = (j == i) ? qi_alt : floor_to_int_reference(bj + rb);
+              int qa = (j == i) ? qi : floor_to_int(bj + ra);
+              int qb = (j == i) ? qi_alt : floor_to_int(bj + rb);
               if (j > i && !empty_channel[c]) {
                 if (qa < 0 && in_j < db_j)
                   qa = std::min(0, qa + static_cast<int>(db_j - in_j));
@@ -15596,7 +14927,7 @@ static int process_coarse_energy(int start, int end, const celt_glog* eBands, ce
             const opus_val32 qf0 = static_cast<opus_val32>(qi);
             const opus_val32 prev_n = prev[c] + qf0 - beta * qf0;
             const opus_val32 res_n = in_n - coef * oe_n - prev_n;
-            const int qn_raw = floor_to_int_reference(bn + res_n);
+            const int qn_raw = floor_to_int(bn + res_n);
             int qn = qn_raw;
             const celt_glog db_n = std::max(-28.f, oldEBands[idx_n]) - max_decay;
             if (qn < 0 && in_n < db_n && !empty_channel[c])
@@ -15741,7 +15072,7 @@ static void process_fine_energy(int start, int end, celt_glog* oldEBands, celt_g
             if constexpr (Finalise)
               return value < bias * scale * (1.f / 16384) ? 0 : 1;
             else
-              return floor_to_int_reference<true>((value + .5f) * (1 << bits) - bias, bits);
+              return std::clamp(floor_to_int((value + .5f) * (1 << bits) - bias), 0, (1 << bits) - 1);
           };
           q2 = quantize(error[index]);
           int sent = q2;
@@ -15963,35 +15294,34 @@ static void celt_prepare_tail(celt_tail_model& model, const celt_intensity_split
   model.ready = true;
 }
 
+[[nodiscard]] static opus_int32 celt_cap_allocation(int start, int end, int alloc_floor, const int* cap, const int* thresh, int* bits, auto&& level) {
+  opus_int32 sum = 0;
+  bool done = false;
+  for (int band = end; band-- > start;) {
+    const int value = level(band);
+    done |= value >= thresh[band];
+    bits[band] = std::min(done ? value : value >= alloc_floor ? alloc_floor
+                                                              : 0,
+                          cap[band]);
+    sum += bits[band];
+  }
+  return sum;
+}
+
 [[nodiscard]] static opus_int32 celt_interpolate_allocation(int start, int end, int alloc_floor, opus_int32 total,
                                                             const int* cap, const int* thresh, const int* bits1,
                                                             const int* bits2, int* bits) {
-  const auto sweep = [&]<bool Store>(int fraction) {
-    opus_int32 sum = 0;
-    bool done = false;
-    for (int band = end; band-- > start;) {
-      int value = bits1[band] + (fraction * static_cast<opus_int32>(bits2[band]) >> 6);
-      if (value < thresh[band] && !done) {
-        value = value >= alloc_floor ? alloc_floor : 0;
-      } else {
-        done = true;
-      }
-      value = std::min(value, cap[band]);
-      if constexpr (Store)
-        bits[band] = value;
-      sum += value;
-    }
-    return sum;
+  const auto sweep = [&](int fraction) {
+    return celt_cap_allocation(start, end, alloc_floor, cap, thresh, bits, [&](int band) {
+      return bits1[band] + (fraction * static_cast<opus_int32>(bits2[band]) >> 6);
+    });
   };
   int lo = 0, hi = 1 << 6;
   for (int iteration = 0; iteration < 6; ++iteration) {
     const int mid = (lo + hi) >> 1;
-    if (sweep.template operator()<false>(mid) > total)
-      hi = mid;
-    else
-      lo = mid;
+    (sweep(mid) > total ? hi : lo) = mid;
   }
-  return sweep.template operator()<true>(lo);
+  return sweep(lo);
 }
 
 template <typename Visit>
@@ -16073,19 +15403,9 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
     return value + (add_offset ? offsets[band] : 0);
   };
   const auto vector_sum = [&](int vector) {
-    opus_int32 sum = 0;
-    bool done = false;
-    for (int band = end; band-- > start;) {
-      int value = vector_bits(vector, band, true);
-      if (value < thresh[band] && !done) {
-        value = value >= alloc_floor ? alloc_floor : 0;
-      } else {
-        done = true;
-      }
-      value = std::min(value, cap[band]);
-      sum += value;
-    }
-    return sum;
+    return celt_cap_allocation(start, end, alloc_floor, cap, thresh.data(), bits2.data(), [&](int band) {
+      return vector_bits(vector, band, true);
+    });
   };
   int lo = 1;
   int hi = celt_allocation_vector_count - 1;
@@ -16142,7 +15462,7 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
               float requantised = 0.f;
               if (fine > 0) {
                 const int count = 1 << fine;
-                const int q = floor_to_int_reference<true>((residual + .5f) * count - fine_power_decision_bias[fine], fine);
+                const int q = std::clamp(floor_to_int((residual + .5f) * count - fine_power_decision_bias[fine]), 0, (1 << fine) - 1);
                 requantised = ((q + .5f) / count) - .5f;
               }
               const auto delta = std::exp2(std::clamp(requantised - residual, -8.f, 8.f)) - 1.f;
@@ -16564,20 +15884,6 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
   const bool NLSF_interpolation_flag = state.indices.NLSFInterpCoef_Q2 < 1 << 2;
   auto rand_seed = static_cast<opus_int32>(state.indices.Seed);
   auto previous_gain_Q16 = state.prev_gain_Q16;
-  const auto decode_excitation = [&](int index) noexcept {
-    rand_seed = silk_next_rand_seed(rand_seed);
-    const auto pulse = pulses[index];
-    const int correction = pulse ? ((pulse >> 31) & 40) - 20 : 0;
-    auto compact = pulse * 256 + correction + offset_Q8;
-    if (rand_seed < 0)
-      compact = -compact;
-    if (store_state) {
-      state.exc_low[index] = static_cast<opus_uint16>(compact);
-      state.exc_high[index] = static_cast<opus_int8>(compact >> 16);
-    }
-    rand_seed = wrap_add(rand_seed, pulse);
-    return wrap_shift_left(compact, 6);
-  };
   std::memcpy(sLPC_Q14, state.sLPC_Q14_buf, static_cast<std::size_t>(16 * sizeof(opus_int32)));
   int sLTP_buf_idx = state.ltp_mem_length;
   for (int k = 0; k < state.nb_subfr; ++k) {
@@ -16598,8 +15904,9 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
       signalType = 2;
       control.pitchL[k] = state.lagPrev;
     }
-    if (signalType == 2) {
-      const int lag = control.pitchL[k];
+    const bool voiced = signalType == 2;
+    const int lag = voiced ? control.pitchL[k] : 0;
+    if (voiced) {
       if (k == 0 || (k == 2 && NLSF_interpolation_flag)) {
         auto inv_gain_Q31 = silk_INVERSE32_varQ(control.Gains_Q16[k], 47);
         auto* filtered_end = sLTP + state.ltp_mem_length;
@@ -16620,38 +15927,28 @@ static void silk_decode_core(silk_decoder_state& state, silk_decoder_control& co
       } else if (gain_adj_Q16 != opus_int32{1} << 16) {
         scale_q16_buffer(sLTP_Q15 + sLTP_buf_idx - lag - 5 / 2, lag + 5 / 2, gain_adj_Q16);
       }
-      auto* pred_lag_ptr = &sLTP_Q15[sLTP_buf_idx - lag + 5 / 2];
-      const auto store_ltp_residual = [&](int i, opus_int32 LTP_pred_Q13) noexcept {
-        const auto residual = wrap_add(decode_excitation(subframe_offset + i), wrap_shift_left(LTP_pred_Q13, 1));
-        sLTP_Q15[sLTP_buf_idx++] = wrap_shift_left(residual, 1);
-        sLPC_Q14[16 + i] = residual;
+    }
+    std::array<opus_int16, 5> taps;
+    std::copy_n(B_Q14, 5, taps.begin());
+    const auto decode = [&]<bool Voiced>() noexcept {
+      const auto block = [&]<int Count>(int i) noexcept {
+        constexpr int lanes = std::min(Count, wide_lanes);
+        std::array<opus_int32, Count> prediction;
+        for (int lane = 0; Voiced && lane < Count; lane += lanes)
+          lanes_store(prediction.data() + lane, silk_ltp_prediction_lanes<Lanes<opus_int32, lanes>>(sLTP_Q15 + sLTP_buf_idx - lag + 5 / 2 + lane, taps.data()));
+        const int index = subframe_offset + i;
+        opuscpp_simd::excitation8<silk_rand_multiplier, silk_rand_increment, Count>(
+            pulses + index, store_state ? state.exc_low + index : nullptr, store_state ? state.exc_high + index : nullptr,
+            sLPC_Q14 + 16 + i, Voiced ? sLTP_Q15 + sLTP_buf_idx : nullptr, prediction.data(), offset_Q8, rand_seed);
+        sLTP_buf_idx += Voiced ? Count : 0;
       };
       int i = 0;
-#if defined(OPUSCPP_HAS_SIMD)
-      if (lag >= 10) {
-        for (; i + 8 <= state.subfr_length; i += 8) {
-          std::array<opus_int32, 8> predictions;
-          opuscpp_simd::ltp_prediction_5tap8(pred_lag_ptr, B_Q14, predictions.data());
-          const int index = subframe_offset + i;
-          opuscpp_simd::excitation8<silk_rand_multiplier, silk_rand_increment>(pulses + index, store_state ? state.exc_low + index : nullptr, store_state ? state.exc_high + index : nullptr, sLPC_Q14 + 16 + i, sLTP_Q15 + sLTP_buf_idx, predictions.data(), offset_Q8, rand_seed);
-          sLTP_buf_idx += 8;
-          pred_lag_ptr += 8;
-        }
-      }
-#endif
-      for (; i < state.subfr_length; ++i)
-        store_ltp_residual(i, silk_ltp_prediction_5tap(pred_lag_ptr++, B_Q14));
-    } else {
-      int i = 0;
-#if defined(OPUSCPP_HAS_SIMD)
-      for (; i + 8 <= state.subfr_length; i += 8) {
-        const int index = subframe_offset + i;
-        opuscpp_simd::excitation8<silk_rand_multiplier, silk_rand_increment>(pulses + index, store_state ? state.exc_low + index : nullptr, store_state ? state.exc_high + index : nullptr, sLPC_Q14 + 16 + i, nullptr, nullptr, offset_Q8, rand_seed);
-      }
-#endif
-      for (; i < state.subfr_length; ++i)
-        sLPC_Q14[16 + i] = decode_excitation(subframe_offset + i);
-    }
+      for (; i + 8 <= state.subfr_length; i += 8)
+        block.template operator()<8>(i);
+      if (i < state.subfr_length)
+        block.template operator()<4>(i);
+    };
+    voiced ? decode.template operator()<true>() : decode.template operator()<false>();
     silk_decode_lpc_subframe_q14(sLPC_Q14, xq + subframe_offset, state.subfr_length, A_Q12, Gain_Q10, state.LPC_order == 16);
     if (k + 1 < state.nb_subfr) {
       std::memcpy(sLPC_Q14, &sLPC_Q14[state.subfr_length], static_cast<std::size_t>(16 * sizeof(opus_int32)));
@@ -16817,59 +16114,6 @@ struct silk_shell_tree {
 static int silk_make_shell_tree(std::span<opus_uint8, 16> magnitudes, silk_shell_tree& tree) noexcept {
   int shift = 0;
   int total;
-#if defined(OPUSCPP_SIMD_AVX2)
-  auto values = _mm_loadu_si128(reinterpret_cast<const __m128i*>(magnitudes.data()));
-  const auto [p, q, o, t] = silk_max_pulses_table;
-  const auto limits = _mm_setr_epi8(p, p, p, p, p, p, p, p, q, q, q, q, o, o, t, t);
-  for (;;) {
-    const auto pairs = _mm_maddubs_epi16(values, _mm_set1_epi8(1));
-    const auto quads = _mm_hadd_epi16(pairs, pairs);
-    const auto octets = _mm_hadd_epi16(quads, quads);
-    const auto totals = _mm_hadd_epi16(octets, octets);
-    const auto upper = _mm_unpacklo_epi64(quads, _mm_unpacklo_epi32(octets, totals));
-    const auto packed = _mm_packus_epi16(pairs, upper);
-    if (_mm_testz_si128(_mm_subs_epu8(packed, limits), _mm_set1_epi32(-1))) {
-      std::array<opus_uint8, 16> result;
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(result.data()), packed);
-      std::memcpy(tree.pairs.data(), result.data(), 8);
-      std::memcpy(tree.quads.data(), result.data() + 8, 4);
-      std::memcpy(tree.octets.data(), result.data() + 12, 2);
-      total = result[14];
-      break;
-    }
-    values = _mm_and_si128(_mm_srli_epi16(values, 1), _mm_set1_epi8(127));
-    ++shift;
-  }
-  if (shift)
-    _mm_storeu_si128(reinterpret_cast<__m128i*>(magnitudes.data()), values);
-#elif defined(OPUSCPP_SIMD_NEON)
-  auto values = vld1q_u8(magnitudes.data());
-  const auto [p, q, o, t] = silk_max_pulses_table;
-  const auto pair_limit = vdupq_n_u16(p);
-  const uint16x8_t upper_limit{q, q, q, q, o, o, t, t};
-  for (;;) {
-    const auto pairs = vpaddlq_u8(values);
-    const auto quads = vpadd_u16(vget_low_u16(pairs), vget_high_u16(pairs));
-    const auto octets = vpadd_u16(quads, quads);
-    const auto totals = vpadd_u16(octets, octets);
-    const auto upper = vcombine_u16(quads, vreinterpret_u16_u32(vzip1_u32(vreinterpret_u32_u16(octets), vreinterpret_u32_u16(totals))));
-    const auto excess = vorrq_u16(vcgtq_u16(pairs, pair_limit), vcgtq_u16(upper, upper_limit));
-    if (vmaxvq_u16(excess) == 0) {
-      const auto packed = vmovn_high_u16(vmovn_u16(pairs), upper);
-      std::array<opus_uint8, 16> result;
-      vst1q_u8(result.data(), packed);
-      std::memcpy(tree.pairs.data(), result.data(), 8);
-      std::memcpy(tree.quads.data(), result.data() + 8, 4);
-      std::memcpy(tree.octets.data(), result.data() + 12, 2);
-      total = result[14];
-      break;
-    }
-    values = vshrq_n_u8(values, 1);
-    ++shift;
-  }
-  if (shift)
-    vst1q_u8(magnitudes.data(), values);
-#else
   while (silk_combine_pulses<opus_uint8>(tree.pairs, magnitudes, silk_max_pulses_table[0]) ||
          silk_combine_pulses<opus_uint8>(tree.quads, tree.pairs, silk_max_pulses_table[1]) ||
          silk_combine_pulses<opus_uint8>(tree.octets, tree.quads, silk_max_pulses_table[2]) ||
@@ -16878,7 +16122,6 @@ static int silk_make_shell_tree(std::span<opus_uint8, 16> magnitudes, silk_shell
     for (auto& magnitude : magnitudes)
       magnitude >>= 1;
   }
-#endif
   return total | (shift << 5);
 }
 
@@ -17413,10 +16656,6 @@ struct silk_nsq_candidate_pair {
   return std::clamp(seed < 0 ? -residual_q10 : residual_q10, -(31 << 10), 30 << 10);
 }
 
-[[nodiscard]] constexpr auto silk_pack_harm_shape_gain(opus_int32 gain_q14) noexcept -> opus_int32 {
-  return (gain_q14 >> 2) | wrap_shift_left(gain_q14 >> 1, 16);
-}
-
 [[nodiscard]] constexpr auto silk_square_i16(opus_int32 value) noexcept -> opus_int32 {
   return static_cast<opus_int32>(static_cast<opus_int16>(value)) * static_cast<opus_int32>(static_cast<opus_int16>(value));
 }
@@ -17499,154 +16738,56 @@ static_assert(sizeof(silk_nsq_quant_levels) == 248);
 
 template <int lanes>
 static auto silk_nsq_noise_shape_feedback(const opus_int32* diff, opus_int32* state, const opus_int16* coefficients, int order, opus_int16 warping) noexcept {
-#if defined(OPUSCPP_SIMD_AVX2)
-  if constexpr (lanes == 4)
-    return opuscpp_simd::nsq::advance_feedback(diff, state, order, warping);
-#endif
-  const auto warp = [warping](opus_int32 delta) noexcept -> opus_int32 {
-    if constexpr (lanes == 1)
-      return silk_mul_wb(delta, warping);
-    const auto low = static_cast<opus_int32>(static_cast<opus_uint16>(delta));
-    return (delta >> 16) * warping + ((low * warping) >> 16);
-  };
-  opus_int32 odd[lanes], even[lanes], out = order >> 1;
-  for (int lane = 0; lane < lanes; ++lane) {
-    const auto old = state[lane];
-    even[lane] = wrap_add(diff[lane], warp(old));
-    odd[lane] = wrap_add(old, warp(wrap_subtract(state[lanes + lane], even[lane])));
-    state[lane] = even[lane];
-  }
-  if constexpr (lanes == 1)
-    out = silk_mla_wb(out, even[0], coefficients[0]);
-  for (int index = 2; index < order; index += 2) {
-    for (int lane = 0; lane < lanes; ++lane) {
-      even[lane] = wrap_add(state[(index - 1) * lanes + lane], warp(wrap_subtract(state[index * lanes + lane], odd[lane])));
-      state[(index - 1) * lanes + lane] = odd[lane];
+  if constexpr (lanes == 4) {
+    const auto factor = int4{} + opus_int32{warping};
+    int4 last{}, previous = lanes_load<int4>(diff);
+    for (int index = 0; index < order; ++index) {
+      const auto next = lanes_load<int4>(state + 4 * index);
+      last = lanes_add(previous, lanes_mul_wb(lanes_subtract(next, last), factor));
+      lanes_store(state + 4 * index, last);
+      previous = next;
     }
-    if constexpr (lanes == 1)
-      out = silk_mla_wb(out, odd[0], coefficients[index - 1]);
-    for (int lane = 0; lane < lanes; ++lane) {
-      odd[lane] = wrap_add(state[index * lanes + lane], warp(wrap_subtract(state[(index + 1) * lanes + lane], even[lane])));
-      state[index * lanes + lane] = even[lane];
+  } else {
+    opus_int32 out = order >> 1, last = 0, previous = *diff;
+    for (int index = 0; index < order; ++index) {
+      const auto next = state[index];
+      last = silk_mla_wb(previous, wrap_subtract(next, last), warping);
+      state[index] = last;
+      previous = next;
+      out = silk_mla_wb(out, last, coefficients[index]);
     }
-    if constexpr (lanes == 1)
-      out = silk_mla_wb(out, even[0], coefficients[index]);
+    return wrap_shift_left(out, 1);
   }
-  for (int lane = 0; lane < lanes; ++lane)
-    state[(order - 1) * lanes + lane] = odd[lane];
-  if constexpr (lanes == 1)
-    return wrap_shift_left(silk_mla_wb(out, odd[0], coefficients[order - 1]), 1);
 }
 
-#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-[[nodiscard]] static inline auto silk_nsq_shaping_integer4(__m128 value) noexcept -> std::array<opus_int32, 4> {
-  const auto high = _mm_set1_ps(0x1.fffffep30f);
-  const auto clamped = _mm_min_ps(_mm_max_ps(value, _mm_set1_ps(-0x1p31f)), high);
-  const auto above = _mm_srli_epi32(_mm_castps_si128(_mm_cmpgt_ps(value, high)), 1);
-  std::array<opus_int32, 4> result;
-  _mm_storeu_si128(reinterpret_cast<__m128i*>(result.data()), _mm_or_si128(_mm_cvttps_epi32(clamped), above));
-  return result;
-}
-
-// Same per-lane operations, parenthesization, accumulation order and load/store order as the scalar form below;
-// odd, carried and the accumulator stay __m128 values for the whole loop.
-static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, const float* coefficients, int order, float warping) noexcept {
-  const auto warp = _mm_set1_ps(warping);
-  const auto warp_squared = _mm_set1_ps(warping * warping);
-  const auto old = _mm_loadu_ps(state);
-  auto carried = _mm_loadu_ps(state + 4);
-  auto even = _mm_add_ps(_mm_cvtepi32_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(diff))), _mm_mul_ps(warp, old));
-  _mm_storeu_ps(state, even);
-  auto odd = _mm_add_ps(old, _mm_mul_ps(warp, _mm_sub_ps(carried, even)));
-  auto out = _mm_mul_ps(even, _mm_set1_ps(coefficients[0]));
-  for (int index = 2; index < order; index += 2) {
-    even = carried;
-    const auto current = _mm_loadu_ps(state + index * 4);
-    const auto difference = _mm_sub_ps(current, odd);
-    carried = _mm_loadu_ps(state + (index + 1) * 4);
-    const auto ahead = _mm_add_ps(current, _mm_mul_ps(warp, _mm_sub_ps(carried, even)));
-    even = _mm_add_ps(even, _mm_mul_ps(warp, difference));
-    _mm_storeu_ps(state + (index - 1) * 4, odd);
-    out = _mm_add_ps(out, _mm_mul_ps(odd, _mm_set1_ps(coefficients[index - 1])));
-    odd = _mm_sub_ps(ahead, _mm_mul_ps(warp_squared, difference));
-    _mm_storeu_ps(state + index * 4, even);
-    out = _mm_add_ps(out, _mm_mul_ps(even, _mm_set1_ps(coefficients[index])));
-  }
-  _mm_storeu_ps(state + (order - 1) * 4, odd);
-  out = _mm_add_ps(out, _mm_mul_ps(odd, _mm_set1_ps(coefficients[order - 1])));
-  return silk_nsq_shaping_integer4(_mm_mul_ps(_mm_set1_ps(2.f), out));
-}
-#elif defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-// Statement-for-statement copy of the scalar form below on float32x4_t operators, so Clang's -ffp-contract mode fuses
-// exactly the same multiply/add pairs; vcvtq_s32_f32 saturates and truncates like silk_nsq_shaping_integer.
 static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, const float* coefficients, int order, float warping) noexcept {
   const auto warping_squared = warping * warping;
-  const auto old = vld1q_f32(state);
-  auto carried = vld1q_f32(state + 4);
-  auto even = vcvtq_f32_s32(vld1q_s32(diff)) + warping * old;
-  vst1q_f32(state, even);
+  const auto old = lanes_load<float4>(state);
+  auto carried = lanes_load<float4>(state + 4);
+  auto even = lanes_convert<float4>(lanes_load<Lanes<opus_int32, 4>>(diff)) + warping * old;
+  lanes_store(state, even);
   auto odd = old + warping * (carried - even);
   auto out = even * coefficients[0];
   for (int index = 2; index < order; index += 2) {
     even = carried;
-    const auto current = vld1q_f32(state + index * 4);
+    const auto current = lanes_load<float4>(state + index * 4);
     const auto difference = current - odd;
-    carried = vld1q_f32(state + (index + 1) * 4);
+    carried = lanes_load<float4>(state + (index + 1) * 4);
     const auto ahead = current + warping * (carried - even);
-    even += warping * difference;
-    vst1q_f32(state + (index - 1) * 4, odd);
-    out += odd * coefficients[index - 1];
+    even = even + warping * difference;
+    lanes_store(state + (index - 1) * 4, odd);
+    out = out + odd * coefficients[index - 1];
     odd = ahead - warping_squared * difference;
-    vst1q_f32(state + index * 4, even);
-    out += even * coefficients[index];
+    lanes_store(state + index * 4, even);
+    out = out + even * coefficients[index];
   }
-  vst1q_f32(state + (order - 1) * 4, odd);
-  out += odd * coefficients[order - 1];
-  std::array<opus_int32, 4> result;
+  lanes_store(state + (order - 1) * 4, odd);
+  out = out + odd * coefficients[order - 1];
   const auto value = 2.f * out;
-  const auto high = vdupq_n_f32(0x1.fffffep30f);
-  const auto clamped = vminq_f32(vmaxq_f32(value, vdupq_n_f32(-0x1p31f)), high);
-  const auto above = vshrq_n_u32(vcgtq_f32(value, high), 1);
-  vst1q_s32(result.data(), vreinterpretq_s32_u32(vorrq_u32(vreinterpretq_u32_s32(vcvtq_s32_f32(clamped)), above)));
-  return result;
+  const auto high = float4{} + 0x1.fffffep30f;
+  const auto bounded = lanes_min(lanes_max(value, float4{} - 0x1p31f), high);
+  return lanes_array<opus_int32>(lanes_convert<Lanes<opus_int32, 4>>(bounded) | ((value > high) & 127));
 }
-#else
-static auto silk_nsq_noise_shape_float(const opus_int32* diff, float* state, const float* coefficients, int order, float warping) noexcept {
-  float even[4], odd[4], out[4], ahead[4], difference[4], carried[4];
-  const auto warping_squared = warping * warping;
-  for (int lane = 0; lane < 4; ++lane) {
-    const auto old = state[lane];
-    carried[lane] = state[4 + lane];
-    even[lane] = static_cast<float>(diff[lane]) + warping * old;
-    state[lane] = even[lane];
-    odd[lane] = old + warping * (carried[lane] - even[lane]);
-    out[lane] = even[lane] * coefficients[0];
-  }
-  for (int index = 2; index < order; index += 2) {
-    for (int lane = 0; lane < 4; ++lane) {
-      even[lane] = carried[lane];
-      difference[lane] = state[index * 4 + lane] - odd[lane];
-      carried[lane] = state[(index + 1) * 4 + lane];
-      ahead[lane] = state[index * 4 + lane] + warping * (carried[lane] - even[lane]);
-      even[lane] += warping * difference[lane];
-      state[(index - 1) * 4 + lane] = odd[lane];
-      out[lane] += odd[lane] * coefficients[index - 1];
-    }
-    for (int lane = 0; lane < 4; ++lane) {
-      odd[lane] = ahead[lane] - warping_squared * difference[lane];
-      state[index * 4 + lane] = even[lane];
-      out[lane] += even[lane] * coefficients[index];
-    }
-  }
-  std::array<opus_int32, 4> result;
-  for (int lane = 0; lane < 4; ++lane) {
-    state[(order - 1) * 4 + lane] = odd[lane];
-    out[lane] += odd[lane] * coefficients[order - 1];
-    result[lane] = silk_nsq_shaping_integer(2.f * out[lane]);
-  }
-  return result;
-}
-#endif
 
 [[nodiscard]] static auto silk_harmonic_shaping(const opus_int32* shp_lag_ptr, opus_int32 HarmShapeFIRPacked_Q14) noexcept -> opus_int32 {
   const auto outer = silk_mul_wb(saturating_add_int32(shp_lag_ptr[0], shp_lag_ptr[-2]), HarmShapeFIRPacked_Q14);
@@ -17671,22 +16812,23 @@ struct silk_nsq_lpc_taps {
   alignas(16) opus_int16 coefficient[16];
 };
 
-static void silk_nsq_make_lpc_taps(silk_nsq_lpc_taps& taps, const opus_int16* a_Q12, const int order) noexcept {
+[[nodiscard]] static inline auto silk_nsq_lpc_terms(const opus_int16* high, const opus_uint16* low, const silk_nsq_lpc_taps& taps) noexcept {
+#if defined(OPUSCPP_HAS_SIMD)
+  return opuscpp_simd::lpc_terms16(high, low, taps.coefficient);
+#else
+  opus_int32 sum = 0;
   for (int m = 0; m < 16; ++m)
-    taps.coefficient[m] = m > 0 && 16 - m < order ? a_Q12[16 - m] : opus_int16{0};
+    sum = wrap_add(sum, high[m] * taps.coefficient[m] + (low[m] * taps.coefficient[m] >> 16));
+  return sum;
+#endif
 }
 
 [[nodiscard]] static auto silk_nsq_lpc_prediction(const opus_int16* high, const opus_uint16* low, const silk_nsq_lpc_taps& taps) noexcept -> opus_int32 {
+  const auto terms = silk_nsq_lpc_terms(high, low, taps);
 #if defined(OPUSCPP_HAS_SIMD)
-  return opuscpp_simd::lpc16(high, low, taps.coefficient);
+  return lanes_sum(lanes_load<wide_int>(&terms));
 #else
-  opus_uint32 sum = 0;
-  for (int m = 0; m < 16; ++m) {
-    const auto c = taps.coefficient[m];
-    const auto floor_term = static_cast<opus_int16>(static_cast<opus_uint16>((static_cast<opus_uint32>(low[m]) * static_cast<opus_uint16>(c)) >> 16) - (low[m] & static_cast<opus_uint16>(c >> 15)));
-    sum += static_cast<opus_uint32>(static_cast<opus_int32>(high[m]) * c + floor_term);
-  }
-  return std::bit_cast<opus_int32>(sum);
+  return terms;
 #endif
 }
 
@@ -17736,7 +16878,7 @@ static void silk_nsq_plain_block(const silk_nsq_block& b) {
   auto* psLPC_Q14 = &NSQ->sLPC_Q14[16 - 1];
   for (int i = 0; i < b.length; i++) {
     NSQ->rand_seed = silk_next_rand_seed(NSQ->rand_seed);
-    const opus_int32 LPC_pred_Q10 = silk_lpc_prediction_q10(psLPC_Q14 + 1, b.a_Q12, b.order);
+    const opus_int32 LPC_pred_Q10 = b.order == 10 ? silk_lpc_prediction_q10<10>(psLPC_Q14 + 1, b.a_Q12) : silk_lpc_prediction_q10<16>(psLPC_Q14 + 1, b.a_Q12);
     opus_int32 LTP_pred_Q13 = 0;
     if (b.signalType == 2)
       LTP_pred_Q13 = silk_ltp_prediction_5tap(pred_lag_ptr++, b.b_Q14);
@@ -17758,7 +16900,7 @@ static void silk_nsq_plain_block(const silk_nsq_block& b) {
     const auto q_Q10 = second ? c.q2_Q10 : c.q1_Q10;
     const auto s = silk_nsq_build_sample(q_Q10, NSQ->rand_seed, saturating_left_shift<1>(LTP_pred_Q13), saturating_left_shift<4>(LPC_pred_Q10),
                                          b.x_Q10[i], saturating_left_shift<2>(n_AR_Q12), saturating_left_shift<2>(n_LF_Q12));
-    b.pulses[i] = delayed_pulse_from_q10(q_Q10);
+    b.pulses[i] = static_cast<opus_int8>(rounded_rshift(q_Q10, 10));
     b.xq[i] = scale_and_saturate_q14<8>(s.xq_Q14, b.gain_Q10);
     *++psLPC_Q14 = s.xq_Q14;
     NSQ->sDiff_shp_Q14 = s.Diff_Q14;
@@ -17779,208 +16921,50 @@ enum class silk_nsq_role : unsigned char {
   terminal_redundancy
 };
 
-#if defined(OPUSCPP_SIMD_AVX2) || (defined(OPUSCPP_SIMD_NEON) && defined(__clang__))
-#define OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION
-namespace opuscpp_simd::nsq {
-inline Vector exclusive_or(Vector x, Vector y) {
-#if defined(OPUSCPP_SIMD_AVX2)
-  return _mm_xor_si128(x, y);
-#else
-  return veorq_s32(x, y);
-#endif
-}
-
-inline Vector with_sign(Vector x, Vector seed) {
-  const auto mask = shr<31>(seed);
-  return sub(exclusive_or(x, mask), mask);
-}
-
-inline Vector mul_wb(Vector x, int c) {
-#if defined(OPUSCPP_SIMD_AVX2)
-  const auto lo = set(static_cast<opus_uint16>(c));
-  const auto frac = _mm_mulhi_epu16(x, lo);
-  const auto correction = vand(x, set(c < 0 ? 65535 : 0));
-  return add(_mm_madd_epi16(x, shl<16>(lo)), sub(frac, correction));
-#else
-  return vqdmulhq_s32(x, set(c * 32768));
-#endif
-}
-
 template <bool Sub>
-inline Vector saturated(Vector x, Vector y) {
-  const auto result = Sub ? sub(x, y) : add(x, y);
-  const auto overflow = vand(exclusive_or(x, result), exclusive_or(y, Sub ? x : result));
-  return select(shr<31>(overflow), exclusive_or(shr<31>(x), set(opus_int32_max)), result);
+static inline int4 silk_nsq_saturated(int4 x, int4 y) noexcept {
+  const auto result = Sub ? lanes_subtract(x, y) : lanes_add(x, y);
+  const auto overflow = (x ^ result) & (y ^ (Sub ? x : result));
+  return lanes_select(overflow < 0, (x >> 31) ^ opus_int32_max, result);
 }
-}
-#endif
 
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
-struct silk_delayed_shape {
-  opus_int32 inputs[silk_max_subfr_length];
-  opus_uint8 parent[silk_max_subfr_length];
-
-  void replay(NSQ_del_dec_struct* states, int length, opus_int16 warping) noexcept {
-    int shared = 0;
-    std::array<unsigned, 4> owner{0, 1, 2, 3};
-    for (int i = length - 1; i >= 0; --i) {
-      const auto prior = parent[i];
-      parent[i] = static_cast<opus_uint8>(owner[0] | owner[1] << 2 | owner[2] << 4 | owner[3] << 6);
-      for (auto& index : owner)
-        index = (prior >> (2 * index)) & 3;
-      if (!shared && owner[0] == owner[1] && owner[0] == owner[2] && owner[0] == owner[3])
-        shared = i + 1;
-    }
-    const auto difference = [&](int d, int lane) {
-      if (!d)
-        return states[owner[lane]].Diff_Q14;
-      const int origin = d + 16 < length ? (parent[d + 16] >> (2 * lane)) & 3 : lane;
-      const auto sample = states[origin].lpc_sample(15 + d);
-      return wrap_subtract(sample, wrap_shift_left(inputs[d - 1], 4));
-    };
-#if defined(OPUSCPP_SIMD_AVX2)
-    using V = __m256i;
-    const auto low = _mm256_set1_epi32(static_cast<opus_uint16>(warping));
-    const auto high = _mm256_slli_epi32(low, 16);
-    const auto correction = _mm256_set1_epi32(warping < 0 ? 65535 : 0);
-    const auto warp = [&](V x) {
-      const auto bottom = _mm256_sub_epi32(_mm256_mulhi_epu16(x, low), _mm256_and_si256(x, correction));
-      return _mm256_add_epi32(_mm256_madd_epi16(x, high), bottom);
-    };
-    const auto shift = [](V left, V x) {
-      return _mm256_alignr_epi8(x, _mm256_permute2x128_si256(left, x, 0x21), 12);
-    };
-    const auto insert = [](V x, int value) {
-      return _mm256_blend_epi32(x, _mm256_castsi128_si256(_mm_cvtsi32_si128(value)), 1);
-    };
-    const auto load = [](const opus_int32* x) {
-      return _mm256_loadu_si256(reinterpret_cast<const V*>(x));
-    };
-    const auto store = [](opus_int32* x, V y) {
-      _mm256_storeu_si256(reinterpret_cast<V*>(x), y);
-    };
-    const auto index = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
-    const auto mask = [&](int start) {
-      return _mm256_cmpgt_epi32(_mm256_set1_epi32(start), index);
-    };
-    const auto blend = [](V keep, V a, V b) {
-      return _mm256_blendv_epi8(b, a, keep);
-    };
-    const auto add = [](V a, V b) {
-      return _mm256_add_epi32(a, b);
-    };
-    const auto sub = [](V a, V b) {
-      return _mm256_sub_epi32(a, b);
-    };
-#else
-    using V = int32x4_t;
-    const auto factor = vdupq_n_s32(warping * 32768);
-    const auto warp = [&](V x) {
-      return vqdmulhq_s32(x, factor);
-    };
-    const auto shift = [](V left, V x) {
-      return vextq_s32(left, x, 3);
-    };
-    const auto insert = [](V x, int value) {
-      return vsetq_lane_s32(value, x, 0);
-    };
-    const auto load = [](const opus_int32* x) {
-      return vld1q_s32(x);
-    };
-    const auto store = [](opus_int32* x, V y) {
-      vst1q_s32(x, y);
-    };
-    const V index{0, 1, 2, 3};
-    const auto mask = [&](int start) {
-      return vcltq_s32(index, vdupq_n_s32(start));
-    };
-    const auto blend = [](uint32x4_t keep, V a, V b) {
-      return vbslq_s32(keep, a, b);
-    };
-    const auto add = [](V a, V b) {
-      return vaddq_s32(a, b);
-    };
-    const auto sub = [](V a, V b) {
-      return vsubq_s32(a, b);
-    };
-#endif
-    constexpr int lanes = sizeof(V) / sizeof(opus_int32);
-    constexpr int groups = 24 / lanes;
-    struct Pipeline {
-      V current[groups]{}, prior[groups]{};
-    };
-    Pipeline base{};
-    if (shared) {
-      for (int k = 0; k < groups; ++k)
-        base.current[k] = load(states[owner[0]].sAR2_Q14 + k * lanes);
-    } else {
-      for (int k = 0; k < groups; ++k) {
-        V tile[4];
-        for (int lane = 0; lane < 4; ++lane)
-          tile[lane] = load(states[lane].sAR2_Q14 + k * lanes);
-        for (int lane = 0; lane < 4; ++lane)
-          store(states[lane].sAR2_Q14 + k * lanes, tile[owner[lane]]);
-      }
-    }
-    const auto run = [&](Pipeline& p, int lane, int begin, int end) {
-      const auto step = [&]<bool Starting, bool Draining>(int d) {
-        if constexpr (!Draining)
-          p.prior[0] = insert(p.prior[0], difference(d, lane));
-        V left{};
-        for (int k = 0; k < groups; ++k) {
-          const auto old = p.current[k];
-          const auto next = shift(left, old);
-          V result = add(p.prior[k], warp(sub(old, next)));
-          if constexpr (Starting)
-            result = blend(mask(d + 1 - k * lanes), result, old);
-          if constexpr (Draining)
-            result = blend(mask(d - length + 1 - k * lanes), old, result);
-          p.current[k] = result;
-          p.prior[k] = next;
-          left = old;
-        }
-      };
-      int d = begin;
-      for (; d < std::min({end, length, 23}); ++d)
-        step.template operator()<true, false>(d);
-      for (; d < std::min(end, length); ++d)
-        step.template operator()<false, false>(d);
-      for (; d < std::min(end, 23); ++d)
-        step.template operator()<true, true>(d);
-      for (; d < end; ++d)
-        step.template operator()<false, true>(d);
-    };
-    run(base, 0, 0, shared);
-    for (int lane = 0; lane < 4; ++lane) {
-      Pipeline pipe = base;
-      if (!shared)
-        for (int k = 0; k < groups; ++k)
-          pipe.current[k] = load(states[lane].sAR2_Q14 + k * lanes);
-      run(pipe, lane, shared, length + 23);
-      for (int k = 0; k < groups; ++k)
-        store(states[lane].sAR2_Q14 + k * lanes, pipe.current[k]);
-    }
+namespace opuscpp_simd::nsq {
+static inline bool select_four(opus_int32* selected_levels, opus_int32* selected_costs, opus_int32* alternate_levels, opus_int32* alternate_costs,
+                               int lambda, int offset, bool exact_retry_ties) noexcept {
+  const auto residual = lanes_load<int4>(alternate_levels), shifted = residual - offset;
+  auto bin = shifted >> 10;
+  if (lambda > 2048) {
+    const int deadzone = lambda / 2 - 512;
+    bin = lanes_select(shifted < 0, lanes_min(shifted + deadzone, int4{} - 1), lanes_max(shifted - deadzone, int4{})) >> 10;
   }
-};
-#endif
+  const auto first = (bin << 10) + offset + ((bin < 0) & 80) - ((bin > 0) & 80);
+  const auto second = first + 1024 - (((bin >> 1) == bin) & 80);
+  const auto cost = [&](int4 level) {
+    const auto error = residual - level;
+    return error * error + lanes_max(level, -level) * static_cast<opus_int16>(lambda);
+  };
+  const auto cost1 = cost(first), cost2 = cost(second);
+  if (exact_retry_ties && lanes_sum(cost1 == cost2) != 0)
+    return false;
+  const auto candidate1 = cost1 >> 10, candidate2 = cost2 >> 10, prior = lanes_load<int4>(alternate_costs);
+  const auto choose_first = candidate2 > candidate1;
+  lanes_store(selected_levels, lanes_select(choose_first, first, second));
+  lanes_store(alternate_levels, lanes_select(choose_first, second, first));
+  lanes_store(selected_costs, prior + lanes_select(choose_first, candidate1, candidate2));
+  lanes_store(alternate_costs, prior + lanes_select(choose_first, candidate2, candidate1));
+  return true;
+}
+}
 
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
-template <bool floating = false>
-#endif
+template <bool floating>
 #if defined(OPUSCPP_HAS_SIMD) && (defined(__GNUC__) || defined(__clang__))
 [[gnu::noinline]]
 #endif
 static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* psDelDec, int state_count, opus_int32* delayedGain_Q10, silk_nsq_role role,
-                                   int subfr, int warping_Q16, int* smpl_buf_idx, int decisionDelay, bool float_environment = false,
+                                   int subfr, int warping_Q16, int* smpl_buf_idx, int decisionDelay,
                                    silk_nsq_owners* owners = nullptr) {
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
   const int N = floating ? 4 : state_count;
   const bool fixed = !floating && b.fixed;
-#else
-  constexpr bool floating = false;
-  const int N = state_count;
-  const bool& fixed = b.fixed;
-#endif
 #if defined(OPUSCPP_SIMD_NEON)
   const bool mapped = floating && owners;
 #else
@@ -17989,11 +16973,10 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
   const bool keep_ar = floating || role != silk_nsq_role::terminal_redundancy;
   auto* NSQ = b.NSQ;
   const int ar_order = b.ar_order;
-  const bool use_float = (floating || float_environment) && std::any_of(b.AR_Q13, b.AR_Q13 + ar_order, [](opus_int16 c) {
+  const bool use_float = floating && std::any_of(b.AR_Q13, b.AR_Q13 + ar_order, [](opus_int16 c) {
                            return c != 0;
                          });
-  const bool advance_only = (floating || (keep_ar && N == 4 && float_environment)) && !use_float;
-  const bool deferred = floating && advance_only && ar_order == 24 && b.length > 0 && b.length <= silk_max_subfr_length;
+  const bool advance_only = floating && !use_float;
   const auto warping = static_cast<opus_int16>(warping_Q16);
   struct FloatShaping {
     float ar[24 * 4];
@@ -18002,9 +16985,6 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
   union {
     FloatShaping shaping;
     opus_int32 integer_ar[24 * 4];
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
-    silk_delayed_shape delayed_shape;
-#endif
   };
   float float_warping = 0.f;
   if (use_float) {
@@ -18014,14 +16994,15 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
       for (int state = 0; state < 4; ++state)
         shaping.ar[index * 4 + state] = static_cast<float>(psDelDec[state].sAR2_Q14[index]);
     }
-  } else if (advance_only && !deferred) {
+  } else if (advance_only) {
     for (int index = 0; index < ar_order; ++index)
       for (int state = 0; state < 4; ++state)
         integer_ar[index * 4 + state] = psDelDec[state].sAR2_Q14[index];
   }
   silk_nsq_lpc_taps lpc_taps;
   opus_int32 newest_xq[4];
-  silk_nsq_make_lpc_taps(lpc_taps, b.a_Q12, b.order);
+  for (int m = 0; m < 16; ++m)
+    lpc_taps.coefficient[m] = m > 0 && 16 - m < b.order ? b.a_Q12[16 - m] : opus_int16{0};
   for (int k = 0; k < N; ++k) {
     auto& dd = psDelDec[k];
     dd.lpc_high[0] = 0;
@@ -18034,7 +17015,6 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
   const auto lf_high = static_cast<opus_int64>(b.lf_shp) >> 16;
   auto* shp_lag_ptr = &NSQ->sLTP_shp_Q14[NSQ->sLTP_shp_buf_idx - b.lag + 3 / 2];
   auto* pred_lag_ptr = &b.sLTP_Q15[NSQ->sLTP_buf_idx - b.lag + 5 / 2];
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
   alignas(16) opus_int32 packed_lf[4], packed_diff[4], packed_shape[4], packed_seed[4], packed_cost[4];
   if constexpr (floating) {
     for (int k = 0; k < 4; ++k) {
@@ -18045,7 +17025,6 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
       packed_cost[k] = psDelDec[k].RD_Q10;
     }
   }
-#endif
   for (int i = 0; i < b.length; i++) {
     const auto input_Q10 = b.x_Q10[i];
     opus_int32 LTP_pred_Q14 = 0, n_LTP_Q14 = 0;
@@ -18058,76 +17037,48 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
     }
     std::array<opus_int32, 4> n_AR_lane;
     if (use_float) {
-      const opus_int32 differences[4]{psDelDec[0].Diff_Q14, psDelDec[1].Diff_Q14, psDelDec[2].Diff_Q14, psDelDec[3].Diff_Q14};
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
-      const auto* delta = floating ? packed_diff : differences;
-#else
-      const auto* delta = differences;
-#endif
-      n_AR_lane = silk_nsq_noise_shape_float(delta, shaping.ar, shaping.coefficients, ar_order, float_warping);
+      n_AR_lane = silk_nsq_noise_shape_float(packed_diff, shaping.ar, shaping.coefficients, ar_order, float_warping);
     } else if (advance_only) {
-      const opus_int32 differences[4]{psDelDec[0].Diff_Q14, psDelDec[1].Diff_Q14, psDelDec[2].Diff_Q14, psDelDec[3].Diff_Q14};
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
-      const auto* delta = floating ? packed_diff : differences;
-#else
-      const auto* delta = differences;
-#endif
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
-      if (deferred) {
-        delayed_shape.inputs[i] = input_Q10;
-        delayed_shape.parent[i] = 0xe4;
-      } else
-#endif
-        silk_nsq_noise_shape_feedback<4>(delta, integer_ar, nullptr, ar_order, warping);
+      silk_nsq_noise_shape_feedback<4>(packed_diff, integer_ar, nullptr, ar_order, warping);
     }
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
     if constexpr (floating) {
-      using namespace opuscpp_simd::nsq;
-      store(packed_seed, add(mul(load(packed_seed), set(silk_rand_multiplier)), set(silk_rand_increment)));
-      store(alternate_costs, load(packed_cost));
+      const auto seed = lanes_load<Lanes<opus_uint32, 4>>(packed_seed) * silk_rand_multiplier + silk_rand_increment;
+      lanes_store(packed_seed, seed);
+      std::ranges::copy(packed_cost, alternate_costs);
       const auto terms = [&](int k) {
-        const auto* high = psDelDec[k].lpc_high.data() + i;
-        const auto* low = psDelDec[k].lpc_low.data() + i;
-        const auto* c = lpc_taps.coefficient;
-#if defined(OPUSCPP_SIMD_AVX2)
-        return opuscpp_simd::lpc_terms(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(high)),
-                                       _mm256_loadu_si256(reinterpret_cast<const __m256i*>(low)),
-                                       _mm256_loadu_si256(reinterpret_cast<const __m256i*>(c)));
-#else
-        return vaddq_s32(opuscpp_simd::lpc_terms(vld1q_s16(high), vld1q_u16(low), vld1q_s16(c)),
-                         opuscpp_simd::lpc_terms(vld1q_s16(high + 8), vld1q_u16(low + 8), vld1q_s16(c + 8)));
-#endif
+        return silk_nsq_lpc_terms(psDelDec[k].lpc_high.data() + i, psDelDec[k].lpc_low.data() + i, lpc_taps);
       };
 #if defined(OPUSCPP_SIMD_AVX2)
       const auto pairs = _mm256_hadd_epi32(_mm256_hadd_epi32(terms(0), terms(1)), _mm256_hadd_epi32(terms(2), terms(3)));
-      const auto total = add(_mm256_castsi256_si128(pairs), _mm256_extracti128_si256(pairs, 1));
-#else
+      const auto total = _mm_add_epi32(_mm256_castsi256_si128(pairs), _mm256_extracti128_si256(pairs, 1));
+#elif defined(OPUSCPP_SIMD_NEON)
       const auto total = vpaddq_s32(vpaddq_s32(terms(0), terms(1)), vpaddq_s32(terms(2), terms(3)));
+#else
+      const int4 total{terms(0), terms(1), terms(2), terms(3)};
 #endif
-      const auto taps = add(total, mul_wb(load(newest_xq), b.a_Q12[0]));
-      const auto raw = add(taps, set(b.order >> 1));
-      const auto clamped = maximum(set(opus_int32_min >> 4), minimum(raw, set(opus_int32_max >> 4)));
-      const auto lpc = select(gt(raw, clamped), set(opus_int32_max), shl<4>(clamped));
-      const auto history = load(packed_lf);
-      const auto ar = shl<2>(add(use_float ? load(n_AR_lane.data()) : set((ar_order >> 1) << 1), mul_wb(history, tilt_i16)));
-      const auto lf = shl<2>(add(mul_wb(load(packed_shape), lf_i16), mul_wb(history, static_cast<int>(lf_high))));
-      const auto predicted = saturated<true>(add(set(n_LTP_Q14), lpc), saturated<false>(ar, lf));
-      const auto residual = sub(set(input_Q10), shr<1>(add(shr<3>(predicted), set(1))));
-      store(lpc_predictions, lpc);
-      store(ar_feedback, ar);
-      store(lf_feedback, lf);
-      store(alternate_levels, minimum(maximum(with_sign(residual, load(packed_seed)), set(-31 * 1024)), set(30 * 1024)));
+      const auto scaled = [](const auto& values, opus_int32 factor) {
+        return lanes_mul_wb(lanes_load<int4>(&values), int4{} + factor);
+      };
+      const auto raw = lanes_add(lanes_add(lanes_load<int4>(&total), scaled(newest_xq, b.a_Q12[0])), int4{} + (b.order >> 1));
+      const auto clamped = lanes_max(int4{} + (opus_int32_min >> 4), lanes_min(raw, int4{} + (opus_int32_max >> 4)));
+      const auto lpc = lanes_select(raw > clamped, int4{} + opus_int32_max, clamped << 4);
+      const auto shaping = use_float ? lanes_load<int4>(n_AR_lane.data()) : int4{} + ((ar_order >> 1) << 1);
+      const auto ar = lanes_add(shaping, scaled(packed_lf, tilt_i16)) << 2;
+      const auto lf = lanes_add(scaled(packed_shape, lf_i16), scaled(packed_lf, static_cast<opus_int32>(lf_high))) << 2;
+      const auto predicted = silk_nsq_saturated<true>(lanes_add(int4{} + n_LTP_Q14, lpc), silk_nsq_saturated<false>(ar, lf));
+      const auto residual = lanes_apply_sign(input_Q10 - (((predicted >> 3) + 1) >> 1), lanes_load<int4>(&seed));
+      lanes_store(lpc_predictions, lpc);
+      lanes_store(ar_feedback, ar);
+      lanes_store(lf_feedback, lf);
+      lanes_store(alternate_levels, lanes_min(lanes_max(residual, int4{} - 31 * 1024), int4{} + 30 * 1024));
     } else
-#endif
       for (int k = 0; k < N; k++) {
         auto* psDD = &psDelDec[k];
         psDD->Seed = silk_next_rand_seed(psDD->Seed);
         opus_int32 LPC_pred_Q14;
         LPC_pred_Q14 = saturating_left_shift<4>(
             wrap_add(wrap_add(b.order >> 1, silk_mul_wb(newest_xq[k], b.a_Q12[0])), silk_nsq_lpc_prediction(psDD->lpc_high.data() + i, psDD->lpc_low.data() + i, lpc_taps)));
-        opus_int32 n_AR_Q14 = use_float                  ? n_AR_lane[k]
-                              : !keep_ar || advance_only ? (ar_order >> 1) << 1
-                                                         : silk_nsq_noise_shape_feedback<1>(&psDD->Diff_Q14, psDD->sAR2_Q14, b.AR_Q13, ar_order, warping);
+        opus_int32 n_AR_Q14 = !keep_ar ? (ar_order >> 1) << 1 : silk_nsq_noise_shape_feedback<1>(&psDD->Diff_Q14, psDD->sAR2_Q14, b.AR_Q13, ar_order, warping);
         n_AR_Q14 = static_cast<opus_int32>(n_AR_Q14 + ((psDD->LF_AR_Q14 * static_cast<opus_int64>(tilt_i16)) >> 16));
         n_AR_Q14 = wrap_shift_left(n_AR_Q14, 2);
         opus_int32 n_LF_Q14 = static_cast<opus_int32>((psDD->Shape_Q14[*smpl_buf_idx] * static_cast<opus_int64>(lf_i16)) >> 16);
@@ -18156,10 +17107,8 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
         const auto candidate1 = full_cost1_Q20 >> 10;
         bool first_is_q0 = candidate0 < candidate1;
         if (role == silk_nsq_role::cap_retry && full_cost0_Q20 == full_cost1_Q20) {
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
           if constexpr (floating)
             psDelDec[k].Seed = packed_seed[k];
-#endif
           const auto target_Q14 = wrap_shift_left(input_Q10, 4);
           const auto prediction_Q14 = wrap_add(LTP_pred_Q14, lpc_predictions[k]);
           const auto error = [&](opus_int32 q_Q10) {
@@ -18196,81 +17145,33 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
     opus_int32 RDmax_Q10 = opus_int32_min;
     RDmin_Q10 = opus_int32_max;
     int RDmax_ind = 0, RDmin_ind = 0;
-#if defined(OPUSCPP_SIMD_AVX2)
-    if constexpr (floating) {
-      using namespace opuscpp_simd::nsq;
-      const opus_int32 seeds[]{psDelDec[0].RandState[last_smple_idx], psDelDec[1].RandState[last_smple_idx],
-                               psDelDec[2].RandState[last_smple_idx], psDelDec[3].RandState[last_smple_idx]};
-      const auto penalty = select(eq(load(seeds), set(Winner_rand_state)), set(0), set(0x7FFFFFFF >> 4));
-      const auto primary = add(load(selected_costs), penalty);
-      const auto secondary = add(load(alternate_costs), penalty);
-      store(selected_costs, primary);
-      const auto both = _mm256_set_m128i(_mm_xor_si128(secondary, set(-1)), primary);
-      const auto half = _mm256_max_epi32(both, _mm256_shuffle_epi32(both, 0x4e));
-      const auto extreme = _mm256_max_epi32(half, _mm256_shuffle_epi32(half, 0xb1));
-      const auto matches = static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(both, extreme))));
-      RDmax_ind = std::countr_zero(matches & 15U);
-      RDmin_ind = std::countr_zero(matches >> 4);
-      RDmax_Q10 = _mm256_extract_epi32(extreme, 0);
-      RDmin_Q10 = ~_mm256_extract_epi32(extreme, 4);
-    } else
-#endif
-    {
-      for (int k = 0; k < N; k++) {
-        if (psDelDec[owner(k)].RandState[last_smple_idx] != Winner_rand_state) {
-          selected_costs[k] += 0x7FFFFFFF >> 4;
-          alternate_costs[k] += 0x7FFFFFFF >> 4;
-        }
-        if (selected_costs[k] > RDmax_Q10) {
-          RDmax_Q10 = selected_costs[k];
-          RDmax_ind = k;
-        }
-        if (alternate_costs[k] < RDmin_Q10) {
-          RDmin_Q10 = alternate_costs[k];
-          RDmin_ind = k;
-        }
+    for (int k = 0; k < N; k++) {
+      if (psDelDec[owner(k)].RandState[last_smple_idx] != Winner_rand_state) {
+        selected_costs[k] += 0x7FFFFFFF >> 4;
+        alternate_costs[k] += 0x7FFFFFFF >> 4;
+      }
+      if (selected_costs[k] > RDmax_Q10) {
+        RDmax_Q10 = selected_costs[k];
+        RDmax_ind = k;
+      }
+      if (alternate_costs[k] < RDmin_Q10) {
+        RDmin_Q10 = alternate_costs[k];
+        RDmin_ind = k;
       }
     }
     if (RDmin_Q10 < RDmax_Q10) {
-#if defined(OPUSCPP_SIMD_AVX2)
-      if constexpr (floating) {
-        using namespace opuscpp_simd::nsq;
-        static constexpr opus_int32 lanes[]{0, 1, 2, 3};
-        static constexpr opus_int32 identity[]{0x03020100, 0x07060504, 0x0b0a0908, 0x0f0e0d0c};
-        const auto destination = eq(load(lanes), set(RDmax_ind));
-        const auto route = select(destination, set(identity[RDmin_ind]), load(identity));
-        const auto copy = [&](Vector x) {
-          return _mm_shuffle_epi8(x, route);
-        };
-        store(selected_levels, select(destination, copy(load(alternate_levels)), load(selected_levels)));
-        store(selected_costs, select(destination, set(RDmin_Q10), load(selected_costs)));
-        store(lpc_predictions, copy(load(lpc_predictions)));
-        store(ar_feedback, copy(load(ar_feedback)));
-        store(lf_feedback, copy(load(lf_feedback)));
-        store(packed_seed, copy(load(packed_seed)));
-        if (use_float)
-          for (int index = 0; index < ar_order; ++index) {
-            auto* row = shaping.ar + 4 * index;
-            _mm_storeu_ps(row, _mm_castsi128_ps(copy(_mm_castps_si128(_mm_loadu_ps(row)))));
-          }
-      } else
-#endif
-      {
-        selected_levels[RDmax_ind] = alternate_levels[RDmin_ind];
-        selected_costs[RDmax_ind] = alternate_costs[RDmin_ind];
-        lpc_predictions[RDmax_ind] = lpc_predictions[RDmin_ind];
-        ar_feedback[RDmax_ind] = ar_feedback[RDmin_ind];
-        lf_feedback[RDmax_ind] = lf_feedback[RDmin_ind];
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
-        if constexpr (floating)
-          packed_seed[RDmax_ind] = packed_seed[RDmin_ind];
-        else
-#endif
-          psDelDec[RDmax_ind].Seed = psDelDec[RDmin_ind].Seed;
-        if (use_float)
-          for (int index = 0; index < ar_order; ++index)
-            shaping.ar[index * 4 + RDmax_ind] = shaping.ar[index * 4 + RDmin_ind];
-      }
+      selected_levels[RDmax_ind] = alternate_levels[RDmin_ind];
+      selected_costs[RDmax_ind] = alternate_costs[RDmin_ind];
+      lpc_predictions[RDmax_ind] = lpc_predictions[RDmin_ind];
+      ar_feedback[RDmax_ind] = ar_feedback[RDmin_ind];
+      lf_feedback[RDmax_ind] = lf_feedback[RDmin_ind];
+      if constexpr (floating)
+        packed_seed[RDmax_ind] = packed_seed[RDmin_ind];
+      else
+        psDelDec[RDmax_ind].Seed = psDelDec[RDmin_ind].Seed;
+      if (use_float)
+        for (int index = 0; index < ar_order; ++index)
+          shaping.ar[index * 4 + RDmax_ind] = shaping.ar[index * 4 + RDmin_ind];
       auto& dst = psDelDec[RDmax_ind];
       const auto& src = psDelDec[RDmin_ind];
       std::memcpy(dst.lpc_high.data() + i, src.lpc_high.data() + i, 17 * sizeof(opus_int16));
@@ -18285,12 +17186,7 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
         std::memcpy(destination, history, ring_end - ring_offset);
       }
       dst.SeedInit = src.SeedInit;
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
-      if (deferred)
-        delayed_shape.parent[i] = static_cast<opus_uint8>((0xe4 & ~(3 << (2 * RDmax_ind))) | (RDmin_ind << (2 * RDmax_ind)));
-      else
-#endif
-          if (advance_only)
+      if (advance_only)
         for (int index = 0; index < ar_order; ++index)
           integer_ar[index * 4 + RDmax_ind] = integer_ar[index * 4 + RDmin_ind];
     }
@@ -18304,25 +17200,22 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
     }
     NSQ->sLTP_shp_buf_idx++;
     NSQ->sLTP_buf_idx++;
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
     if constexpr (floating) {
-      using namespace opuscpp_simd::nsq;
-      const auto levels = load(selected_levels);
-      const auto seed = load(packed_seed);
-      const auto excitation = add(with_sign(shl<4>(levels), seed), set(LTP_pred_Q14));
-      const auto samples = add(excitation, load(lpc_predictions));
-      const auto diff = sub(samples, shl<4>(set(input_Q10)));
-      const auto lf = sub(diff, load(ar_feedback));
-      const auto pulse = shr<1>(add(shr<9>(levels), set(1)));
-      alignas(16) opus_int32 pred[4], coded[4];
-      store(packed_lf, lf);
-      store(packed_diff, diff);
-      store(packed_shape, saturated<true>(lf, load(lf_feedback)));
-      store(packed_seed, add(seed, pulse));
-      store(packed_cost, load(selected_costs));
-      store(newest_xq, samples);
-      store(pred, shl<1>(excitation));
-      store(coded, pulse);
+      const auto levels = lanes_load<int4>(selected_levels), seed = lanes_load<int4>(packed_seed);
+      const auto excitation = lanes_add(lanes_apply_sign(levels << 4, seed), int4{} + LTP_pred_Q14);
+      const auto samples = lanes_add(excitation, lanes_load<int4>(lpc_predictions));
+      const auto diff = lanes_subtract(samples, int4{} + wrap_shift_left(input_Q10, 4));
+      const auto lf = lanes_subtract(diff, lanes_load<int4>(ar_feedback));
+      const auto pulse = ((levels >> 9) + 1) >> 1;
+      opus_int32 pred[4], coded[4];
+      lanes_store(packed_lf, lf);
+      lanes_store(packed_diff, diff);
+      lanes_store(packed_shape, silk_nsq_saturated<true>(lf, lanes_load<int4>(lf_feedback)));
+      lanes_store(packed_seed, lanes_add(seed, pulse));
+      std::ranges::copy(selected_costs, packed_cost);
+      lanes_store(newest_xq, samples);
+      lanes_store(pred, excitation << 1);
+      lanes_store(coded, pulse);
       for (int k = 0; k < 4; ++k) {
         auto& state = psDelDec[k];
         state.set_lpc_sample(16 + i, newest_xq[k]);
@@ -18335,7 +17228,6 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
           (*owners)[k][*smpl_buf_idx] = static_cast<opus_uint8>(k);
       }
     } else
-#endif
       for (int k = 0; k < N; k++) {
         auto* psDD = &psDelDec[k];
         const auto s = silk_nsq_build_sample(selected_levels[k], psDD->Seed, LTP_pred_Q14, lpc_predictions[k], input_Q10, ar_feedback[k], lf_feedback[k]);
@@ -18354,10 +17246,7 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
       }
     delayedGain_Q10[*smpl_buf_idx] = b.gain_Q10;
   }
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
   if constexpr (floating) {
-    if (deferred)
-      delayed_shape.replay(psDelDec, b.length, warping);
     for (int k = 0; k < 4; ++k) {
       psDelDec[k].LF_AR_Q14 = packed_lf[k];
       psDelDec[k].Diff_Q14 = packed_diff[k];
@@ -18365,14 +17254,13 @@ static void silk_nsq_del_dec_block(const silk_nsq_block& b, NSQ_del_dec_struct* 
       psDelDec[k].RD_Q10 = packed_cost[k];
     }
   }
-#endif
   for (int k = 0; k < N; k++)
     psDelDec[k].copy_lpc_history(psDelDec[k], b.length);
   if (use_float) {
     for (int index = 0; index < ar_order; ++index)
       for (int state = 0; state < 4; ++state)
         psDelDec[state].sAR2_Q14[index] = silk_nsq_shaping_integer(shaping.ar[index * 4 + state]);
-  } else if (advance_only && !deferred) {
+  } else if (advance_only) {
     for (int index = 0; index < ar_order; ++index)
       for (int state = 0; state < 4; ++state)
         psDelDec[state].sAR2_Q14[index] = integer_ar[index * 4 + state];
@@ -18383,39 +17271,8 @@ static auto silk_nsq_scale_common(const silk_encoder_state* psEncC, silk_nsq_sta
   const auto lag = pitchL[subfr];
   const auto inv_gain_Q26 = rounded_rshift(inv_gain_Q31, 5);
   int index = 0;
-#if defined(OPUSCPP_HAS_SIMD)
-  const auto fraction = static_cast<opus_int16>(inv_gain_Q26);
-  const auto integer = static_cast<opus_int16>((inv_gain_Q26 >> 16) + ((inv_gain_Q26 >> 15) & 1));
-#if defined(OPUSCPP_SIMD_AVX2)
-  const auto lo = _mm256_set1_epi16(fraction);
-  const auto scale = _mm256_set1_epi32((1 << 16) | static_cast<opus_uint16>(integer));
-  for (; psEncC->subfr_length - index >= 16; index += 16) {
-    const auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x16 + index));
-    const auto fractional = _mm256_mulhi_epi16(x, lo);
-    const auto first = _mm256_madd_epi16(_mm256_unpacklo_epi16(x, fractional), scale);
-    const auto second = _mm256_madd_epi16(_mm256_unpackhi_epi16(x, fractional), scale);
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(x_sc_Q10 + index), _mm256_permute2x128_si256(first, second, 0x20));
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(x_sc_Q10 + index + 8), _mm256_permute2x128_si256(first, second, 0x31));
-  }
-  if (psEncC->subfr_length - index >= 8) {
-    const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(x16 + index));
-    const auto fractional = _mm_mulhi_epi16(x, _mm256_castsi256_si128(lo));
-    const auto scale4 = _mm256_castsi256_si128(scale);
-    _mm_storeu_si128(reinterpret_cast<__m128i*>(x_sc_Q10 + index), _mm_madd_epi16(_mm_unpacklo_epi16(x, fractional), scale4));
-    _mm_storeu_si128(reinterpret_cast<__m128i*>(x_sc_Q10 + index + 4), _mm_madd_epi16(_mm_unpackhi_epi16(x, fractional), scale4));
-    index += 8;
-  }
-#else
-  const auto lo = vdupq_n_s16(fraction), hi = vdupq_n_s16(integer);
-  for (; psEncC->subfr_length - index >= 8; index += 8) {
-    const auto x = vld1q_s16(x16 + index);
-    const auto lower = vshrq_n_s32(vmull_s16(vget_low_s16(x), vget_low_s16(lo)), 16);
-    const auto upper = vshrq_n_s32(vmull_high_s16(x, lo), 16);
-    vst1q_s32(x_sc_Q10 + index, vmlal_s16(lower, vget_low_s16(x), vget_low_s16(hi)));
-    vst1q_s32(x_sc_Q10 + index + 4, vmlal_high_s16(upper, x, hi));
-  }
-#endif
-#endif
+  for (; psEncC->subfr_length - index >= wide_lanes; index += wide_lanes)
+    lanes_store(x_sc_Q10 + index, lanes_mul_wb(wide_int{} + inv_gain_Q26, lanes_widen<wide_int>(x16 + index)));
   for (; index < psEncC->subfr_length; ++index)
     x_sc_Q10[index] = multiply_q16(x16[index], inv_gain_Q26);
   if (Gains_Q16[subfr] == NSQ->prev_gain_Q16)
@@ -18477,17 +17334,17 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
   NSQ->sLTP_shp_buf_idx = ltp_mem_length;
   NSQ->sLTP_buf_idx = ltp_mem_length;
   int subfr = 0;
-#if defined(OPUSCPP_SIMD_NEON) && defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
+#if defined(OPUSCPP_SIMD_NEON)
   silk_nsq_owners owners;
   if (float_environment)
     for (int k = 0; k < 4; ++k)
       owners[k].fill(static_cast<opus_uint8>(k));
   auto* frame_owners = &owners;
-#elif defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
+#else
   constexpr silk_nsq_owners* frame_owners = nullptr;
 #endif
   const auto pending = [&](const NSQ_del_dec_struct& state, int slot) -> const NSQ_del_dec_struct& {
-#if defined(OPUSCPP_SIMD_NEON) && defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
+#if defined(OPUSCPP_SIMD_NEON)
     if (float_environment)
       return psDelDec[owners[&state - psDelDec.data()][slot]];
 #else
@@ -18596,21 +17453,15 @@ static void silk_NSQ(const silk_encoder_state* psEncC, silk_nsq_state* NSQ, Side
       }
     }
     const silk_nsq_block block{NSQ, x_sc_Q10, pulses - prefix, pxq - prefix, sLTP_Q15.data(), A_Q12, &prepared.ltp[k * 5], &prepared.shaping[k * 24],
-                               silk_pack_harm_shape_gain(prepared.harmonic[k]), prepared.low_frequency[k], Gains_Q16[k] >> 6,
+                               (prepared.harmonic[k] >> 2) | wrap_shift_left(prepared.harmonic[k] >> 1, 16), prepared.low_frequency[k], Gains_Q16[k] >> 6,
                                subfr_length, psIndices->signalType, lag, prepared.tilt[k], Lambda_Q10, offset_Q10, psEncC->predictLPCOrder,
                                psEncC->shapingLPCOrder, fixed};
-#if defined(OPUSCPP_SILK_NSQ_FLOATING_SPECIALIZATION)
     if (float_environment) {
       silk_nsq_del_dec_block<true>(block, psDelDec.data(), N, delayedGain_Q10.data(), role, subfr++, psEncC->warping_Q16,
-                                   &smpl_buf_idx, decisionDelay, false, frame_owners);
+                                   &smpl_buf_idx, decisionDelay, frame_owners);
     } else if (delayed) {
       silk_nsq_del_dec_block<false>(block, psDelDec.data(), N, delayedGain_Q10.data(), role, subfr++, psEncC->warping_Q16,
                                     &smpl_buf_idx, decisionDelay);
-#else
-    if (delayed) {
-      silk_nsq_del_dec_block(block, psDelDec.data(), N, delayedGain_Q10.data(), role, subfr++, psEncC->warping_Q16,
-                             &smpl_buf_idx, decisionDelay, float_environment);
-#endif
     } else {
       silk_nsq_plain_block(block);
     }
@@ -18705,7 +17556,7 @@ static int silk_control_audio_bandwidth(silk_encoder_state* psEncC, silk_EncCont
   return orig_kHz;
 }
 
-static void silk_VQ_WMat_EC_c(opus_uint8* ind, opus_int32* res_nrg_Q15, opus_int32* rate_dist_Q8, int* gain_Q7, const opus_int32* XX_Q17, const opus_int32* xX_Q17, const opus_int8* cb_Q7, const opus_uint8* cb_gain_Q7, const opus_uint8* cl_Q5, const int subfr_len, const opus_int32 max_gain_Q7, const int L) {
+static void silk_VQ_WMat_EC_c(opus_uint8* ind, opus_int32* res_nrg_Q15, opus_int32* rate_dist_Q8, int* gain_Q7, const opus_int32* XX_Q17, const opus_int32* xX_Q17, const silk_ltp_codebook_view& codebook, const int subfr_len, const opus_int32 max_gain_Q7) {
   std::array<opus_int32, 5> neg_xX_Q24;
   for (auto i = std::size_t{}; i < neg_xX_Q24.size(); ++i) {
     neg_xX_Q24[i] = -wrap_shift_left(xX_Q17[i], 7);
@@ -18713,28 +17564,23 @@ static void silk_VQ_WMat_EC_c(opus_uint8* ind, opus_int32* res_nrg_Q15, opus_int
   *rate_dist_Q8 = 0x7FFFFFFF;
   *res_nrg_Q15 = 0x7FFFFFFF;
   *ind = 0;
-  for (int k = 0; k < L; ++k) {
-    const auto* cb_row_Q7 = cb_Q7 + 5 * k;
-    const auto gain_tmp_Q7 = cb_gain_Q7[k];
+  for (int k = 0; k < std::ssize(codebook.vq_gain_q7); ++k) {
+    const auto* cb_row_Q7 = codebook.vq_q7.data() + 5 * k;
+    const auto gain_tmp_Q7 = codebook.vq_gain_q7[k];
     const auto penalty = wrap_shift_left(std::max(gain_tmp_Q7 - max_gain_Q7, 0), 11);
     auto sum1_Q15 = fixed_q<15>(1.001);
-    const auto accumulate_row = [&]<int row>() {
+    unrolled<silk_ltp_order>([&](int row) {
       const auto* matrix_row = XX_Q17 + silk_ltp_row_offset(row);
-      auto sum2_Q24 = neg_xX_Q24[static_cast<std::size_t>(row)];
+      auto sum2_Q24 = neg_xX_Q24[row];
       for (int column = row + 1; column < silk_ltp_order; ++column) {
         sum2_Q24 = wrap_add(sum2_Q24, matrix_row[column - row] * cb_row_Q7[column]);
       }
       sum2_Q24 = wrap_add(wrap_shift_left(sum2_Q24, 1), matrix_row[0] * cb_row_Q7[row]);
       sum1_Q15 = silk_mla_wb(sum1_Q15, sum2_Q24, cb_row_Q7[row]);
-    };
-    accumulate_row.template operator()<0>();
-    accumulate_row.template operator()<1>();
-    accumulate_row.template operator()<2>();
-    accumulate_row.template operator()<3>();
-    accumulate_row.template operator()<4>();
+    });
     if (sum1_Q15 >= 0) {
       const auto bits_res_Q8 = static_cast<opus_int16>(subfr_len) * static_cast<opus_int16>(silk_lin2log(sum1_Q15 + penalty) - (15 << 7));
-      const auto bits_tot_Q8 = wrap_add(bits_res_Q8, wrap_shift_left(cl_Q5[k], 2));
+      const auto bits_tot_Q8 = wrap_add(bits_res_Q8, wrap_shift_left(codebook.gain_bits_q5[k], 2));
       if (bits_tot_Q8 <= *rate_dist_Q8) {
         *rate_dist_Q8 = bits_tot_Q8;
         *res_nrg_Q15 = sum1_Q15 + penalty;
@@ -18754,10 +17600,6 @@ static void silk_quant_LTP_gains(opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4
   for (int k = 0; k < 3; k++) {
     opus_int32 gain_safety = fixed_q<7>(0.4);
     const auto ltp_codebook = silk_LTP_codebook(k);
-    const opus_uint8* const cl_ptr_Q5 = ltp_codebook.gain_bits_q5.data();
-    const opus_int8* const cbk_ptr_Q7 = ltp_codebook.vq_q7.data();
-    const opus_uint8* const cbk_gain_ptr_Q7 = ltp_codebook.vq_gain_q7.data();
-    const int cbk_size = static_cast<int>(ltp_codebook.vq_gain_q7.size());
     const opus_int32* XX_Q17_ptr = XX_Q17;
     const opus_int32* xX_Q17_ptr = xX_Q17;
     res_nrg_Q15 = 0;
@@ -18765,8 +17607,7 @@ static void silk_quant_LTP_gains(opus_int16 B_Q14[4 * 5], opus_uint8 cbk_index[4
     sum_log_gain_tmp_Q7 = *sum_log_gain_Q7;
     for (int j = 0; j < nb_subfr; j++) {
       max_gain_Q7 = silk_log2lin(fixed_q<7>(250.0f / 6.0f) - sum_log_gain_tmp_Q7 + (7 << 7)) - gain_safety;
-      silk_VQ_WMat_EC_c(&temp_idx[j], &res_nrg_Q15_subfr, &rate_dist_Q7_subfr, &gain_Q7, XX_Q17_ptr, xX_Q17_ptr, cbk_ptr_Q7,
-                        cbk_gain_ptr_Q7, cl_ptr_Q5, subfr_len, max_gain_Q7, cbk_size);
+      silk_VQ_WMat_EC_c(&temp_idx[j], &res_nrg_Q15_subfr, &rate_dist_Q7_subfr, &gain_Q7, XX_Q17_ptr, xX_Q17_ptr, ltp_codebook, subfr_len, max_gain_Q7);
       const auto add_sat = [](opus_int32 a, opus_int32 b) {
         return (static_cast<opus_uint32>(a) + static_cast<opus_uint32>(b)) & 0x80000000U ? 0x7FFFFFFF : a + b;
       };
@@ -18865,13 +17706,11 @@ static opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std:
     const auto w_Q5 = static_cast<opus_int16>(silk_DIV32_varQ(
         static_cast<opus_int32>(w_Q2[i]),
         (static_cast<opus_int32>(static_cast<opus_int16>(W_tmp_Q9)) * static_cast<opus_int32>(static_cast<opus_int16>(W_tmp_Q9))), 21));
-#if defined(OPUSCPP_HAS_SIMD)
     if (nStates == state_count) {
       const auto q = opuscpp_simd::nlsf_step4<fixed_q<10>(0.1)>(prev_out_Q10.data(), RD_Q25.data(), ind_sort.data(), in_Q10, w_Q5, rates_Q5, pred_coef_Q8[i], quant_step_size_Q16, inv_quant_step_size_Q6, static_cast<opus_int16>(mu_Q20));
       for (int j = 0; j < state_count; ++j)
         ind[j][i] = q[j];
     } else
-#endif
       for (int j = 0; j < nStates; ++j) {
         const auto pred_Q10 = silk_mul_i16_shift<8>(pred_coef_Q8[i], prev_out_Q10[j]);
         const auto res_Q10 = ((in_Q10) - (pred_Q10));
@@ -18895,16 +17734,6 @@ static opus_int32 silk_NLSF_del_dec_quant(std::span<opus_int8, 16> indices, std:
       }
       nStates <<= 1;
     } else {
-#if !defined(OPUSCPP_HAS_SIMD)
-      for (int j = 0; j < state_count; ++j) {
-        ind_sort[j] = j;
-        if (RD_Q25[j] > RD_Q25[j + state_count]) {
-          std::swap(RD_Q25[j], RD_Q25[j + state_count]);
-          std::swap(prev_out_Q10[j], prev_out_Q10[j + state_count]);
-          ind_sort[j] = j + state_count;
-        }
-      }
-#endif
       if (*std::ranges::min_element(RD_min_Q25) >=
           bound - static_cast<opus_int16>(mu_Q20) * silk_nlsf_minimum_rate_unit * minimum_remaining_rate[i]) {
         return opus_int32_max;
@@ -19029,21 +17858,11 @@ constinit const std::array<std::array<opus_int8, 4 * 2>, 3> silk_Lag_range_stage
 constinit const std::array<opus_int8, 2 + 1> silk_nb_cbk_searchs_stage3 = numeric_blob_array<opus_int8>(R"blob(101822)blob");
 }
 
-static constexpr opus_int32 silk_A2NLSF_eval_poly(opus_int32* p, const opus_int32 x, const int dd) {
+static constexpr opus_int32 silk_A2NLSF_eval_poly(const opus_int32* p, const opus_int32 x, const int dd) {
   opus_int32 y32 = p[dd];
   const opus_int32 x_Q16 = wrap_shift_left(x, 4);
-  const auto horner = [&](int n) {
+  for (int n = dd - 1; n >= 0; --n)
     y32 = static_cast<opus_int32>(p[n] + ((static_cast<opus_int64>(y32) * x_Q16) >> 16));
-  };
-  if (8 == dd) {
-    [&]<int... N>(std::integer_sequence<int, N...>) {
-      (horner(7 - N), ...);
-    }(std::make_integer_sequence<int, 8>{});
-  } else {
-    for (int n = dd - 1; n >= 0; --n) {
-      horner(n);
-    }
-  }
   return y32;
 }
 
@@ -19209,16 +18028,6 @@ struct silk_lag_codebook_view {
   }
 };
 
-struct silk_lag_range_view {
-  std::span<const opus_int8> entries;
-  [[nodiscard]] constexpr auto low(const int subframe) const noexcept -> opus_int8 {
-    return entries[static_cast<std::size_t>(subframe * 2)];
-  }
-  [[nodiscard]] constexpr auto high(const int subframe) const noexcept -> opus_int8 {
-    return entries[static_cast<std::size_t>(subframe * 2 + 1)];
-  }
-};
-
 [[nodiscard]] constexpr auto silk_pitch_codebook_view(const bool stage3_contours, const int nb_subfr) noexcept -> silk_lag_codebook_view {
   if (stage3_contours) {
     return nb_subfr == 4 ? silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage3), 34}
@@ -19226,11 +18035,6 @@ struct silk_lag_range_view {
   }
   return nb_subfr == 4 ? silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage2), 11}
                        : silk_lag_codebook_view{flat_table_span(silk_CB_lags_stage2).subspan(11), 11};
-}
-
-[[nodiscard]] constexpr auto silk_stage3_lag_range_view(const int nb_subfr, const int complexity) noexcept -> silk_lag_range_view {
-  return nb_subfr == 4 ? silk_lag_range_view{std::span<const opus_int8>{silk_Lag_range_stage3[static_cast<std::size_t>(complexity)]}}
-                       : silk_lag_range_view{std::span<const opus_int8>{silk_Lag_range_stage3[2]}.subspan(2, 4)};
 }
 
 struct silk_resampler_ratio_config {
@@ -19495,53 +18299,6 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
     }
     ++out;
   };
-#if defined(OPUSCPP_HAS_SIMD)
-  if constexpr (Order == 36) {
-#if defined(OPUSCPP_SIMD_AVX2)
-    const auto taps = _mm256_permute4x64_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(FIR_Coefs)), 0xd8);
-    const auto reversed = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
-#endif
-    for (opus_int32 index = 0; index < max_index_Q16; index += index_increment_Q16) {
-      const auto* history = buf + (index >> 16);
-#if defined(OPUSCPP_SIMD_AVX2)
-      const auto pairs = [&](int i) {
-        const auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(history + i));
-        const auto b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(history + Order - 8 - i));
-        return _mm256_add_epi32(a, _mm256_permutevar8x32_epi32(b, reversed));
-      };
-      const auto a = pairs(0), b = pairs(8);
-      const auto high = _mm256_packs_epi32(_mm256_srai_epi32(a, 16), _mm256_srai_epi32(b, 16));
-      const auto low = _mm256_packs_epi32(_mm256_srai_epi32(_mm256_slli_epi32(a, 16), 16), _mm256_srai_epi32(_mm256_slli_epi32(b, 16), 16));
-      const auto even = opuscpp_simd::sum_words(opuscpp_simd::lpc_terms(high, low, taps));
-      auto sum = static_cast<accumulator>(even);
-      if constexpr (project) {
-        const auto frac = _mm256_mullo_epi16(low, taps);
-        const auto fractions = _mm256_add_epi32(_mm256_and_si256(frac, _mm256_set1_epi32(65535)), _mm256_srli_epi32(frac, 16));
-        sum = (static_cast<std::uint64_t>(even) << 21) + opuscpp_simd::sum_words(fractions);
-      }
-#else
-      auto upper = vdupq_n_s32(0);
-      [[maybe_unused]] auto lower = vdupq_n_u32(0);
-      for (int i = 0; i < 16; i += 4) {
-        const auto back = vrev64q_s32(vld1q_s32(history + Order - 4 - i));
-        const auto terms = vaddq_s32(vld1q_s32(history + i), vextq_s32(back, back, 2));
-        const auto taps = vld1_s16(FIR_Coefs + i);
-        upper = vaddq_s32(upper, vqdmulhq_s32(terms, vshll_n_s16(taps, 15)));
-        if constexpr (project)
-          lower = vaddw_u16(lower, vreinterpret_u16_s16(vmul_s16(vmovn_s32(terms), taps)));
-      }
-      const auto even = opuscpp_simd::sum_words(upper);
-      auto sum = static_cast<accumulator>(even);
-      if constexpr (project)
-        sum = (static_cast<std::uint64_t>(even) << 21) + vaddvq_u32(lower);
-#endif
-      for (int tap = 16; tap < half; ++tap)
-        sum = add_pair(sum, history[tap] + history[Order - 1 - tap], FIR_Coefs[tap]);
-      emit(sum, history);
-    }
-    return out;
-  }
-#endif
   for (opus_int32 index_Q16 = 0; index_Q16 < max_index_Q16; index_Q16 += index_increment_Q16) {
     const auto* buf_ptr = buf + (index_Q16 >> 16);
     accumulator res_Q6 = 0;
@@ -19554,22 +18311,20 @@ static auto silk_resampler_down_FIR_kernel(opus_int16* out, const opus_int32* bu
         res_Q6 = silk_mla_wb(res_Q6, buf_ptr[Order - 1 - tap], trailing[tap]);
       }
     } else {
-      const opus_int32 next_index_Q16 = index_Q16 + index_increment_Q16;
-      if (next_index_Q16 < max_index_Q16) {
-        const auto* next_ptr = buf + (next_index_Q16 >> 16);
-        accumulator res2_Q6 = 0;
-        for (int tap = 0; tap < half; ++tap) {
-          res_Q6 = add_pair(res_Q6, buf_ptr[tap] + buf_ptr[Order - 1 - tap], FIR_Coefs[tap]);
-          res2_Q6 = add_pair(res2_Q6, next_ptr[tap] + next_ptr[Order - 1 - tap], FIR_Coefs[tap]);
-        }
-        emit(res_Q6, buf_ptr);
-        emit(res2_Q6, next_ptr);
-        index_Q16 = next_index_Q16;
-        continue;
+      wide_int terms{}, fractions{};
+      int tap = 0;
+      for (; tap + wide_lanes <= half; tap += wide_lanes) {
+        const auto pairs = lanes_load<wide_int>(buf_ptr + tap) + lanes_reverse(lanes_load<wide_int>(buf_ptr + Order - wide_lanes - tap));
+        const auto taps = lanes_widen<wide_int>(FIR_Coefs + tap);
+        terms = lanes_add(terms, lanes_mul_wb(pairs, taps));
+        if constexpr (project)
+          fractions = fractions + (lanes_multiply(pairs, taps) & 65535);
       }
-      for (int tap = 0; tap < half; ++tap) {
+      res_Q6 = static_cast<accumulator>(lanes_sum(terms));
+      if constexpr (project)
+        res_Q6 = (res_Q6 << 21) + lanes_sum(fractions);
+      for (; tap < half; ++tap)
         res_Q6 = add_pair(res_Q6, buf_ptr[tap] + buf_ptr[Order - 1 - tap], FIR_Coefs[tap]);
-      }
     }
     emit(res_Q6, buf_ptr);
   }
@@ -19615,162 +18370,35 @@ static void silk_resampler_joint(silk_resampler_state_struct& left, silk_resampl
   });
 }
 
-#if defined(OPUSCPP_SIMD_NEON)
-template <bool AdvanceThird>
-static int silk_interpolate_four_neon(opus_int16* out, const opus_int16* input, int count, const opus_int16* first,
-                                      const opus_int16* second, const opus_int16* third) noexcept {
-  constexpr int stride = AdvanceThird ? 2 : 1;
-  const auto round = [](int32x4_t sum) {
-    const auto shifted = vrshrq_n_s32(sum, 15);
-    return vmovn_s32(vmaxq_s32(vdupq_n_s32(-32768), vminq_s32(vdupq_n_s32(32767), shifted)));
-  };
+template <int Stride>
+static int silk_interpolate_thirds(opus_int16* out, const opus_int16* input, int count) noexcept {
+  using sums = Lanes<opus_int32, wide_lanes>;
+  using halves = Lanes<opus_uint16, wide_lanes>;
   int i = 0;
-  for (; i + 3 < count; i += 4) {
-    auto a = vdupq_n_s32(0), b = a, c = a;
-    const auto* head = input + stride * i;
-    for (int tap = 0; tap < 8; ++tap) {
-      if constexpr (AdvanceThird) {
-        const auto rows = vld2_s16(head + tap);
-        a = vmlal_n_s16(a, rows.val[0], first[tap]);
-        b = vmlal_n_s16(b, rows.val[0], second[tap]);
-        c = vmlal_n_s16(c, rows.val[1], third[tap]);
-      } else {
-        const auto row = vld1_s16(head + tap);
-        a = vmlal_n_s16(a, row, first[tap]);
-        b = vmlal_n_s16(b, row, second[tap]);
-        c = vmlal_n_s16(c, row, third[tap]);
-      }
-    }
-    const int16x4x3_t result{{round(a), round(b), round(c)}};
-    vst3_s16(out + 3 * i, result);
+  for (; i + wide_lanes <= count; i += wide_lanes) {
+    sums phases[3]{};
+    unrolled<12>([&](int step) {
+      const int phase = step % 3, pair = step / 3 * 2;
+      const auto* head = input + Stride * i + pair + phase * Stride / 3;
+      auto samples = lanes_load<sums>(head);
+      if constexpr (Stride == 1)
+        samples = lanes_convert<sums>(lanes_load<halves>(head)) | lanes_convert<sums>(lanes_load<halves>(head + 1)) << 16;
+      const auto weights = lanes_load<opus_int32>(&silk_resampler_frac_FIR_packed[4 * (phase * Stride % 3)][pair]);
+      phases[phase] = lanes_add_pairs(phases[phase], samples, sums{} + weights);
+    });
+    lanes_store_triples(out + 3 * i, lanes_round_to_int16<15>(phases[0]), lanes_round_to_int16<15>(phases[1]), lanes_round_to_int16<15>(phases[2]));
   }
   return i;
 }
-#endif
-
-#if defined(OPUSCPP_SIMD_AVX2)
-template <bool AdvanceThird>
-static int silk_interpolate_eight_avx2(opus_int16* out, const opus_int16* input, int count) noexcept {
-  static constexpr auto masks = [] {
-    std::array<std::array<std::array<unsigned char, 16>, 3>, 3> result{};
-    for (int block = 0; block < 3; ++block) {
-      for (int phase = 0; phase < 3; ++phase) {
-        result[block][phase].fill(0x80);
-        for (int lane = 0; lane < 8; ++lane) {
-          const int output_index = 8 * block + lane;
-          if (output_index % 3 == phase) {
-            result[block][phase][2 * lane] = static_cast<unsigned char>(2 * (output_index / 3));
-            result[block][phase][2 * lane + 1] = static_cast<unsigned char>(2 * (output_index / 3) + 1);
-          }
-        }
-      }
-    }
-    return result;
-  }();
-  const auto dot = [](const auto& samples, const auto& weights) {
-    auto sum = _mm256_setzero_si256();
-    for (int pair = 0; pair < 4; ++pair) {
-      const auto coeffs = _mm256_set1_epi32(std::bit_cast<opus_int32>(std::array{weights[2 * pair], weights[2 * pair + 1]}));
-      sum = _mm256_add_epi32(sum, _mm256_madd_epi16(samples(pair), coeffs));
-    }
-    const auto rounded = _mm256_srai_epi32(_mm256_add_epi32(_mm256_srai_epi32(sum, 14), _mm256_set1_epi32(1)), 1);
-    return _mm_packs_epi32(_mm256_castsi256_si128(rounded), _mm256_extracti128_si256(rounded, 1));
-  };
-  int i = 0;
-  for (; i + 8 <= count; i += 8) {
-    __m128i a, b, c;
-    if constexpr (AdvanceThird) {
-      const auto at = [](const opus_int16* window) {
-        return [window](int pair) {
-          return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(window + 2 * pair));
-        };
-      };
-      const auto* window = input + 2 * i;
-      a = dot(at(window), silk_resampler_frac_FIR_packed[0]);
-      b = dot(at(window), silk_resampler_frac_FIR_packed[8]);
-      c = dot(at(window + 1), silk_resampler_frac_FIR_packed[4]);
-    } else {
-      alignas(32) static constexpr auto pair_masks = [] {
-        std::array<std::array<unsigned char, 32>, 4> result{};
-        for (int pair = 0; pair < 4; ++pair) {
-          for (int half = 0; half < 2; ++half) {
-            const int start = 2 * (pair & 1) + (half == 1 && pair >= 2 ? 1 : 0);
-            for (int lane = 0; lane < 4; ++lane) {
-              const int base = 16 * half + 4 * lane;
-              const int first = start + lane;
-              result[pair][base] = static_cast<unsigned char>(2 * first);
-              result[pair][base + 1] = static_cast<unsigned char>(2 * first + 1);
-              result[pair][base + 2] = static_cast<unsigned char>(2 * (first + 1));
-              result[pair][base + 3] = static_cast<unsigned char>(2 * (first + 1) + 1);
-            }
-          }
-        }
-        return result;
-      }();
-      const auto* window = input + i;
-      const auto v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(window));
-      const auto v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(window + 4));
-      const auto v2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(window + 7));
-      const auto base0 = _mm256_set_m128i(v1, v0);
-      const auto base1 = _mm256_set_m128i(v2, v1);
-      __m256i primary[4];
-      for (int pair = 0; pair < 4; ++pair) {
-        const auto mask = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pair_masks[pair].data()));
-        primary[pair] = _mm256_shuffle_epi8(pair < 2 ? base0 : base1, mask);
-      }
-      const auto lanes = [&primary](int pair) {
-        return primary[pair];
-      };
-      a = dot(lanes, silk_resampler_frac_FIR_packed[0]);
-      b = dot(lanes, silk_resampler_frac_FIR_packed[4]);
-      c = dot(lanes, silk_resampler_frac_FIR_packed[8]);
-    }
-    const auto store = [&]<int Block>() {
-      const auto permute = [&](auto values, int phase) {
-        return _mm_shuffle_epi8(values, _mm_loadu_si128(reinterpret_cast<const __m128i*>(masks[Block][phase].data())));
-      };
-      const auto interleaved = _mm_or_si128(_mm_or_si128(permute(a, 0), permute(b, 1)), permute(c, 2));
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 3 * i + 8 * Block), interleaved);
-    };
-    store.template operator()<0>();
-    store.template operator()<1>();
-    store.template operator()<2>();
-  }
-  return i;
-}
-#endif
 
 static auto silk_resampler_private_IIR_FIR_INTERPOL(opus_int16* out, opus_int16* buf, opus_int32 max_index_Q16, opus_int32 index_increment_Q16) noexcept -> opus_int16* {
-#if defined(OPUSCPP_HAS_SIMD)
-  constexpr int index_per_pair = 1 << 17;
-  const auto interpolate = [&]<bool AdvanceThird>() noexcept {
-    constexpr int stride = AdvanceThird ? 2 : 1;
-    const auto* first = silk_resampler_frac_FIR_packed[0].data();
-    const auto* second = silk_resampler_frac_FIR_packed[AdvanceThird ? 8 : 4].data();
-    const auto* third = silk_resampler_frac_FIR_packed[AdvanceThird ? 4 : 8].data();
-    const opuscpp_simd::FirThreePhases phases(first, second, third);
-    const int input_count = max_index_Q16 / (stride << 16);
-    int input = 0;
-#if defined(OPUSCPP_SIMD_NEON)
-    input = silk_interpolate_four_neon<AdvanceThird>(out, buf, input_count, first, second, third);
-#elif defined(OPUSCPP_SIMD_AVX2)
-    input = silk_interpolate_eight_avx2<AdvanceThird>(out, buf, input_count);
-#endif
-    out += 3 * input;
-    for (; input < input_count; ++input) {
-      for (const auto dot : phases.template operator()<AdvanceThird>(buf + stride * input))
-        *out++ = rounded_rshift_to_int16<15>(dot);
-    }
-    return out;
-  };
-  if (max_index_Q16 > 0 && max_index_Q16 <= silk_max_frame_length * index_per_pair && max_index_Q16 % index_per_pair == 0) {
-    if (index_increment_Q16 == 43691)
-      return interpolate.template operator()<true>();
-    if (index_increment_Q16 == 21846)
-      return interpolate.template operator()<false>();
-  }
-#endif
-  for (opus_int32 index_Q16 = 0; index_Q16 < max_index_Q16; index_Q16 += index_increment_Q16) {
+  opus_int32 index_Q16 = 0;
+  if (index_increment_Q16 == 43691)
+    index_Q16 = silk_interpolate_thirds<2>(out, buf, max_index_Q16 >> 17) << 17;
+  else if (index_increment_Q16 == 21846)
+    index_Q16 = silk_interpolate_thirds<1>(out, buf, max_index_Q16 >> 16) << 16;
+  out += index_Q16 / 65536 * 3 / (index_increment_Q16 == 43691 ? 2 : 1);
+  for (; index_Q16 < max_index_Q16; index_Q16 += index_increment_Q16) {
     const auto* buf_ptr = &buf[index_Q16 >> 16];
     const auto& weights = silk_resampler_frac_FIR_packed[((index_Q16 & 0xFFFF) * 12) >> 16];
     opus_int32 res_Q15 = 0;
@@ -19792,32 +18420,41 @@ static void silk_resampler_private_IIR_FIR(silk_resampler_state_struct* S, opus_
 }
 
 static void silk_resampler_private_up2_HQ(opus_int32* S, opus_int16* out, const opus_int16* in, opus_int32 len) {
-  if (len <= 0) {
-    return;
+  using pair = Lanes<opus_int32, wide_lanes / 2>;
+  constexpr int late = wide_lanes / 4;
+  pair coefs[3]{}, state[3]{};
+  for (int stage = 0; stage < 3; ++stage) {
+    coefs[stage][0] = silk_resampler_up2_hq_0[stage];
+    coefs[stage][late] = silk_resampler_up2_hq_1[stage];
+    state[stage][0] = S[stage];
+    state[stage][late] = S[stage + 3];
   }
-#if defined(OPUSCPP_HAS_SIMD)
-  const auto before = std::less<const opus_int16*>{};
-  if (!before(out, in + len) || !before(in, out + 2 * static_cast<std::ptrdiff_t>(len))) {
-    opuscpp_simd::resampler_up2_hq(S, out, in, len, silk_resampler_up2_hq_0, silk_resampler_up2_hq_1);
-    return;
-  }
+  for (opus_int32 k = 0; k < len; ++k) {
+    auto value = pair{} + wrap_shift_left(in[k], 10);
+    unrolled<3>([&](int stage) {
+      const auto delta = lanes_subtract(value, state[stage]);
+#if defined(OPUSCPP_SIMD_AVX2)
+      pair scaled;
+      lanes_store(&scaled, _mm_srli_epi64(_mm_mul_epi32(lanes_load<__m128i>(&delta), lanes_load<__m128i>(&coefs[stage])), 16));
+#elif defined(OPUSCPP_SIMD_NEON)
+      const pair factor = coefs[stage] << 15;
+      auto scaled = lanes_load<pair>(std::array{vqdmulh_s32(lanes_load<int32x2_t>(&delta), lanes_load<int32x2_t>(&factor))}.data());
+#else
+      auto scaled = lanes_mul_wb(delta, coefs[stage]);
 #endif
-  for (int branch = 0; branch < 2; ++branch) {
-    const auto& coefs = branch ? silk_resampler_up2_hq_1 : silk_resampler_up2_hq_0;
-    auto* state = S + 3 * branch;
-    for (opus_int32 k = 0; k < len; ++k) {
-      opus_int32 value = wrap_shift_left(in[k], 10);
-      for (int stage = 0; stage < 3; ++stage) {
-        const auto delta = value - state[stage];
-        const auto product = (delta * static_cast<opus_int64>(coefs[stage])) >> 16;
-        const auto scaled = static_cast<opus_int32>(stage == 2 ? delta + product : product);
-        const auto output = state[stage] + scaled;
-        state[stage] = value + scaled;
-        value = output;
-      }
-      out[2 * k + branch] = rounded_rshift_to_int16<10>(value);
-    }
+      if (stage == 2)
+        scaled = lanes_add(scaled, delta);
+      const auto output = lanes_add(state[stage], scaled);
+      state[stage] = lanes_add(value, scaled);
+      value = output;
+    });
+    const auto rounded = lanes_round_to_int16<10>(lanes_pick<0, late, 0, late>(value, value));
+    const auto both = lanes_load<opus_int32>(&rounded);
+    std::memcpy(out + 2 * k, &both, sizeof(both));
   }
+  unrolled<6>([&](int i) {
+    S[i] = state[i % 3][i / 3 * late];
+  });
 }
 
 constexpr std::array<opus_int16, 6> sigm_LUT_slope_Q10{237, 153, 73, 30, 12, 7};
@@ -19929,7 +18566,7 @@ static bool silk_steady_side(stereo_enc_state& state, const std::array<opus_int3
   return state.settled_ms == window_ms;
 }
 
-void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, bool allow_low_activity_collapse, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected, int capacity_bits) {
+void silk_stereo_LR_to_MS(stereo_enc_state* state, opus_int16 x1[], opus_int16 x2[], silk_stereo_pred_indices& ix, opus_uint8* mid_only_flag, opus_int32 mid_side_rates_bps[], opus_int32 total_rate_bps, int prev_speech_act_Q8, bool allow_low_activity_collapse, int toMono, int preserve_stereo, int fs_kHz, int frame_length, bool projected = false, int capacity_bits = 0) {
   if (!projected) {
     for (int n = 0; n < frame_length; n++) {
       const opus_int32 left = x1[n], right = x2[n];
@@ -20605,11 +19242,9 @@ static void silk_setup_resamplers(silk_encoder_state_FLP* psEnc, int fs_kHz) {
 static void silk_reset_coding_state(silk_encoder_state_FLP* psEnc) {
   zero_object(psEnc->sShape);
   zero_object(psEnc->sCmn.sNSQ);
-#if defined(OPUSCPP_HAS_SIMD)
   psEnc->cycle.turn = 0;
   psEnc->flat.survivors = 0;
   psEnc->warp.key.factor = 0.f;
-#endif
   zero_object(psEnc->sCmn.prev_NLSFq_Q15);
   zero_object(psEnc->sCmn.sLP.In_LP_State);
   psEnc->sCmn.prevLag = psEnc->sCmn.sNSQ.lagPrev = 100;
@@ -20707,9 +19342,7 @@ static bool silk_lbrr_frame_cost_less(const silk_encoder_state& common, const Si
     silk_encode_indices_and_pulses(&state, frame_indices, &coder, 0, pulses, true);
     return ec_tell(&coder) - start;
   };
-  const int first_cost = price(first_indices, first_pulses);
-  const int second_cost = price(second_indices, second_pulses);
-  return first_cost < second_cost;
+  return price(first_indices, first_pulses) < price(second_indices, second_pulses);
 }
 
 [[nodiscard]] static auto silk_lbrr_model_gain_index(opus_int32 gain_Q16) noexcept -> opus_int8 {
@@ -20797,40 +19430,13 @@ OPUSCPP_COLD_NOINLINE static bool silk_generate_lbrr(silk_encoder_state_FLP* psE
   return compare_primary && !std::equal(samples, samples + psEnc->sCmn.frame_length, lbrr_nsq.xq + psEnc->sCmn.ltp_mem_length - psEnc->sCmn.frame_length);
 }
 
-#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-[[gnu::noinline]]
-#endif
 static void silk_LPC_analysis_filter_FLP(float r_LPC[], const float PredCoef[], const float s[], const int length, const int Order) {
   int i = Order;
-#if defined(OPUSCPP_SIMD_NEON) && defined(__clang__) && FLT_EVAL_METHOD == 0
-  if (length - Order >= 8 && opuscpp_simd::finite_samples(s, length) && opuscpp_simd::finite_samples(PredCoef, Order)) {
-    for (; i + 7 < length; i += 8) {
-      auto lower = vdupq_n_f32(0.f), upper = lower;
-      for (int t = 0; t < Order; ++t) {
-        const float* h = s + i - 1 - t;
-        lower += vld1q_f32(h) * PredCoef[t];
-        upper += vld1q_f32(h + 4) * PredCoef[t];
-      }
-      vst1q_f32(r_LPC + i, vld1q_f32(s + i) - lower);
-      vst1q_f32(r_LPC + i + 4, vld1q_f32(s + i + 4) - upper);
-    }
-    for (; i + 3 < length; i += 4) {
-      auto predicted = vdupq_n_f32(0.f);
-      for (int t = 0; t < Order; ++t)
-        predicted += vld1q_f32(s + i - 1 - t) * PredCoef[t];
-      vst1q_f32(r_LPC + i, vld1q_f32(s + i) - predicted);
-    }
-  }
-#endif
-  for (; i + 3 < length; i += 4) {
-    float p[4]{};
-    for (int t = 0; t < Order; ++t) {
-      const float* h = s + i - 1 - t;
-      for (int l = 0; l < 4; ++l)
-        p[l] += h[l] * PredCoef[t];
-    }
-    for (int l = 0; l < 4; ++l)
-      r_LPC[i + l] = s[i + l] - p[l];
+  for (; i + wide_lanes <= length; i += wide_lanes) {
+    wide_float predicted{};
+    for (int t = 0; t < Order; ++t)
+      predicted = predicted + lanes_load<wide_float>(s + i - 1 - t) * PredCoef[t];
+    lanes_store(r_LPC + i, lanes_load<wide_float>(s + i) - predicted);
   }
   for (; i < length; ++i) {
     float p = 0.0f;
@@ -20839,27 +19445,6 @@ static void silk_LPC_analysis_filter_FLP(float r_LPC[], const float PredCoef[], 
     r_LPC[i] = s[i] - p;
   }
   std::fill_n(r_LPC, Order, 0.0f);
-}
-
-static void silk_LPC_analysis_blocks_FLP(float r_LPC[], const float PredCoef[], const float s[], const int length, const int Order) {
-#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-  if (length - Order >= 16 && (length - Order) % 16 == 0 && opuscpp_simd::finite_samples(s, length) && opuscpp_simd::finite_samples(PredCoef, Order)) {
-    for (int i = Order; i < length; i += 16) {
-      auto lower = _mm256_setzero_ps(), upper = lower;
-      for (int t = 0; t < Order; ++t) {
-        const float* h = s + i - 1 - t;
-        const auto c = _mm256_set1_ps(PredCoef[t]);
-        lower = _mm256_add_ps(lower, _mm256_mul_ps(_mm256_loadu_ps(h), c));
-        upper = _mm256_add_ps(upper, _mm256_mul_ps(_mm256_loadu_ps(h + 8), c));
-      }
-      _mm256_storeu_ps(r_LPC + i, _mm256_sub_ps(_mm256_loadu_ps(s + i), lower));
-      _mm256_storeu_ps(r_LPC + i + 8, _mm256_sub_ps(_mm256_loadu_ps(s + i + 8), upper));
-    }
-    std::fill_n(r_LPC, Order, 0.f);
-    return;
-  }
-#endif
-  silk_LPC_analysis_filter_FLP(r_LPC, PredCoef, s, length, Order);
 }
 
 template <typename Left, typename Right>
@@ -20875,78 +19460,41 @@ static double silk_ordered_inner_product(double result, const Left* data1, const
   return result;
 }
 
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-static double silk_inner_product_finite(const float* data1, const float* data2, int dataSize) {
+static double silk_inner_product_FLP_c(const float* data1, const float* data2, int dataSize) {
   double result = 0.0;
-  const int i = opuscpp_simd::silk_dot_groups(result, data1, data2, dataSize);
+  int i = 0;
+#if defined(OPUSCPP_HAS_SIMD)
+  if (dataSize >= 16)
+    for (; i < dataSize - 3; i += 4) {
+      using double4 = Lanes<double, 4>;
+      const auto products = lanes_convert<double4>(lanes_load<float4>(data1 + i)) * lanes_convert<double4>(lanes_load<float4>(data2 + i));
+      result += products[0] + products[1] + products[2] + products[3];
+    }
+#endif
   return silk_ordered_inner_product(result, data1 + i, data2 + i, dataSize - i);
 }
-#endif
-
-static double silk_inner_product_FLP_c(const float* data1, const float* data2, int dataSize) {
-#if defined(OPUSCPP_HAS_SIMD) && FLT_EVAL_METHOD == 0
-  if (dataSize >= 16 && opuscpp_simd::finite_samples(data1, dataSize) &&
-      (data1 == data2 || opuscpp_simd::finite_samples(data2, dataSize))) {
-    return silk_inner_product_finite(data1, data2, dataSize);
-  }
-#endif
-  return silk_ordered_inner_product(0.0, data1, data2, dataSize);
-}
-
-#if (defined(OPUSCPP_SIMD_NEON) || (defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FAST_MATH__))) && FLT_EVAL_METHOD == 0
-static auto silk_finite_lags(const float* samples, int length, int lag) {
-#if defined(OPUSCPP_SIMD_NEON)
-  auto result = vdupq_n_f64(0.0);
-#else
-  auto result = _mm256_setzero_pd();
-#endif
-  std::array<double, sizeof(result) / sizeof(double)> dots;
-  const float* const shifted = samples + lag;
-  const int count = length - lag;
-  const int common = (count + 1 - static_cast<int>(dots.size())) & ~3;
-  for (int i = 0; i < common; i += 4) {
-#if defined(OPUSCPP_SIMD_NEON)
-    auto group = vmulq_n_f64(vcvt_f64_f32(vld1_f32(shifted + i)), samples[i]);
-    group = vfmaq_n_f64(group, vcvt_f64_f32(vld1_f32(shifted + i + 1)), samples[i + 1]);
-    group = vfmaq_n_f64(group, vcvt_f64_f32(vld1_f32(shifted + i + 2)), samples[i + 2]);
-    group = vfmaq_n_f64(group, vcvt_f64_f32(vld1_f32(shifted + i + 3)), samples[i + 3]);
-    result = vaddq_f64(result, group);
-  }
-  dots = {silk_ordered_inner_product(vgetq_lane_f64(result, 0), samples + common, shifted + common, count - common),
-          silk_ordered_inner_product(vgetq_lane_f64(result, 1), samples + common, shifted + common + 1, count - common - 1)};
-#else
-    const auto product = [&](int at) {
-      return _mm256_mul_pd(_mm256_set1_pd(static_cast<double>(samples[at])),
-                           _mm256_cvtps_pd(_mm_loadu_ps(shifted + at)));
-    };
-    auto group = _mm256_add_pd(product(i), product(i + 1));
-    group = _mm256_add_pd(group, product(i + 2));
-    group = _mm256_add_pd(group, product(i + 3));
-    result = _mm256_add_pd(result, group);
-  }
-  _mm256_storeu_pd(dots.data(), result);
-  for (int lane = 0; lane < 4; ++lane)
-    dots[lane] = silk_ordered_inner_product(dots[lane], samples + common, shifted + common + lane, count - common - lane);
-#endif
-  return dots;
-}
-#endif
 
 template <typename Emit>
 static void silk_lag_dots(const float* x, int length, int lag, int end, Emit&& emit) {
-#if (defined(OPUSCPP_SIMD_NEON) || (defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FAST_MATH__))) && FLT_EVAL_METHOD == 0
-  constexpr int lanes = std::tuple_size<decltype(silk_finite_lags(x, length, lag))>::value;
-  if (end - lag >= lanes && length - end >= 15 && opuscpp_simd::finite_samples(x, length)) {
+  constexpr int lanes = wide_lanes / 2;
+  if (end - lag >= lanes && length - end >= 15) {
     for (; lag + lanes <= end; lag += lanes) {
-      const auto dots = silk_finite_lags(x, length, lag);
-      for (int lane = 0; lane < lanes; ++lane)
-        emit(lag + lane, dots[lane]);
+      const float* const shifted = x + lag;
+      const auto load = [&](int i) {
+        return lanes_convert<wide_double>(lanes_load<Lanes<float, lanes>>(shifted + i));
+      };
+      const int count = length - lag, common = (count + 1 - lanes) & ~3;
+      wide_double dots{};
+      for (int i = 0; i < common; i += 4) {
+        const double x0 = x[i], x1 = x[i + 1], x2 = x[i + 2], x3 = x[i + 3];
+        const auto group = load(i) * x0 + load(i + 1) * x1 + load(i + 2) * x2 + load(i + 3) * x3;
+        dots = dots + group;
+      }
+      unrolled<lanes>([&](int lane) {
+        emit(lag + lane, silk_ordered_inner_product(dots[lane], x + common, shifted + common + lane, count - common - lane));
+      });
     }
-    for (; lag < end; ++lag)
-      emit(lag, silk_inner_product_finite(x, x + lag, length - lag));
-    return;
   }
-#endif
   for (; lag < end; ++lag)
     emit(lag, silk_inner_product_FLP_c(x, x + lag, length - lag));
 }
@@ -20966,7 +19514,7 @@ static auto silk_pitch_search_stage3(const float frame[], const int lag, const i
   constexpr int lag_span = 5;
   const int start_lag = std::max(lag - 2, min_lag);
   const int end_lag = std::min(lag + 2, max_lag);
-  const auto lag_ranges = silk_stage3_lag_range_view(nb_subfr, complexity);
+  const opus_int8* const lag_range = nb_subfr == 4 ? silk_Lag_range_stage3[complexity].data() : silk_Lag_range_stage3[2].data() + 2;
   const auto codebook = silk_pitch_codebook_view(true, nb_subfr);
   const int contour_search_count = nb_subfr == 4 ? silk_nb_cbk_searchs_stage3[static_cast<std::size_t>(complexity)] : 12;
   std::array<std::array<double, lag_span>, 34> correlation_sums{};
@@ -20977,8 +19525,8 @@ static auto silk_pitch_search_stage3(const float frame[], const int lag, const i
     energies.fill(target_energy);
   }
   for (int k = 0; k < nb_subfr; k++) {
-    const int lag_low = lag_ranges.low(k);
-    const int lag_high = lag_ranges.high(k);
+    const int lag_low = lag_range[2 * k];
+    const int lag_high = lag_range[2 * k + 1];
     const int lag_count = lag_high - lag_low + 1;
     std::array<opus_val32, 22> xcorr;
     celt_pitch_xcorr(target_ptr, target_ptr - start_lag - lag_high, xcorr.data(), sf_length, lag_count);
@@ -21210,7 +19758,7 @@ static void silk_find_pitch_lags_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
     const float res_nrg = silk_schur_k2a_FLP(A, auto_corr, psEnc->sCmn.pitchEstimationLPCOrder);
     psEncCtrl->predGain = auto_corr[0] / std::max(res_nrg, 1.0f);
     silk_bwexpander_FLP(std::span<float>{A, static_cast<std::size_t>(psEnc->sCmn.pitchEstimationLPCOrder)}, 0.99f);
-    silk_LPC_analysis_blocks_FLP(res, A, x_buf, buf_len, psEnc->sCmn.pitchEstimationLPCOrder);
+    silk_LPC_analysis_filter_FLP(res, A, x_buf, buf_len, psEnc->sCmn.pitchEstimationLPCOrder);
   }
   silk_pitch_analysis_result pitch;
   if (psEnc->sCmn.indices.signalType != 0 && psEnc->sCmn.first_frame_after_reset == 0) {
@@ -21361,7 +19909,7 @@ static float silk_burg_modified_FLP(float A[], const float x[], const float minI
 
 static auto silk_LPC_residual_energies_FLP(float residual[], const float prediction[], const float x[], const int subfr_length, const int order) -> std::array<double, 2> {
   const int shift = order + subfr_length;
-  silk_LPC_analysis_blocks_FLP(residual, prediction, x, 2 * shift, order);
+  silk_LPC_analysis_filter_FLP(residual, prediction, x, 2 * shift, order);
   return {silk_energy_FLP(residual + order, subfr_length), silk_energy_FLP(residual + order + shift, subfr_length)};
 }
 
@@ -21423,43 +19971,27 @@ static bool silk_find_LPC_FLP(const silk_encoder_state& common, SideInfoIndices&
 }
 
 static void silk_find_LTP_FLP(float XX[4 * silk_ltp_matrix_values], float xX[4 * silk_ltp_order], const float residual[],
-                              const int pitch[4], const int length, const int subframes, double* basis_storage) {
+                              const int pitch[4], const int length, const int subframes) {
   for (int subframe = 0; subframe < subframes; ++subframe) {
     const auto* center = residual - pitch[subframe] + silk_ltp_order / 2;
-    const auto calculate = [&](const auto* basis) {
-      for (int lag = 0; lag < silk_ltp_order; ++lag) {
-        double product = silk_ordered_inner_product(0.0, basis, basis - lag, length);
-        XX[lag] = static_cast<float>(product);
-        for (int row = 1; row + lag < silk_ltp_order; ++row) {
-          product += center[-row] * center[-row - lag] - center[length - row] * center[length - row - lag];
-          XX[silk_ltp_row_offset(row) + lag] = static_cast<float>(product);
-        }
+    for (int lag = 0; lag < silk_ltp_order; ++lag) {
+      double product = silk_ordered_inner_product(0.0, center, center - lag, length);
+      XX[lag] = static_cast<float>(product);
+      for (int row = 1; row + lag < silk_ltp_order; ++row) {
+        product += center[-row] * center[-row - lag] - center[length - row] * center[length - row - lag];
+        XX[silk_ltp_row_offset(row) + lag] = static_cast<float>(product);
       }
-      for (int row = 0; row < silk_ltp_order; ++row)
-        xX[row] = static_cast<float>(silk_ordered_inner_product(0.0, basis - row, residual, length));
-      const float energy = static_cast<float>(silk_energy_FLP(residual, length + silk_ltp_order));
-      const float scale = 1.0f / std::max(energy, 0.015f * (XX[0] + XX[silk_ltp_matrix_values - 1]) + 1.0f);
-      std::for_each(XX, XX + silk_ltp_matrix_values, [scale](float& value) {
-        value *= scale;
-      });
-      std::for_each(xX, xX + silk_ltp_order, [scale](float& value) {
-        value *= scale;
-      });
-    };
-    constexpr int lag_prefix = silk_ltp_order - 1;
-    const auto safe_input = [](const float* data, int count) noexcept {
-      return std::all_of(data, data + count, [](const float& value) noexcept {
-        const auto bits = std::bit_cast<opus_uint32>(value) & 0x7fffffffU;
-        return bits == 0 || (bits >= 0x00800000U && bits < 0x7f800000U);
-      });
-    };
-    if (length > 0 && length <= silk_max_subfr_length &&
-        safe_input(center - lag_prefix, length + lag_prefix) && safe_input(residual, length + silk_ltp_order)) {
-      std::copy_n(center - lag_prefix, length + lag_prefix, basis_storage);
-      calculate(basis_storage + lag_prefix);
-    } else {
-      calculate(center);
     }
+    for (int row = 0; row < silk_ltp_order; ++row)
+      xX[row] = static_cast<float>(silk_ordered_inner_product(0.0, center - row, residual, length));
+    const float energy = static_cast<float>(silk_energy_FLP(residual, length + silk_ltp_order));
+    const float scale = 1.0f / std::max(energy, 0.015f * (XX[0] + XX[silk_ltp_matrix_values - 1]) + 1.0f);
+    std::for_each(XX, XX + silk_ltp_matrix_values, [scale](float& value) {
+      value *= scale;
+    });
+    std::for_each(xX, xX + silk_ltp_order, [scale](float& value) {
+      value *= scale;
+    });
     residual += length;
     XX += silk_ltp_matrix_values;
     xX += silk_ltp_order;
@@ -21505,12 +20037,9 @@ constexpr auto silk_pitch_scratch_size = silk_max_ltp_buffer_length + silk_max_f
 static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_control_FLP* psEncCtrl, std::span<float, silk_pitch_scratch_size> pitch_scratch, const float x[], int condCoding, opus_int16 LTPCoef_Q14[4 * 5]) {
   float invGains[4];
   opus_int16 NLSF_Q15[16]{};
-  union alignas(double) {
+  union {
     float lpc[4 * (silk_max_subfr_length + silk_nlsf_max_order)];
-    struct {
-      float correlation[4 * (silk_ltp_matrix_values + silk_ltp_order)];
-      double basis[silk_max_subfr_length + silk_ltp_order - 1];
-    } ltp;
+    float correlation[4 * (silk_ltp_matrix_values + silk_ltp_order)];
   } scratch;
   static_assert(sizeof(scratch) == sizeof(scratch.lpc));
   float* const LPC_in_pre = scratch.lpc;
@@ -21519,12 +20048,11 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
     invGains[i] = 1.0f / psEncCtrl->Gains[i];
   }
   if (psEnc->sCmn.indices.signalType == 2) {
-    scratch.ltp.correlation[0] = 0.f;
-    auto* XXLTP = scratch.ltp.correlation;
+    scratch.correlation[0] = 0.f;
+    auto* XXLTP = scratch.correlation;
     auto* xXLTP = XXLTP + psEnc->sCmn.nb_subfr * silk_ltp_matrix_values;
     const auto* res_pitch = pitch_scratch.data() + psEnc->sCmn.ltp_mem_length;
-    silk_find_LTP_FLP(XXLTP, xXLTP, res_pitch, psEncCtrl->pitchL, psEnc->sCmn.subfr_length, psEnc->sCmn.nb_subfr,
-                      scratch.ltp.basis);
+    silk_find_LTP_FLP(XXLTP, xXLTP, res_pitch, psEncCtrl->pitchL, psEnc->sCmn.subfr_length, psEnc->sCmn.nb_subfr);
     int pred_gain_dB_Q7;
     opus_int32 correlation_Q17[4 * (silk_ltp_matrix_values + 5)];
     silk_FLP_to_Q<17>(correlation_Q17, XXLTP, psEnc->sCmn.nb_subfr * (silk_ltp_matrix_values + 5));
@@ -21549,7 +20077,6 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
   const bool select_coded_interpolation = silk_find_LPC_FLP<false>(psEnc->sCmn, psEnc->sCmn.indices, psEnc->sCmn.prev_NLSFq_Q15.data(), NLSF_Q15, LPC_in_pre, minInvGain);
   const int order = psEnc->sCmn.predictLPCOrder;
   opus_int16 PredCoef_Q12[2][16];
-#if defined(OPUSCPP_HAS_SIMD)
   auto& saved = psEnc->flat;
   auto& current = psEnc->sCmn;
   if (current.indices.signalType == 0 && current.indices.NLSFInterpCoef_Q2 == 4 &&
@@ -21570,7 +20097,6 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
       std::copy_n(current.indices.NLSFIndices, 17, saved.indices.data());
     }
   } else
-#endif
     silk_process_NLSFs(psEnc->sCmn, psEnc->sCmn.indices, PredCoef_Q12, NLSF_Q15, psEnc->sCmn.prev_NLSFq_Q15.data());
   silk_Q_to_FLP<12>(psEncCtrl->PredCoef[1], PredCoef_Q12[1], order);
   auto* const residual = pitch_scratch.first<2 * (silk_max_subfr_length + silk_nlsf_max_order)>().data();
@@ -21599,100 +20125,8 @@ static void silk_find_pred_coefs_FLP(silk_encoder_state_FLP* psEnc, silk_encoder
   std::memcpy(psEnc->sCmn.prev_NLSFq_Q15.data(), NLSF_Q15, static_cast<std::size_t>(sizeof(psEnc->sCmn.prev_NLSFq_Q15)));
 }
 
-#if defined(OPUSCPP_HAS_SIMD) && defined(__GNUC__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-static bool silk_common_warp(float (&corr)[4][25], const float (&input)[4][240], float warping, int length) {
-  if (length < 24 || length > 240 || (length & 1) || !(warping >= .1f && warping < .3f))
-    return false;
-  float flipped[288]{};
-  opus_uint32 sign[3]{};
-  bool first = true;
-  for (int i = 0; i < length; ++i) {
-    const auto a = std::bit_cast<opus_uint32>(input[0][i]);
-    const auto magnitude = a & 0x7fffffffU;
-    if (magnitude && (magnitude < 0x30000000U || magnitude > 0x48000000U))
-      return false;
-    for (int k = 1; k < 4; ++k) {
-      const auto b = std::bit_cast<opus_uint32>(input[k][i]);
-      if ((b & 0x7fffffffU) != magnitude)
-        return false;
-      if (magnitude) {
-        if (first)
-          sign[k - 1] = a ^ b;
-        else if (sign[k - 1] != (a ^ b))
-          return false;
-      }
-    }
-    if (magnitude)
-      first = false;
-    flipped[length + 23 - i] = input[0][i];
-  }
-  if (std::fegetround() != FE_TONEAREST || !std::fetestexcept(FE_INEXACT))
-    return false;
-#if defined(OPUSCPP_SIMD_AVX2)
-  using W = __m256d;
-  const auto shift = [](W left, W value) {
-    const auto bridge = _mm256_permute2f128_pd(left, value, 0x21);
-    return _mm256_castsi256_pd(_mm256_alignr_epi8(_mm256_castpd_si256(value), _mm256_castpd_si256(bridge), 8));
-  };
-  const auto load = [](const float* x) {
-    return _mm256_cvtps_pd(_mm_loadu_ps(x));
-  };
-  const auto fill = [](double x) {
-    return _mm256_set1_pd(x);
-  };
-  const auto store = [](float* x, W y) {
-    _mm_storeu_ps(x, _mm256_cvtpd_ps(y));
-  };
-#else
-  using W = float64x2_t;
-  const auto shift = [](W left, W value) {
-    return vextq_f64(left, value, 1);
-  };
-  const auto load = [](const float* x) {
-    return vcvt_f64_f32(vld1_f32(x));
-  };
-  const auto fill = [](double x) {
-    return vdupq_n_f64(x);
-  };
-  const auto store = [](float* x, W y) {
-    vst1_f32(x, vcvt_f32_f64(y));
-  };
-#endif
-  constexpr int width = sizeof(W) / sizeof(double);
-  constexpr int count = 24 / width;
-  W current[count]{}, prior[count]{}, sums[count]{};
-  const double warp = warping;
-  double total = 0;
-  for (int d = 0; d < length + 23; ++d) {
-    const float* row = flipped + length + 23 - d;
-    const double sample = *row;
-    total += sample * sample;
-    auto left = fill(sample);
-    for (int i = 0; i < count; ++i) {
-      const auto old = current[i];
-      const auto before = shift(left, old);
-      const auto value = prior[i] + warp * old - warp * before;
-      sums[i] += load(row + i * width) * value;
-      current[i] = value;
-      prior[i] = before;
-      left = old;
-    }
-  }
-  corr[0][0] = static_cast<float>(total);
-  for (int i = 0; i < count; ++i)
-    store(corr[0] + 1 + i * width, sums[i]);
-  for (int k = 1; k < 4; ++k)
-    std::copy_n(corr[0], 25, corr[k]);
-  return true;
-}
-#endif
-
 static inline void silk_warped_autocorrelation_FLP(float (&corr)[4][24 + 1], const float (&input)[4][15 * 16],
                                                    const float warping, const int length, const int order) {
-#if defined(OPUSCPP_HAS_SIMD) && defined(__GNUC__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-  if (order == 24 && silk_common_warp(corr, input, warping, length))
-    return;
-#endif
   constexpr std::size_t Lanes = 4;
   std::array<std::array<double, Lanes>, 24 + 1> state{};
   std::array<std::array<double, Lanes>, 24 + 1> C{};
@@ -21769,7 +20203,7 @@ static float silk_tonal_floor(const silk_encoder_state& state, float prediction_
 
 static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_encoder_control_FLP* psEncCtrl, const float* pitch_res, const float* x, bool shared_with_lbrr) {
   silk_shape_state_FLP* psShapeSt = &psEnc->sShape;
-  float x_windowed[4][15 * 16], auto_corr[4][24 + 1];
+  float x_windowed[4][15 * 16], auto_corr[4][24 + 1]{};
   float SNR_adj_dB = psEnc->sCmn.SNR_dB_Q7 * (1 / 128.0f);
   const bool voiced = psEnc->sCmn.indices.signalType == 2;
   psEncCtrl->input_quality = 0.5f * (psEnc->sCmn.input_quality_bands_Q15[0] + psEnc->sCmn.input_quality_bands_Q15[1]) * (1.0f / 32768.0f);
@@ -21812,7 +20246,6 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
     HarmShapeGain *= silk_sqrt_reference(psEnc->LTPCorr);
   }
   const bool warped = psEnc->sCmn.warping_Q16 > 0;
-#if defined(OPUSCPP_HAS_SIMD)
   const auto& config = psEnc->sCmn;
   auto& cache = psEnc->warp;
   silk_warp_cache::pattern pattern{{}, config.subfr_length, config.shapeWinLength, warping};
@@ -21823,9 +20256,7 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
   if (sparse && pattern == cache.key && std::fetestexcept(cache.flags) == cache.flags) {
     for (auto& row : auto_corr)
       std::copy_n(cache.values, 25, row);
-  } else
-#endif
-  {
+  } else {
     const int flat_part = psEnc->sCmn.fs_kHz * 3;
     std::array<const float*, 4> window_input;
     for (int k = 0; k < 4; ++k)
@@ -21839,7 +20270,6 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
         silk_autocorrelation_FLP(auto_corr[k], x_windowed[k], psEnc->sCmn.shapeWinLength, psEnc->sCmn.shapingLPCOrder + 1);
     }
 
-#if defined(OPUSCPP_HAS_SIMD)
     if (sparse &&
         std::memcmp(auto_corr[0], auto_corr[1], sizeof(auto_corr[0])) == 0 &&
         std::memcmp(auto_corr[0], auto_corr[2], sizeof(auto_corr[0])) == 0 &&
@@ -21848,7 +20278,6 @@ static void silk_noise_shape_analysis_FLP(silk_encoder_state_FLP* psEnc, silk_en
       cache.flags = std::fetestexcept(FE_ALL_EXCEPT);
       std::copy_n(auto_corr[0], 25, cache.values);
     }
-#endif
   }
   for (int k = 0; k < psEnc->sCmn.nb_subfr; k++) {
     const std::span<float> ar{&psEncCtrl->AR[k * 24], static_cast<std::size_t>(psEnc->sCmn.shapingLPCOrder)};
@@ -22014,11 +20443,7 @@ static silk_retry_gains silk_onset_retry(const silk_encoder_state& state, const 
     return uniform;
 
   const int half = state.subfr_length / 2;
-  opus_int64 lead = 0, attack = 0;
-  for (int i = 0; i < half; ++i) {
-    lead += samples[i] * samples[i];
-    attack += samples[i + half] * samples[i + half];
-  }
+  const auto lead = silk_dot(samples, samples, half), attack = silk_dot(samples + half, samples + half, half);
   const double step_power = static_cast<double>(control.Gains[1]) * control.Gains[1] * half;
   if (lead <= half || attack <= 16 * lead || step_power <= lead)
     return uniform;
@@ -22098,11 +20523,7 @@ static bool silk_side_onset_improves(const silk_stereo_onset& link, int n, const
   opus_int64 body = 0;
   if (voiced) {
     for (int pos : {0, n}) {
-      opus_int64 power = 0, cross = 0;
-      for (int i = pos; i < pos + n; ++i) {
-        power += nominal[i] * nominal[i];
-        cross += samples[i] * nominal[i];
-      }
+      const auto power = silk_dot(nominal + pos, nominal + pos, n), cross = silk_dot(samples + pos, nominal + pos, n);
       if (cross <= 0 || 4 * cross >= 3 * power)
         return 0;
     }
@@ -22110,12 +20531,8 @@ static bool silk_side_onset_improves(const silk_stereo_onset& link, int n, const
     --ix.GainsIndices[1];
     ix.GainsIndices[2] += 2;
   } else {
-    opus_int64 pre = 0, noise = 0;
-    for (int i = 0; i < n; ++i) {
-      pre += samples[i] * samples[i];
-      body += samples[n + i] * samples[n + i];
-      noise += nominal[i] * nominal[i];
-    }
+    const auto pre = silk_dot(samples, samples, n), noise = silk_dot(nominal, nominal, n);
+    body = silk_dot(samples + n, samples + n, n);
     if (body <= 64 * pre || noise <= 64 * pre)
       return 0;
     const opus_int8 step = paired ? 1 : 2;
@@ -22174,13 +20591,10 @@ static bool silk_side_onset_improves(const silk_stereo_onset& link, int n, const
                                                                   std::span<opus_uint8> scratch, int limit) noexcept -> int {
   const int n = channel.subfr_length;
   int excitation = 0;
-  opus_int64 before = 0, tail = 0, power = 0;
-  for (int j = 3 * n; j < 4 * n; ++j) {
+  for (int j = 3 * n; j < 4 * n; ++j)
     excitation += std::abs(pulses[j]);
-    before += samples[j - n] * samples[j - n];
-    tail += samples[j] * samples[j];
-    power += nominal[j] * nominal[j];
-  }
+  const auto before = silk_dot(samples + 2 * n, samples + 2 * n, n), tail = silk_dot(samples + 3 * n, samples + 3 * n, n);
+  const auto power = silk_dot(nominal + 3 * n, nominal + 3 * n, n);
   if (excitation == 0 || excitation * channel.predictLPCOrder >= n || tail >= before || power <= 2 * tail)
     return 0;
   auto trial = channel.indices;
@@ -22242,7 +20656,6 @@ static bool silk_side_onset_improves(const silk_stereo_onset& link, int n, const
   return 0;
 }
 
-#if defined(OPUSCPP_HAS_SIMD)
 static bool silk_try_silent_cycle(silk_encoder_state_FLP& state, silk_nsq_state& work, SideInfoIndices& indices,
                                   const opus_int16* samples, opus_int8* pulses, const silk_nsq_preparation& model, const opus_int32* gains,
                                   const int* lag, int lambda) {
@@ -22283,7 +20696,6 @@ static bool silk_try_silent_cycle(silk_encoder_state_FLP& state, silk_nsq_state&
   }
   return true;
 }
-#endif
 
 static int silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channel_state* lbrr, ec_enc* psRangeEnc, int condCoding, int maxBits, int useCBR, int lbrr_gain_reduction, bool protect_quiet_lbrr, opus_int16* input_buffer, silk_lbrr_channel_state* sealed, silk_stereo_onset& link) {
   silk_encoder_control_FLP sEncCtrl;
@@ -22394,22 +20806,18 @@ static int silk_encode_frame_FLP(silk_encoder_state_FLP* psEnc, silk_lbrr_channe
   const auto lower_tuple = std::as_writable_bytes(std::span{x_buffer});
   static_assert(decltype(lower_tuple)::extent >= sizeof(SideInfoIndices) + silk_max_frame_length);
   const int bits_margin = useCBR ? 5 : maxBits / 4;
-  const auto replay = [&](SideInfoIndices& indices, opus_int8* pulses, const opus_int32* gains, silk_nsq_role nsq_role, [[maybe_unused]] bool first = false) {
+  const auto replay = [&](SideInfoIndices& indices, opus_int8* pulses, const opus_int32* gains, silk_nsq_role nsq_role, bool first = false) {
     silk_nsq_transfer(nsq_working, psEnc->sCmn.sNSQ);
     const int lambda = float2int(sEncCtrl.Lambda * 1024.0f);
-#if defined(OPUSCPP_HAS_SIMD)
     if (first && indices.signalType == 0 && silk_try_silent_cycle(*psEnc, nsq_working, indices, nsq_samples.data(), pulses, prepared, gains, sEncCtrl.pitchL, lambda))
       return;
     psEnc->cycle.turn = 0;
-#endif
     silk_NSQ(&psEnc->sCmn, &nsq_working, &indices, nsq_samples.data(), pulses, prepared, gains, sEncCtrl.pitchL, lambda, nsq_role);
   };
   for (int iter = 0;; ++iter) {
     opus_int32 nBits;
-#if defined(OPUSCPP_HAS_SIMD)
     if (iter > 0)
       psEnc->cycle.turn = 0;
-#endif
     if (gainsID == lower.id) {
       nBits = lower.bits;
     } else if (gainsID == upper.id) {
@@ -22911,14 +21319,11 @@ static int silk_Encode(silk_encoder* psEnc, silk_EncControlStruct* encControl, c
       bool side_worth_protecting = false;
       if (!prefillFlag && psEnc->lbrr != nullptr && (psEnc->lbrr->channels[1].enabled & 3) && encControl->nChannelsInternal == 2 &&
           psEnc->sStereo.mid_only_flags[static_cast<std::size_t>(state0.nFramesEncoded)] == 0) {
-        opus_int64 mid_energy = 0, side_energy = 0;
-        for (int i = 0; i < state0.frame_length; ++i) {
-          const opus_int32 mid_sample = input_buffers[0].data()[i + 1];
-          const opus_int32 side_sample = input_buffers[1].data()[i + 1];
-          mid_energy += static_cast<opus_int64>(mid_sample) * mid_sample;
-          side_energy += static_cast<opus_int64>(side_sample) * side_sample;
-        }
-        side_worth_protecting = side_energy * 8 > mid_energy;
+        const auto energy = [&](int channel) {
+          const opus_int16* samples = input_buffers[channel].data() + 1;
+          return silk_dot(samples, samples, state0.frame_length);
+        };
+        side_worth_protecting = energy(1) * 8 > energy(0);
       }
       for (int n = 0; n < encControl->nChannelsInternal; ++n) {
         int maxBits = encControl->maxBits + (funding == nullptr ? 0 : funding->prefix_bits);
@@ -23041,7 +21446,7 @@ template <bool Encoder>
   }
   using state_type = std::conditional_t<Encoder, OpusEncoder, OpusDecoder>;
   using celt_type = std::conditional_t<Encoder, CeltEncoderInternal, CeltDecoderInternal>;
-  const int celt_offset = Encoder ? encoder_celt_offset(channels, application) : align(sizeof(OpusDecoder)) + align(sizeof(silk_decoder));
+  const int celt_offset = Encoder ? encoder_silk_offset(channels, application) + (encoder_uses_silk(application) ? align(silk_encoder_get_size(channels)) : 0) : align(sizeof(OpusDecoder)) + align(sizeof(silk_decoder));
   const auto celt_samples = Encoder ? celt_encoder_storage_count(channels) : celt_decoder_storage_count(channels);
   auto* allocation = std::malloc(static_cast<std::size_t>(celt_offset + static_cast<int>(sizeof(celt_type) + celt_samples * sizeof(celt_sig))));
   if (allocation == nullptr) {
