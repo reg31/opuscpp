@@ -6873,22 +6873,7 @@ static auto op_pvq_search_c(celt_norm* X, int K, int size, int B, int* iy, bool 
   for (int i = 0; i < pulsesLeft; ++i) {
     int best_id = 0;
     yy += 1;
-#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-    const auto numerator = [&](int j) {
-      const auto score = xy + X[j];
-      return score * score;
-    };
-#else
-    std::array<opus_val32, celt_max_band_samples> candidate_num;
-    for (int candidate = 0; candidate < N; ++candidate) {
-      const opus_val32 rxy = xy + X[candidate];
-      candidate_num[candidate] = rxy * rxy;
-    }
-    const auto numerator = [&](int j) {
-      return candidate_num[j];
-    };
-#endif
-    opus_val32 best_num = numerator(0), best_den = yy + y[0];
+    opus_val32 best_num = (xy + X[0]) * (xy + X[0]), best_den = yy + y[0];
     const auto consider = [&](int index, float num, float den) {
       if (best_den * num > den * best_num) {
         best_num = num;
@@ -6897,24 +6882,14 @@ static auto op_pvq_search_c(celt_norm* X, int K, int size, int B, int* iy, bool 
       }
     };
     int candidate = 1;
-#if defined(OPUSCPP_SIMD_AVX2) && defined(__GNUC__) && !defined(__FMA__) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
-    const auto xy4 = _mm_set1_ps(xy);
-    const auto yy4 = _mm_set1_ps(yy);
     for (; candidate + 4 <= N; candidate += 4) {
-      const auto scores = _mm_add_ps(xy4, _mm_loadu_ps(X + candidate));
-      const auto nums = _mm_mul_ps(scores, scores);
-      const auto dens = _mm_add_ps(yy4, _mm_loadu_ps(y.data() + candidate));
-      const auto lane = []<int I>(__m128 v) {
-        return _mm_cvtss_f32(_mm_shuffle_ps(v, v, _MM_SHUFFLE(I, I, I, I)));
-      };
-      consider(candidate, lane.template operator()<0>(nums), lane.template operator()<0>(dens));
-      consider(candidate + 1, lane.template operator()<1>(nums), lane.template operator()<1>(dens));
-      consider(candidate + 2, lane.template operator()<2>(nums), lane.template operator()<2>(dens));
-      consider(candidate + 3, lane.template operator()<3>(nums), lane.template operator()<3>(dens));
+      const auto score = lanes_load<float4>(X + candidate) + xy, num = score * score, den = lanes_load<float4>(y.data() + candidate) + yy;
+      unrolled<4>([&](int lane) {
+        consider(candidate + lane, num[lane], den[lane]);
+      });
     }
-#endif
     for (; candidate < N; ++candidate)
-      consider(candidate, numerator(candidate), yy + y[candidate]);
+      consider(candidate, (xy + X[candidate]) * (xy + X[candidate]), yy + y[candidate]);
     xy += X[best_id];
     yy = best_den;
     y[best_id] += 2;
