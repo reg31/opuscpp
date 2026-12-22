@@ -6088,6 +6088,13 @@ struct celt_lowband_plan {
   bool pending;
 };
 
+struct celt_envelope {
+  static constexpr int lags = 8;
+  const celt_norm* band;
+  std::array<float, lags> error{};
+  std::array<float, celt_max_band_samples + 3 * lags> current{};
+};
+
 struct band_ctx {
   int encode, resynth, i, intensity, spread, tf_change, disable_inv, avoid_split_noise;
   bool avoid_pre_echo_split;
@@ -6103,6 +6110,8 @@ struct band_ctx {
   bool refine_mono, nearest_rotation, use_pulse_norms;
   mono_fold_plan* mono_plan;
   celt_lowband_plan lowband_plan;
+  bool track_envelope;
+  std::optional<celt_envelope> envelope;
 };
 
 struct split_ctx {
@@ -7255,14 +7264,72 @@ OPUSCPP_COLD_NOINLINE static auto celt_preserve_slope(const float* x, int* y, in
   return same_pvq_interval(n, 3, index, celt_rank_packed(y, n));
 }
 
-static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B) {
+static void celt_envelope_products(const float* v, const float* change, const float* extra, int n, float* sum) {
+  constexpr int width = sizeof(mdct_vec) / sizeof(float);
+  for (int m = 0; m < celt_envelope::lags; m += width) {
+    auto total = lanes_load<mdct_vec>(sum + m);
+    for (int j = 0; j < n; ++j) {
+      const auto near = lanes_load<mdct_vec>(v + j + 1 + m) + lanes_reverse(lanes_load<mdct_vec>(v + j - m - width));
+      total = total + change[j] * (extra ? near + lanes_load<mdct_vec>(extra + j + 1 + m) : near);
+    }
+    lanes_store(sum + m, total);
+  }
+}
+
+OPUSCPP_COLD_NOINLINE static void celt_lean_to_envelope(const celt_envelope& env, celt_norm* x, int n) {
+  constexpr int lags = celt_envelope::lags, width = sizeof(mdct_vec) / sizeof(float);
+  const float* v = env.current.data() + (x - env.band) + lags;
+  std::array<float, celt_max_band_samples> pull;
+  for (int j = 0; j < n; j += width) {
+    mdct_vec sum{};
+    for (int m = 1; m <= lags; ++m)
+      sum = sum + env.error[m - 1] * (lanes_load<mdct_vec>(v + j + m) + lanes_load<mdct_vec>(v + j - m));
+    lanes_store(pull.data() + j, sum);
+  }
+  float power = 0;
+  for (int j = 0; j < n; ++j)
+    power += pull[j] * pull[j];
+  if (power <= 0.f)
+    return;
+  std::array<float, lags> effect{};
+  celt_envelope_products(v, pull.data(), nullptr, n, effect.data());
+  const float step = .5f * power / std::inner_product(effect.begin(), effect.end(), effect.begin(), .1f * power);
+  for (int j = 0; j < n; ++j)
+    x[j] -= step * pull[j];
+}
+
+OPUSCPP_COLD_NOINLINE static void celt_track_envelope(band_ctx& ctx, const celt_norm* x, std::span<const int> packed, int pulses, int blocks, float gain) {
+  const int n = static_cast<int>(packed.size());
+  auto& env = *ctx.envelope;
+  float* const v = env.current.data() + (x - env.band) + celt_envelope::lags;
+  std::array<float, celt_max_band_samples> coded;
+  std::ranges::transform(packed, coded.begin(), [](int value) {
+    return static_cast<float>(value & 1 ? -(value >> 1) : value >> 1);
+  });
+  if (2 * pulses < n && ctx.spread != 0)
+    exp_rotation(coded.data(), n, -1, blocks, pulses, ctx.spread, ctx.nearest_rotation);
+  std::array<float, celt_max_band_samples + celt_envelope::lags> change{};
+  const float scale = gain / std::sqrt(celt_inner_prod_c(coded.data(), coded.data(), n));
+  for (int j = 0; j < n; ++j) {
+    coded[j] *= scale;
+    change[j] = coded[j] - v[j];
+  }
+  celt_envelope_products(v, change.data(), change.data(), n, env.error.data());
+  std::copy_n(coded.data(), n, v);
+}
+
+static void alg_quant(band_ctx* ctx, celt_norm* X, int N, int K, int B, float gain) {
   const bool rotate = 2 * K < N && ctx->spread != 0;
+  if (ctx->envelope)
+    celt_lean_to_envelope(*ctx->envelope, X, N);
   if (rotate)
     exp_rotation(X, N, 1, B, K, ctx->spread, ctx->nearest_rotation);
   std::array<int, celt_max_band_samples> iy;
   auto index = N == 2 && !ctx->refine_mono ? op_pvq_search_c<true>(X, K, 2, B, iy.data(), false, nullptr, ctx->i)
                                            : op_pvq_search_c(X, K, N, B, iy.data(), ctx->refine_mono, ctx->mono_plan, ctx->i);
-  if (ctx->mono_plan && ctx->mono_plan->edge_width && ctx->i >= hybrid_first_band && !ctx->tf_change)
+  if (ctx->envelope)
+    celt_track_envelope(*ctx, X, std::span(iy).first(N), K, B, gain);
+  else if (ctx->mono_plan && ctx->mono_plan->edge_width && ctx->i >= hybrid_first_band && !ctx->tf_change)
     index = refine_pvq_onset(X, iy.data(), N, K, ctx->mono_plan->edge_width, ctx->bandE[ctx->i], ctx->mono_plan->upper_power, index);
   else if (ctx->mono_plan && ctx->i >= hybrid_first_band && ctx->tf_change <= -2 && K == B && B >= 4 && N % B == 0 &&
            !(ctx->mono_plan->protect_mask & (1u << ctx->i)) && ctx->i + 1 < std::ssize(ctx->mono_plan->energy_error) &&
@@ -7430,7 +7497,7 @@ static unsigned quant_partition(band_ctx* ctx, celt_norm* X, int N, int b, int B
     ctx->mono_plan->needed_mask |= ctx->mono_plan->fold_mask;
   if (q != 0) {
     if (ctx->encode) {
-      alg_quant(ctx, X, N, celt_pulses_for_index(q), B);
+      alg_quant(ctx, X, N, celt_pulses_for_index(q), B, gain);
       return 0;
     }
     return alg_unquant(ctx, X, N, cache, q, B, gain);
@@ -7481,6 +7548,9 @@ static unsigned quant_band(band_ctx* ctx, celt_norm* X, int N, int b, int B, cel
   const bool transform = recombine || time_divide || B1 > 1;
   if (ctx->encode)
     celt_band_forward(X, N0, B0, recombine, time_divide);
+  ctx->envelope.reset();
+  if (ctx->track_envelope && ctx->i >= hybrid_first_band && B0 == 1 && ctx->tf_change == 0 && b >= 12 * N0 && ctx->bandE[ctx->i] * ctx->bandE[ctx->i] > N0)
+    std::copy_n(X, N0, ctx->envelope.emplace(X).current.data() + celt_envelope::lags);
   ctx->lowband_plan = {lowband, transform && lowband_scratch ? lowband_scratch : lowband, N0, B0, recombine, time_divide, transform && lowband != nullptr};
   const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + ctx->i];
   unsigned cm = quant_partition(ctx, X, N, b, B, lowband, LM, gain, fill, cache);
@@ -8340,6 +8410,7 @@ static void quant_all_bands(int encode, int start, int end, celt_norm* X_, celt_
   ctx.resynth = resynth;
   ctx.refine_mono = encode && Y_ == nullptr;
   ctx.mono_plan = mono_plan;
+  ctx.track_envelope = ctx.refine_mono && codedBands == end;
   ctx.decode_pulse_scratch = decode_pulse_scratch.data();
   ctx.avoid_split_noise = B > 1;
   int fold_offset = 0, update_lowband = 1;
