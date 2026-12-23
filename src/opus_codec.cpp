@@ -9230,7 +9230,75 @@ OPUSCPP_COLD_NOINLINE static bool celt_fund_fold_edge(const celt_norm* x, const 
   return false;
 }
 
-static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr, celt_upper_stereo upper = celt_upper_stereo::ordinary) {
+static inline float celt_lane_total(float4 v) noexcept {
+  return v[0] + v[1] + v[2] + v[3];
+}
+
+struct celt_shape_model {
+  alignas(32) std::array<float, celt_max_channels * celt_max_frame_samples> power;
+  alignas(32) std::array<float, celt_default_nb_ebands> sum{}, energy{};
+  std::array<unsigned char, celt_default_nb_ebands> mode{};
+
+  void measure(const celt_norm* X, const celt_ener* bandE, int band, bool direct, bool joined) noexcept {
+    const int first = 8 * eband5ms[band], last = 8 * eband5ms[band + 1];
+    float a1 = .70710678f, a2 = .70710678f;
+    if (joined) {
+      float4 dot{};
+      for (int k = first; k < last; k += 4)
+        dot = dot + lanes_load<float4>(X + k) * lanes_load<float4>(X + celt_max_frame_samples + k);
+      const float left_e = bandE[band], right_e = bandE[celt_default_nb_ebands + band];
+      const float inv = 1.f / (1e-15f + std::sqrt(1e-15f + left_e * left_e + right_e * right_e));
+      a1 = left_e * inv;
+      a2 = celt_lane_total(dot) < 0.f ? -(right_e * inv) : right_e * inv;
+    }
+    std::array<float4, 2> sums{}, squares{};
+    for (int k = first; k < last; k += 4) {
+      const auto left = lanes_load<float4>(X + k), right = lanes_load<float4>(X + celt_max_frame_samples + k);
+      const std::array parts{direct ? left : joined ? a1 * left + a2 * right
+                                                    : .70710678f * (left + right),
+                             direct ? right : .70710678f * (left - right)};
+      for (int i = 0; i < 2 - joined; ++i) {
+        const auto square = parts[i] * parts[i];
+        lanes_store(power.data() + i * celt_max_frame_samples + k, square);
+        sums[i] = sums[i] + lanes_abs(parts[i]);
+        squares[i] = squares[i] + square;
+      }
+    }
+    sum[band] = celt_lane_total(sums[0] + sums[1]);
+    energy[band] = celt_lane_total(squares[0] + squares[1]);
+    mode[band] = static_cast<unsigned char>(1 + direct + 2 * joined);
+  }
+
+  float loss(const celt_norm* X, const celt_ener* bandE, int band, float bits, bool direct, bool joined) noexcept {
+    static constexpr std::array density{0.f, .08282f, .214f, .3944f, .6375f, .9666f, 1.417f, 2.042f, 2.915f, 4.142f, 5.872f, 8.314f, 11.77f, 16.64f, 23.54f, 33.29f, 47.09f};
+    const int first = 8 * eband5ms[band], last = 8 * eband5ms[band + 1], count = (last - first) * (2 - joined);
+    const float spot = std::min(2.f * bits / count, density.size() - 1.001f);
+    const int at = static_cast<int>(spot);
+    const float pulses = count * (density[at] + (spot - at) * (density[at + 1] - density[at]));
+    if (pulses < .5f)
+      return 2.f;
+    const unsigned char wanted = static_cast<unsigned char>(1 + direct + 2 * joined);
+    if (mode[band] != wanted)
+      measure(X, bandE, band, direct, joined);
+    if (!(energy[band] > 0.f))
+      return 2.f;
+    const float step = sum[band] / pulses, bound = step * step / 12;
+    const float4 limit{bound, bound, bound, bound};
+    std::array<float4, 2> losses{};
+    for (int k = first; k < last; k += 4)
+      for (int i = 0; i < 2 - joined; ++i)
+        losses[i] = losses[i] + lanes_min(lanes_load<float4>(power.data() + i * celt_max_frame_samples + k), limit);
+    return 2.f - 2.f * std::sqrt(std::max(1.f - celt_lane_total(losses[0] + losses[1]) / energy[band], 0.f));
+  }
+};
+
+static inline bool celt_raises_low_stereo_bands(const CeltEncoderInternal* st, bool transient, int bytes) noexcept {
+  return st->channels == 2 && st->bitrate >= 40000 && st->constrained_vbr && !transient && bytes > 60;
+}
+
+static constexpr std::array celt_output_weight{44.07f, 41.93f, 38.22f, 33.75f, 29.18f, 24.96f, 21.28f, 18.15f, 14.46f, 10.86f, 8.362f, 6.603f, 4.858f, 3.392f, 2.504f, 1.825f, 1.324f, .9768f, .6936f, .4781f, .3494f};
+
+static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr, celt_upper_stereo upper = celt_upper_stereo::ordinary, int* unraised = nullptr) {
   constexpr int nbEBands = celt_default_nb_ebands;
   const int start = st->start;
   const int end = st->end;
@@ -9288,7 +9356,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
       }
     }
     const bool constrained_steady = (!st->vbr || st->constrained_vbr) && !isTransient;
-    const bool stereo_low_boost = st->channels == 2 && st->bitrate >= 40000 && st->constrained_vbr && !isTransient && effectiveBytes > 60;
+    const bool stereo_low_boost = celt_raises_low_stereo_bands(st, isTransient, effectiveBytes);
     const int low_boost_end = stereo_low_boost ? 4 : effectiveBytes > 320 ? 1
                                                                           : 0;
     const auto low_boost = stereo_low_boost ? std::min<celt_glog>(4.f, 2e-2f * (effectiveBytes - 60)) : std::min<celt_glog>(1.5f, 1e-3f * (effectiveBytes - 320));
@@ -9314,6 +9382,15 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
       } else if (i >= 12) {
         follower[i] *= .5f;
       }
+      const int width = C * (eband5ms[i + 1] - eband5ms[i]) << LM;
+      const auto steps = [&](float demand) {
+        demand = std::min(demand, 4.f);
+        return static_cast<int>((width < 6 ? demand : width > 48 ? demand * 8
+                                                                 : demand * width / 6) +
+                                boost_rounding);
+      };
+      if (unraised)
+        unraised[i] = steps(follower[i]);
       if (i < low_boost_end)
         follower[i] += upper == celt_upper_stereo::ordinary ? low_boost : .25f * low_boost;
       if (upper == celt_upper_stereo::peaked && (i == end - 4 || i == end - 1))
@@ -9334,11 +9411,8 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
           follower[i] = std::max(follower[i], peak);
         }
       }
-      follower[i] = std::min(follower[i], 4.0f);
-      const int width = C * (eband5ms[i + 1] - eband5ms[i]) << LM;
       const int quanta = celt_boost_quantum(width);
-      const int boost = width < 6 ? static_cast<int>(follower[i] + boost_rounding) : width > 48 ? static_cast<int>(follower[i] * 8 + boost_rounding)
-                                                                                                : static_cast<int>(follower[i] * width / 6 + boost_rounding);
+      const int boost = steps(follower[i]);
       if ((!st->vbr || (st->constrained_vbr && !isTransient)) && (tot_boost + boost * quanta) >> 3 >> 3 > 2 * effectiveBytes / 3) {
         offsets[i] = std::max(0, ((2 * effectiveBytes / 3) << 3 << 3) - tot_boost) / quanta;
         tot_boost += offsets[i] * quanta;
@@ -10882,6 +10956,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   celt_input_spreading_counts input_spread_counts;
   std::array<std::array<int, celt_default_nb_ebands>, 5> band_workspace;
   auto& [offsets, tf_res, fine_quant, pulses, fine_priority] = band_workspace;
+  std::array<int, nbEBands> unraised_offsets{};
   const auto& cap = celt_caps_for(LM, C);
 
   {
@@ -11078,7 +11153,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     if (C == 2 && start == 0 && end == nbEBands && !isTransient && st->constrained_vbr && st->intensity >= end - 2)
       upper = celt_upper_profile(bandLogE, oldBandE);
     maxDepth = dynalloc_analysis(st, bandLogE, bandLogE2, oldBandE, offsets.data(), isTransient, LM, effectiveBytes,
-                                 &tot_boost, bandE, common_source && !second_mdct && LM > 0, freq, upper);
+                                 &tot_boost, bandE, common_source && !second_mdct && LM > 0, freq, upper, unraised_offsets.data());
     if (C == 2 && shortBlocks >= 4 && !second_mdct && !silence) {
       if (preserve_hybrid_tf_time_support && bandLogE[start] > 0.f && bandLogE[start + nbEBands] > 0.f)
         celt_limit_folded_attack(freq, bandLogE, start, end, LM, true);
@@ -11252,6 +11327,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   st->tone_hold = paired_tone ? 2 : static_cast<opus_uint8>(std::max(0, st->tone_hold - 1));
   bool recover_edge = false;
   float energy_prediction = 0;
+  opus_int32 plain_boost_saving = -1;
+  alignas(32) std::array<int, nbEBands> mild_offsets;
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
     attack.paired_band = -1;
     upper_exchange_applied = false;
@@ -11700,6 +11777,104 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           offsets[b] += 2;
       }
     }
+    const auto allocation_trim = [&](int intensity) {
+      if (analyzed_alloc_trim < 0) {
+        opus_val16 saving = std::get<1>(energy_stage_state);
+        analyzed_alloc_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &saving, intensity, equiv_rate, tf_estimate, upper != celt_upper_stereo::ordinary);
+        analyzed_stereo_saving = saving;
+      }
+      return analyzed_alloc_trim;
+    };
+    if (energy_round == 0)
+      plain_boost_saving = -1;
+    if (energy_round == 0 && C == 2 && vbr_rate > 0 && celt_raises_low_stereo_bands(st, isTransient, effectiveBytes) && LM == 3 && !hybrid && !silence && shared_stereo && 4 * effectiveBytes < C * (eband5ms[end] << LM)) {
+      alignas(32) auto milder = offsets;
+      for (int b = 0; b < 4; ++b)
+        milder[b] = std::min(offsets[b], unraised_offsets[b]);
+      constexpr int upper_start = 12;
+      alignas(32) std::array<float, nbEBands> audible{};
+      for (int b = 0; b < end; ++b)
+        audible[b] = celt_output_weight[b] * (bandE[b] * bandE[b] + bandE[nbEBands + b] * bandE[nbEBands + b]);
+      const auto upper_audible = [&] {
+        const auto split = audible.begin() + upper_start;
+        return std::accumulate(split, audible.end(), 0.f) > .2f * std::accumulate(audible.begin(), split, 0.f);
+      };
+      const auto spread_upper = [&] {
+        float spread = 0.f, power = 0.f;
+        for (int b = upper_start; b < end; ++b) {
+          const int size = (eband5ms[b + 1] - eband5ms[b]) << LM;
+          const celt_norm* x = X + (eband5ms[b] << LM);
+          const auto halves = celt_absolute_sums({x, x + size / 2, x + N, x + N + size / 2}, size / 2);
+          for (int ch = 0; ch < 2; ++ch) {
+            const float energy = bandE[ch * nbEBands + b] * bandE[ch * nbEBands + b], sum = halves[2 * ch] + halves[2 * ch + 1];
+            spread += energy * sum * sum / size;
+            power += energy;
+          }
+        }
+        return spread > .35f * power;
+      };
+      celt_shape_model shapes;
+      std::array<unsigned char, 1275> scratch;
+      struct alignas(32) boost_estimate {
+        alignas(32) std::array<float, nbEBands> err;
+        float loss;
+        opus_int32 tell;
+      };
+      const auto estimate = [&](const std::array<int, nbEBands>& wanted, opus_int32 held_tell, boost_estimate& result) {
+        alignas(32) auto request = wanted;
+        result = {};
+        ec_enc trial = *enc;
+        trial.buf = scratch.data();
+        opus_int32 boosted = 0;
+        opus_int32 used = process_celt_dynalloc<true>(&trial, request, cap, start, end, C, LM, total_bits, boosted);
+        int trim = 5;
+        opus_val16 trial_saving = std::get<1>(energy_stage_state);
+        if (used + (6 << 3) <= (total_bits << 3) - boosted) {
+          trim = allocation_trim(analyzed_intensity);
+          if (opposed_peak && tf_basis_dual_stereo && request[analyzed_intensity])
+            trim = std::max(4, trim);
+          trial_saving = analyzed_stereo_saving;
+          ec_enc_icdf(&trial, trim, trim_icdf.data(), 7);
+          used = ec_tell_frac(&trial);
+        }
+        result.tell = used;
+        const int min_allowed = ((used + funded_rounding_frac + boosted + 63) >> 6) + 2;
+        opus_int32 target = compute_vbr(vbr_rate - ((40 * C + 20) << 3) + st->vbr_offset, LM, equiv_rate, st->lastCodedBands, C, analyzed_intensity, true, trial_saving, tot_boost, maxDepth, temporal_vbr, st->content_vbr, tf_estimate);
+        target += std::max(used, held_tell) + funded_rounding_frac;
+        target -= std::max<opus_int32>(0, st->vbr_reservoir) >> 2;
+        int bytes = std::min(vbr_frame_bytes, std::max(min_allowed, (target + 32) >> 6));
+        bytes = std::min(vbr_frame_bytes, bytes + std::max(0, vbr_rate - st->vbr_reservoir - (bytes << 6)) / 64);
+        int intensity = analyzed_intensity, dual = tf_basis_dual_stereo, reserve = 0;
+        opus_int32 rest = 0;
+        celt_intensity_split trial_split{X, bandE, 0, tf_res.data(), {}};
+        alignas(32) std::array<int, nbEBands> bits{}, fine{}, priority{};
+        clt_compute_allocation<true>(start, end, request.data(), cap.data(), trim, &intensity, &dual, bytes, false, &reserve, &rest, bits.data(), fine.data(), priority.data(), C, LM, &trial, st->lastCodedBands, signal_bandwidth, plan_tail ? &tail_model : nullptr, error, &trial_split);
+        intensity = trial_split.coded;
+        for (int b = 0; b < end; ++b) {
+          const bool direct = dual && b < intensity;
+          const float shape = shapes.loss(X, bandE, b, bits[b] * .125f, direct, b >= intensity);
+          const float band_err = shape + .04f / static_cast<float>(1 << 2 * fine[b]);
+          result.err[b] = band_err;
+          result.loss += audible[b] * band_err;
+        }
+      };
+      if (milder != offsets && upper_audible() && spread_upper()) {
+        alignas(32) boost_estimate raised, mild;
+        estimate(offsets, 0, raised);
+        estimate(milder, raised.tell, mild);
+        float damage = 0.f, gain = 0.f;
+        for (int b = 0; b < end; ++b) {
+          const float delta = audible[b] * (mild.err[b] - raised.err[b]);
+          (delta > 0.f ? damage : gain) += std::abs(delta);
+        }
+        if (2.f * damage <= gain && mild.loss < .95f * raised.loss) {
+          plain_boost_saving = std::max(0, raised.tell - mild.tell);
+          mild_offsets = milder;
+        }
+      }
+    }
+    if (plain_boost_saving >= 0)
+      offsets = mild_offsets;
     tell = process_celt_dynalloc<true>(enc, offsets, cap, start, end, C, LM, total_bits, total_boost);
     dual_stereo = tf_basis_dual_stereo;
     if (C == 2) {
@@ -11731,10 +11906,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       if (start > 0) {
         st->stereo_saving = 0;
       } else {
-        if (analyzed_alloc_trim < 0) {
-          analyzed_alloc_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &st->stereo_saving, st->intensity, equiv_rate, tf_estimate, upper != celt_upper_stereo::ordinary);
-          analyzed_stereo_saving = st->stereo_saving;
-        }
+        allocation_trim(st->intensity);
         st->stereo_saving = analyzed_stereo_saving;
         alloc_trim = opposed_peak && dual_stereo && !isTransient && offsets[analyzed_intensity]
                          ? std::max(4, analyzed_alloc_trim)
@@ -11752,6 +11924,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       if (trim_adjustment)
         trim_adjustment -= tell;
     }
+    if (plain_boost_saving >= 0)
+      trim_adjustment = plain_boost_saving;
     int min_allowed = ((tell + funded_rounding_frac + total_boost + (1 << (3 + 3)) - 1) >> (3 + 3)) + 2;
     if (hybrid) {
       min_allowed = std::max(min_allowed, (tell0_frac + funded_rounding_frac + (37 << 3) + total_boost + (1 << (3 + 3)) - 1) >> (3 + 3));
