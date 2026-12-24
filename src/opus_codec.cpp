@@ -7,7 +7,6 @@
 #include <concepts>
 #include <cmath>
 #include <cfloat>
-#include <charconv>
 #include <cfenv>
 #include <cerrno>
 #include <cstdarg>
@@ -1322,12 +1321,11 @@ template <typename T, std::size_t Characters> consteval auto numeric_blob_array(
   using storage_t = numeric_blob_storage_t<T>;
   static_assert(sizeof(storage_t) == sizeof(T));
   std::array<T, (Characters - 1) / (2 * sizeof(T))> values{};
-  auto position = std::size_t{};
+  const auto* next = blob;
   for (auto& value : values) {
     auto bits = storage_t{};
-    const auto* next = blob + position + sizeof(T) * 2;
-    std::from_chars(blob + position, next, bits, 16);
-    position += sizeof(T) * 2;
+    for (const auto* end = next + 2 * sizeof(T); next != end; ++next)
+      bits = static_cast<storage_t>(bits * 16 + (*next < 'A' ? *next - '0' : *next - 'A' + 10));
     value = std::bit_cast<T>(bits);
   }
   return values;
@@ -6115,17 +6113,23 @@ static constexpr auto celt_split_value(int i, int qn) noexcept -> celt_split_ang
   return {static_cast<opus_int16>(angle), static_cast<opus_int16>(gains[0]), static_cast<opus_int16>(gains[1]), static_cast<opus_int16>(balance)};
 }
 
-static constexpr auto celt_split_angles = [] consteval {
-  std::array<celt_split_angle, celt_split_grids.back().start + celt_max_theta_intervals + 1> values{};
-  values[0] = celt_split_value(0, 1);
-  for (const auto grid : celt_split_grids) {
-    if (grid.start) {
-      for (int i = 0; i <= (grid.encoded + 1); ++i)
-        values[grid.start + i] = celt_split_value(i, (grid.encoded + 1));
-    }
-  }
+template <int Intervals> static consteval auto make_celt_split_row() noexcept {
+  std::array<celt_split_angle, Intervals + 1> row{};
+  for (int i = 0; i <= Intervals; ++i)
+    row[i] = celt_split_value(i, Intervals);
+  return row;
+}
+template <int Intervals> static constexpr auto celt_split_row = make_celt_split_row<Intervals>();
+
+static constexpr auto celt_split_angles = []<std::size_t... I>(std::index_sequence<I...>) consteval {
+  std::array<celt_split_angle, celt_split_grids.back().start + celt_max_theta_intervals + 1> values{celt_split_value(0, 1)};
+  const auto store = [&]<int Start, int Intervals>() {
+    if constexpr (Start != 0)
+      std::ranges::copy(celt_split_row<Intervals>, values.begin() + Start);
+  };
+  (store.template operator()<celt_split_grids[I].start, celt_split_grids[I].encoded + 1>(), ...);
   return values;
-}();
+}(std::make_index_sequence<celt_split_grids.size()>{});
 
 static auto celt_split_lookup(int i, celt_split_grid grid) noexcept -> celt_split_angle {
   if (grid.start)
@@ -6139,15 +6143,6 @@ static auto celt_split_lookup(int i, celt_split_grid grid) noexcept -> celt_spli
 
 constexpr std::array<unsigned char, 24> LOG2_FRAC_TABLE =
     numeric_blob_array<unsigned char>(R"blob(00080D10131517181A1B1C1D1E1F20202122222324242525)blob");
-
-[[nodiscard]] static constexpr auto celt_pulse_index_for_bits(const unsigned char* cache, int bits) noexcept -> int {
-  int lo = 0, hi = cache[0];
-  for (int step = 0; step < 6; ++step) {
-    const int mid = (lo + hi + 1) >> 1;
-    (static_cast<int>(cache[mid]) >= bits ? hi : lo) = mid;
-  }
-  return bits - (lo == 0 ? -1 : static_cast<int>(cache[lo])) <= static_cast<int>(cache[hi]) - bits ? lo : hi;
-}
 
 static constexpr auto celt_pulse_map = [] consteval {
   constexpr std::size_t stride = std::numeric_limits<opus_uint8>::max() + 3;
@@ -6163,13 +6158,15 @@ static constexpr auto celt_pulse_map = [] consteval {
     std::array<opus_uint8, entries> q{};
   } result;
   std::size_t position = 0;
-  for (std::size_t start = 0; start < cache_bits50.size();) {
+  for (std::size_t start = 0; start < cache_bits50.size(); start += cache_bits50[start] + 1) {
     const auto* cache = cache_bits50.data() + start;
+    auto* map = result.q.data() + position;
     result.start[start] = static_cast<opus_uint16>(position);
-    for (int b = 0; b < static_cast<int>(stride); ++b) {
-      result.q[position++] = static_cast<opus_uint8>(celt_pulse_index_for_bits(cache, b - 1));
+    position += stride;
+    for (int bits = -1, q = 0; q <= cache[0]; ++q) {
+      for (const int last = q < cache[0] ? (cache[q + 1] + (q ? cache[q] : -1)) >> 1 : static_cast<int>(stride) - 2; bits <= last; ++bits)
+        map[bits + 1] = static_cast<opus_uint8>(q);
     }
-    start += cache[0] + 1;
   }
   return result;
 }();
@@ -6407,19 +6404,12 @@ static constexpr std::array<opus_uint8, celt_pvq_table_row_count> celt_pvq_fast_
 
 static constexpr auto celt_pvq_fast_row_offsets_storage = make_celt_pvq_fast_row_offsets();
 static constexpr auto celt_pvq_u_fast_rows_storage = [] {
-  std::array<opus_uint32, celt_pvq_fast_row_offsets_storage.back()> rows{};
-  const auto get = [&](std::size_t row, std::size_t column) {
-    if (row > column) {
-      std::swap(row, column);
-    }
-    return rows[celt_pvq_fast_row_offsets_storage[row] + column];
-  };
-  for (std::size_t row_index = 0; row_index < celt_pvq_table_row_count; ++row_index) {
-    const auto offset = celt_pvq_fast_row_offsets_storage[row_index];
-    for (unsigned column = 0; column <= celt_pvq_fast_row_max_columns[row_index]; ++column) {
-      rows[offset + column] = row_index == 0       ? static_cast<opus_uint32>(column == 0)
-                              : column < row_index ? get(column, row_index)
-                                                   : get(row_index - 1, column) + rows[offset + column - 1] + get(row_index - 1, column - 1);
+  std::array<opus_uint32, celt_pvq_fast_row_offsets_storage.back()> rows{1};
+  for (std::size_t row = 1; row < celt_pvq_table_row_count; ++row) {
+    const auto* above = rows.data() + celt_pvq_fast_row_offsets_storage[row - 1];
+    auto* current = rows.data() + celt_pvq_fast_row_offsets_storage[row];
+    for (unsigned column = 0; column <= celt_pvq_fast_row_max_columns[row]; ++column) {
+      current[column] = column < row ? rows[celt_pvq_fast_row_offsets_storage[column] + row] : above[column] + current[column - 1] + above[column - 1];
     }
   }
   return rows;
@@ -6562,11 +6552,10 @@ static auto celt_pvq_unrank(int n, int k, opus_uint32 index, opus_int16* out) no
         constexpr auto entries = celt_pvq_row(4);
         constexpr unsigned limit = celt_pvq_fast_row_max_columns[4];
         std::array<opus_uint8, bucket(entries[limit] - 1) + 1> table{};
-        unsigned j = 0;
-        for (unsigned i = 0; i < table.size(); ++i) {
-          while (bucket(entries[j + 1]) < i)
-            ++j;
-          table[i] = static_cast<opus_uint8>(j);
+        unsigned i = 0;
+        for (unsigned j = 0; j < limit; ++j) {
+          for (const auto end = std::min<std::size_t>(bucket(entries[j + 1]) + 1, table.size()); i < end; ++i)
+            table[i] = static_cast<opus_uint8>(j);
         }
         return table;
       }();
@@ -6707,6 +6696,30 @@ static constexpr double celt_rotation_angle(int len, int pulses, int spread) noe
   return (.5 * 3.1415926535897931) * (.5f * gain * gain);
 }
 
+static constexpr void celt_visit_pulse_rows(const auto& visit) noexcept {
+  for (int k = 0; k < static_cast<int>(cache_index50.size()); ++k) {
+    const int band = k % celt_default_nb_ebands;
+    if (cache_index50[k] >= 0)
+      visit(cache_index50[k], ((eband5ms[band + 1] - eband5ms[band]) << (k / celt_default_nb_ebands)) >> 1);
+  }
+}
+
+template <int Spread> static consteval auto make_celt_rotation_pairs() noexcept {
+  std::array<std::array<float, 2>, 108> pairs{};
+  std::array<bool, celt_max_band_samples + 1> stored{};
+  auto* next = pairs.data();
+  celt_visit_pulse_rows([&](int offset, int n) {
+    if (std::exchange(stored[n], true))
+      return;
+    for (int q = 1; q <= cache_bits50[offset] && 2 * celt_pulses_for_index(q) < n; ++q) {
+      const double angle = celt_rotation_angle(n, celt_pulses_for_index(q), Spread);
+      *next++ = {static_cast<float>(celt_cosine(angle)), static_cast<float>(celt_sine(angle))};
+    }
+  });
+  return pairs;
+}
+template <int Spread> static constexpr auto celt_rotation_pairs = make_celt_rotation_pairs<Spread>();
+
 static constexpr auto celt_pulse_totals = [] consteval {
   struct Code {
     opus_uint32 max_index, multiplier;
@@ -6715,40 +6728,32 @@ static constexpr auto celt_pulse_totals = [] consteval {
   struct {
     std::array<Code, cache_bits50.size()> codes{};
     std::array<opus_uint8, celt_max_band_samples + 1> offset{};
-    std::array<std::array<std::array<float, 2>, 108>, 3> pairs{};
+    std::array<std::array<std::array<float, 2>, 108>, 3> pairs{celt_rotation_pairs<1>, celt_rotation_pairs<2>, celt_rotation_pairs<3>};
   } table;
   std::size_t next = 0;
-  for (int k = 0; k < static_cast<int>(cache_index50.size()); ++k) {
-    const int offset = cache_index50[k];
-    if (offset < 0)
-      continue;
-    const int band = k % celt_default_nb_ebands;
-    const int n = ((eband5ms[band + 1] - eband5ms[band]) << (k / celt_default_nb_ebands)) >> 1;
+  celt_visit_pulse_rows([&](int offset, int n) {
     for (int q = 1; q <= cache_bits50[offset]; ++q) {
       const int pulses = celt_pulses_for_index(q);
       const auto limit = celt_pvq_v_entry(n, pulses) - 1;
-      const auto bits = std::max(0, static_cast<int>(std::bit_width(limit)) - 8);
+      const int width = std::bit_width(limit), bits = std::max(0, width - 8);
       const auto total = (limit >> bits) + 1;
-      const auto shift = 31 + std::bit_width(total - 1);
+      const int shift = 31 + width - bits;
       const auto reciprocal = ((std::uint64_t{1} << shift) + total - 1) / total;
       auto& code = table.codes[offset + q];
       if ((code.pulses && code.max_index != limit) || reciprocal > std::numeric_limits<opus_uint32>::max())
         std::abort();
-      if (!code.pulses && 2 * pulses < n) {
+      if (code.pulses)
+        return;
+      if (2 * pulses < n) {
         if (q == 1)
           table.offset[n] = static_cast<opus_uint8>(next);
-        if (table.offset[n] + static_cast<std::size_t>(pulses - 1) != next)
+        if (table.offset[n] + static_cast<std::size_t>(pulses - 1) != next++)
           std::abort();
-        for (int spread = 1; spread <= 3; ++spread) {
-          const double angle = celt_rotation_angle(n, pulses, spread);
-          table.pairs[spread - 1][next] = {static_cast<float>(celt_cosine(angle)), static_cast<float>(celt_sine(angle))};
-        }
-        ++next;
       }
       code = {limit, static_cast<opus_uint32>(reciprocal), static_cast<opus_uint8>(bits), static_cast<opus_uint8>(total - 1),
               static_cast<opus_uint8>(shift), static_cast<opus_uint8>(pulses)};
     }
-  }
+  });
   if (next != table.pairs[0].size())
     std::abort();
   return table;
