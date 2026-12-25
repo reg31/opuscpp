@@ -119,6 +119,42 @@ static int check_silence_reentry(int fec, bool tiny_packet) {
   return 0;
 }
 
+static int check_noise_stop(int rate, int quarters, int bitrate) {
+  int error = OPUS_OK;
+  auto encoder = std::unique_ptr<OpusEncoder, decltype(&opus_encoder_destroy)>{opus_encoder_create(rate, 1, OPUS_APPLICATION_VOIP, &error), opus_encoder_destroy};
+  if (!encoder || error != OPUS_OK || opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(bitrate)) != OPUS_OK ||
+      opus_encoder_ctl(encoder.get(), OPUSCPP_SET_VOICE_DENOISE(1)) != OPUS_OK)
+    return 1;
+  const int count = rate * quarters / 400;
+  std::vector<float> input(count);
+  std::array<unsigned char, 1500> packet;
+  std::uint32_t random = 67168251;
+  const auto& state = *encoder->voice_denoise;
+  const auto encode = [&](int frame, float noise, float speech) {
+    for (int i = 0; i < count; ++i) {
+      random = random * 1664525U + 1013904223U;
+      input[i] = (static_cast<int>(random >> 16) - 32768) * (noise / 32768.f) + speech * std::sin(6.283185307179586 * 180 * (frame * count + i) / rate);
+    }
+    return opus_encode_float(encoder.get(), input.data(), count, packet.data(), packet.size()) > 0;
+  };
+  const int noise_frames = std::max(12, rate / count);
+  for (int frame = 0; frame < noise_frames; ++frame)
+    if (!encode(frame, .06f, 0))
+      return 2;
+  if (state.model != VoiceDenoiseModel::broadband || state.gain[2] > .5f)
+    return 3;
+  for (int frame = 0; frame < 4; ++frame) {
+    if (!encode(frame, .0002f, .014f))
+      return 4;
+    if (state.gain != std::array<float, 3>{1, 1, 1})
+      return 5;
+  }
+  for (int frame = 0; frame < noise_frames; ++frame)
+    if (!encode(frame, .06f, 0))
+      return 6;
+  return state.model == VoiceDenoiseModel::broadband && state.gain[2] < .9f ? 0 : 7;
+}
+
 int main() {
   int cases = 0;
   for (int rate : {8000, 12000, 16000, 24000, 48000}) {
@@ -138,6 +174,14 @@ int main() {
       if (check_silence_reentry(fec, tiny_packet) != 0)
         return 13;
   std::puts("Low-rate and small-packet silence/re-entry: 6 cases passed");
+  for (int rate : {16000, 24000, 48000})
+    for (int quarters : {4, 8})
+      for (int bitrate : {20000, 32000})
+        if (const int error = check_noise_stop(rate, quarters, bitrate); error != 0) {
+          std::fprintf(stderr, "noise stop: rate=%d frame_quarters=%d bitrate=%d check=%d\n", rate, quarters, bitrate, error);
+          return 14;
+        }
+  std::puts("Noise stop and return: 12 cases passed");
   if (broadband_cases == 0)
     return 12;
   std::printf("Broadband model exercised in %d configurations\n", broadband_cases);

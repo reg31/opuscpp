@@ -180,7 +180,7 @@ std::unique_ptr<OpusDecoder> make_opus_decoder(int Fs, int channels, int* error)
 
 DTX reuses speech/music analysis, protects quiet or tonal content, and emits standard one-byte Opus DTX packets after sustained inactivity.
 
-The optional voice denoiser targets sustained broadband capture noise in mono VOIP. It uses the existing three-region filter bank, preserves the noise estimate through speech, and recovers gain immediately at speech onsets. It is disabled by default; reset clears its calibration.
+The optional voice denoiser targets sustained broadband capture noise in mono VOIP. It uses the existing three-region filter bank, preserves the noise estimate through speech, recovers gain immediately at speech onsets, and leaves frames unchanged while the measured noise is far below that estimate. It is disabled by default; reset clears its calibration.
 
 ```cpp
 opus_encoder_ctl(encoder, OPUSCPP_SET_VOICE_DENOISE(1));

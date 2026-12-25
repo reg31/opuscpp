@@ -5514,9 +5514,10 @@ static void apply_voice_denoise(OpusEncoder* st, opus_res* pcm, int frame_size, 
       const float rate = frame_rate_for(below ? .25f : .008f);
       state->noise_variance += rate * (observed - state->noise_variance);
     }
+    const float noise = observed < .5f * state->noise_variance ? 0.f : state->noise_variance;
     std::array<opus_val16, 3> gain_base, gain_delta;
     for (int band = 0; band < 3; ++band) {
-      state->target_gain[band] = std::sqrt(std::clamp(1.f - state->noise_variance * fractions[band] / (energy[band] + 1e-20f), 0.f, 1.f));
+      state->target_gain[band] = std::sqrt(std::clamp(1.f - noise * fractions[band] / (energy[band] + 1e-20f), 0.f, 1.f));
       const auto delta = state->target_gain[band] - start_gain[band];
       const bool restoring = state->target_gain[band] > start_gain[band];
       gain_base[band] = restoring ? start_gain[band] + delta : start_gain[band];
