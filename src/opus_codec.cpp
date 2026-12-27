@@ -8085,12 +8085,204 @@ static bool celt_pair_late_attack(const CeltEncoderInternal& encoder, const celt
   return tail > .9f;
 }
 
+using celt_tf_costs = std::array<std::array<double, 4>, celt_default_nb_ebands>;
+
+static int celt_choose_tf_path(const celt_tf_costs& legal_cost, int len, int isTransient, int LM, int* tf_res) {
+  std::array<int, celt_default_nb_ebands> path0, path1;
+  int tf_select = 0;
+  std::array<int, celt_default_nb_ebands> best_path;
+  double best_cost = std::numeric_limits<double>::max();
+  const int first_logp = isTransient ? 2 : 4;
+  const int later_logp = isTransient ? 4 : 5;
+  const double first_stay = -std::log2(isTransient ? .75 : .9375);
+  const double later_stay = -std::log2(isTransient ? .9375 : .96875);
+  for (int sel = 0; sel < (isTransient ? 2 : 1); ++sel) {
+    double cost0 = legal_cost[0][2 * sel] + first_stay;
+    double cost1 = legal_cost[0][2 * sel + 1] + first_logp;
+    for (int i = 1; i < len; ++i) {
+      const double from00 = cost0 + later_stay, from10 = cost1 + later_logp;
+      const double from01 = cost0 + later_logp, from11 = cost1 + later_stay;
+      path0[i] = from00 < from10 ? 0 : 1;
+      path1[i] = from01 < from11 ? 0 : 1;
+      cost0 = std::min(from00, from10) + legal_cost[i][2 * sel];
+      cost1 = std::min(from01, from11) + legal_cost[i][2 * sel + 1];
+    }
+    tf_res[len - 1] = cost0 < cost1 ? 0 : 1;
+    for (int i = len - 2; i >= 0; --i)
+      tf_res[i] = tf_res[i + 1] == 1 ? path1[i + 1] : path0[i + 1];
+    const int changed = std::any_of(tf_res, tf_res + len, [](int value) {
+      return value != 0;
+    });
+    const int selector_cost = tf_select_table[LM][4 * isTransient + changed] != tf_select_table[LM][4 * isTransient + 2 + changed];
+    const double cost = std::min(cost0, cost1) + selector_cost;
+    if (cost < best_cost) {
+      best_cost = cost;
+      tf_select = sel;
+      std::copy_n(tf_res, len, best_path.begin());
+    }
+  }
+  std::copy_n(best_path.begin(), len, tf_res);
+  return tf_select;
+}
+
+static float celt_rough_log2(float x) noexcept {
+  const auto bits = std::bit_cast<std::int32_t>(x);
+  const float m = std::bit_cast<float>((bits & 0x7fffff) | 0x3f800000);
+  return static_cast<float>((bits >> 23) - 127) + (2.f - m / 3) * m - 5.f / 3;
+}
+
+using float8 = Lanes<float, 8>;
+
+static inline float celt_lane_sum(float8 v) noexcept {
+  const auto half = lanes_pick<0, 1, 2, 3>(v, v) + lanes_pick<4, 5, 6, 7>(v, v);
+  return half[0] + half[1] + (half[2] + half[3]);
+}
+
+static float celt_pulse_fit(const celt_norm* x, int n, int pulses) {
+  using int8 = Lanes<int, 8>;
+  alignas(32) std::array<float, celt_max_band_samples> size, level;
+  float8 sum{};
+  for (int i = 0; i < n; i += 8) {
+    const auto v = lanes_abs(lanes_load<float8>(x + i));
+    lanes_store(&size[i], v);
+    sum = sum + v;
+  }
+  const float density = .5f * n / pulses, mass = celt_lane_sum(sum);
+  float left = 0, dot = 0, norm = 0;
+  const auto place = [&](float scale, float bias) {
+    float8 counts{}, dots{}, norms{};
+    for (int i = 0; i < n; i += 8) {
+      const auto v = lanes_load<float8>(&size[i]);
+      const auto q = lanes_convert<float8>(lanes_convert<int8>(v * scale + bias));
+      lanes_store(&level[i], q);
+      counts = counts + q;
+      dots = dots + q * v;
+      norms = norms + q * q;
+    }
+    left = pulses - celt_lane_sum(counts);
+    dot = celt_lane_sum(dots);
+    norm = celt_lane_sum(norms);
+  };
+  place(n / (1.5f * mass * celt_rough_log2(density + std::sqrt(density * density + 1.f))), .5f);
+  if (left < 0)
+    place(pulses / mass, 0.f);
+  while (left > 0) {
+    float8 best{}, scale = best + 1.f;
+    int8 where{};
+    for (int i = 0; i < n; i += 8) {
+      const auto next = lanes_load<float8>(&size[i]) + dot, power = 2.f * lanes_load<float8>(&level[i]) + (norm + 1.f);
+      const auto better = next * next * scale > best * power;
+      best = lanes_select(better, next * next, best);
+      scale = lanes_select(better, power, scale);
+      where = lanes_select(better, int8{} + i, where);
+    }
+    int lane = 0;
+    for (int i = 1; i < 8; ++i)
+      if (best[i] * scale[lane] > best[lane] * scale[i])
+        lane = i;
+    const int at = where[lane] + lane;
+    dot += size[at];
+    norm += 2.f * level[at] + 1.f;
+    level[at] += 1.f;
+    left -= 1.f;
+  }
+  return norm > 0.f ? dot / std::sqrt(norm) : 0.f;
+}
+
+static int celt_predicted_tf(const celt_norm* X, const celt_ener* bandE, const int* pulses, int end, int intensity, bool dual_stereo, int isTransient, opus_val16 tf_estimate, int* tf_res) {
+  constexpr int LM = celt_max_lm;
+  const float tilt = .12f * std::max(-.25f, .5f - tf_estimate);
+  celt_tf_costs costs{};
+  for (int band = 0; band < end; ++band) {
+    auto& cost = costs[band];
+    const auto price_uncoded = [&] {
+      if (isTransient)
+        cost[0] = cost[2] = 5. / 3;
+      else
+        cost[1] = .5;
+    };
+    if (pulses[band] < 8) {
+      price_uncoded();
+      continue;
+    }
+    const int n = (eband5ms[band + 1] - eband5ms[band]) << LM;
+    const int cap = logN400[band] + LM * 8;
+    const auto grid = compute_qn(n, pulses[band], (cap >> 1) - 4, cap, 1);
+    const bool direct = dual_stereo && band < intensity, joined = band >= intensity || (!direct && grid.encoded == 0);
+    const auto *l = X + (eband5ms[band] << LM), *r = l + celt_max_frame_samples;
+    const float left_e = bandE[band], right_e = bandE[celt_default_nb_ebands + band];
+    const float inv = 1.f / std::sqrt(left_e * left_e + right_e * right_e + 1e-15f);
+    const float a1 = joined || direct ? left_e * inv : .5f;
+    const float a2 = !joined && !direct ? .5f : joined && celt_inner_prod_c(l, r, n) < 0.f ? -right_e * inv
+                                                                                           : right_e * inv;
+    alignas(32) std::array<std::array<celt_norm, celt_max_band_samples>, 2> parts, work;
+    std::array<float8, 2> sums{};
+    for (int i = 0; i < n; i += 8) {
+      const auto left = a1 * lanes_load<float8>(l + i), right = a2 * lanes_load<float8>(r + i);
+      const std::array mixed{direct ? left : left + right, direct ? right : right - left};
+      for (int c = 0; c < 2; ++c) {
+        lanes_store(&parts[c][i], mixed[c]);
+        sums[c] = sums[c] + mixed[c] * mixed[c];
+      }
+    }
+    const celt_split_energy power{celt_lane_sum(sums[0]), celt_lane_sum(sums[1])};
+    const auto* cache = cache_bits50.data() + cache_index50[(LM + 1) * celt_default_nb_ebands + band];
+    std::array<float, 2> gain{a1, a2};
+    std::array<int, 2> count{};
+    if (joined) {
+      gain[0] = std::sqrt(power.mid);
+      count[0] = celt_pulse_index(cache, pulses[band] - (pulses[band] > 16 ? 8 : 0));
+    } else if (direct) {
+      count[0] = count[1] = celt_pulse_index(cache, pulses[band] / 2);
+    } else {
+      const int qn = grid.encoded + 1, half = qn >> 1;
+      const int theta = (celt_split_direction(power) * qn + 8192) >> 14;
+      const int bits = pulses[band] - static_cast<int>(std::ceil(8.f * celt_rough_log2((4 * half + 3) / (theta <= half ? 3.f : 1.f))));
+      const auto entry = celt_split_lookup(theta, grid);
+      const auto [mid, side] = split_ctx{.delta = entry.angle == 0 ? -16384 : entry.angle == 16384 ? 16384
+                                                                                                   : celt_theta_delta(n, entry.balance)}
+                                   .budget(bits);
+      const std::array budget{mid, side};
+      const int first = mid < side;
+      gain = {entry.mid / 32768.f, entry.side / 32768.f};
+      count[first] = celt_pulse_index(cache, budget[first]);
+      const int used = count[first] ? cache[count[first]] + 1 : 0;
+      count[1 - first] = celt_pulse_index(cache, budget[1 - first] + (entry.angle != 16384 * first ? std::max(0, budget[first] - used - 24) : 0));
+    }
+    if (count[0] + count[1] == 0) {
+      price_uncoded();
+      continue;
+    }
+    const std::array energy{power.mid, power.side};
+    for (int state = 0; state < (isTransient ? 4 : 2); ++state) {
+      const int tf = tf_select_table[LM][4 * isTransient + state];
+      float error = 0;
+      for (int c = 0; c < 2 - joined; ++c) {
+        error += energy[c] + gain[c] * gain[c];
+        if (count[c] == 0 || !(energy[c] > 1e-9f))
+          continue;
+        auto* x = work[c].data();
+        std::copy_n(parts[c].data(), n, x);
+        for (int k = 0; k < tf; ++k)
+          haar1(x, n >> k, 1 << k);
+        for (int k = 0, blocks = isTransient ? 8 : 1; k < -tf && ((n / blocks) & 1) == 0; ++k, blocks <<= 1)
+          haar1(x, n / blocks, blocks);
+        error -= 2.f * gain[c] * celt_pulse_fit(x, n, celt_pulses_for_index(count[c]));
+      }
+      if (joined)
+        error /= power.mid + 1e-15f;
+      const float coded = error < 1.999f ? 1.f - .5f * error : 0.f;
+      cost[state] = n * (2 - joined) / 5. * celt_rough_log2(std::max(1e-9f, error * (1.f + tilt * coded * (isTransient ? LM - tf : -tf))));
+    }
+  }
+  return celt_choose_tf_path(costs, end, isTransient, LM, tf_res);
+}
+
 static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X, int N0, int LM, opus_val16 tf_estimate, int tf_chan, int coupled_end, const celt_ener* bandE, int intensity_start) {
   const opus_val16 bias = .04f * std::max(-.25f, .5f - tf_estimate);
-  std::array<int, celt_default_nb_ebands> path0, path1;
   std::array<std::array<std::array<celt_norm, celt_max_band_samples>, 2>, 5> basis;
   auto& [tmp, tmp_side] = basis[0];
-  std::array<std::array<double, 4>, celt_default_nb_ebands> legal_cost;
+  celt_tf_costs legal_cost;
   struct basis_plan {
     std::array<signed char, 4> state_level;
     unsigned char legal_levels, last_legal_level;
@@ -8115,7 +8307,6 @@ static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X
     return rows;
   }();
   const int legal_states = isTransient ? 4 : 2;
-  int tf_select = 0;
   for (int i = 0; i < len; i++) {
     const int N = (eband5ms[i + 1] - eband5ms[i]) << LM;
     const bool coupled = i < coupled_end;
@@ -8196,41 +8387,7 @@ static int tf_analysis(int len, int isTransient, int* tf_res, const celt_norm* X
       record_legal_cost(level, L1);
     }
   }
-  {
-    std::array<int, celt_default_nb_ebands> best_path;
-    double best_cost = std::numeric_limits<double>::max();
-    const int first_logp = isTransient ? 2 : 4;
-    const int later_logp = isTransient ? 4 : 5;
-    const double first_stay = -std::log2(isTransient ? .75 : .9375);
-    const double later_stay = -std::log2(isTransient ? .9375 : .96875);
-    for (int sel = 0; sel < (isTransient ? 2 : 1); ++sel) {
-      double cost0 = legal_cost[0][2 * sel] + first_stay;
-      double cost1 = legal_cost[0][2 * sel + 1] + first_logp;
-      for (int i = 1; i < len; ++i) {
-        const double from00 = cost0 + later_stay, from10 = cost1 + later_logp;
-        const double from01 = cost0 + later_logp, from11 = cost1 + later_stay;
-        path0[i] = from00 < from10 ? 0 : 1;
-        path1[i] = from01 < from11 ? 0 : 1;
-        cost0 = std::min(from00, from10) + legal_cost[i][2 * sel];
-        cost1 = std::min(from01, from11) + legal_cost[i][2 * sel + 1];
-      }
-      tf_res[len - 1] = cost0 < cost1 ? 0 : 1;
-      for (int i = len - 2; i >= 0; --i)
-        tf_res[i] = tf_res[i + 1] == 1 ? path1[i + 1] : path0[i + 1];
-      const int changed = std::any_of(tf_res, tf_res + len, [](int value) {
-        return value != 0;
-      });
-      const int selector_cost = tf_select_table[LM][4 * isTransient + changed] != tf_select_table[LM][4 * isTransient + 2 + changed];
-      const double cost = std::min(cost0, cost1) + selector_cost;
-      if (cost < best_cost) {
-        best_cost = cost;
-        tf_select = sel;
-        std::copy_n(tf_res, len, best_path.begin());
-      }
-    }
-    std::copy_n(best_path.begin(), len, tf_res);
-    return tf_select;
-  }
+  return celt_choose_tf_path(legal_cost, len, isTransient, LM, tf_res);
 }
 
 template <bool Encode> static inline void process_tf_changes(int start, int end, int isTransient, int* tf_res, int LM, int tf_select, ec_ctx* coder) {
@@ -8370,6 +8527,14 @@ static int stereo_analysis_tf(const celt_norm* X, int LM, int N0, int intensity,
   const int thetas = bands - (LM <= 1 ? std::min(8, bands) : 0);
   const int band_width = eband5ms[bands] << (LM + 1);
   return (band_width + thetas) * sumMS > band_width * sumLR;
+}
+
+static int celt_stereo_for_tf(const celt_norm* X, int LM, int N0, int intensity, int transient, const int* tf_res, int current) {
+  const int bands = std::min(celt_stereo_analysis_bands, intensity);
+  const bool changed = std::any_of(tf_res, tf_res + bands, [](int tf) {
+    return tf != 0;
+  });
+  return changed ? stereo_analysis_tf(X, LM, N0, intensity, transient, tf_res) : current;
 }
 
 static celt_glog median_of_5(const celt_glog* x) {
@@ -10302,8 +10467,13 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
                             analyzed_intensity < end && offsets[analyzed_intensity] &&
                             celt_opposed_peak(X, bandE, oldBandE, analyzed_intensity, end, LM, N);
   const bool pair_peak = opposed_peak && shortBlocks == 8;
+  const bool predict_tf = C == 2 && LM == celt_max_lm && !hybrid && !silence && !common_source && enable_tf_analysis && !pair_peak && effectiveBytes < 100 &&
+                          (!isTransient || tf_estimate < .98f);
   if (pair_peak || (enable_tf_analysis && celt_pair_late_attack(*st, X, end, shortBlocks))) {
     tf_select = 1;
+    std::fill_n(tf_res.data(), end, 0);
+  } else if (predict_tf) {
+    tf_select = isTransient;
     std::fill_n(tf_res.data(), end, 0);
   } else if (enable_tf_analysis) {
     tf_select = tf_analysis(end, isTransient, tf_res.data(), X, N, LM, tf_estimate, tf_chan, shared_stereo && analyzed_dual_stereo == 0 ? analyzed_intensity : 0, bandE, shared_stereo ? analyzed_intensity : -1);
@@ -10361,7 +10531,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   std::memcpy(energy_stage_buffer.data(), enc->buf, enc->storage);
   std::array<celt_glog, celt_max_channels * celt_default_nb_ebands> energy_stage_old;
   std::copy_n(oldBandE, C * nbEBands, energy_stage_old.data());
-  std::array<int, celt_default_nb_ebands> energy_stage_tf, energy_stage_offsets;
+  std::array<int, celt_default_nb_ebands> energy_stage_tf{}, energy_stage_offsets;
   std::copy_n(tf_res.data(), end, energy_stage_tf.data());
   std::copy_n(offsets.data(), end, energy_stage_offsets.data());
   const auto restore_energy_stage = [&]() {
@@ -10382,6 +10552,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const bool plan_tail = signal_bw_main && !hybrid && !silence && shortBlocks == 0 && funded_bytes == 0;
   celt_fold_attack attack;
   int round0_coded = 0;
+  bool tf_predicted = false;
   bool recover_edge = false;
   float energy_prediction = 0;
   opus_int32 plain_boost_saving = -1;
@@ -10536,10 +10707,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     dual_stereo = tf_basis_dual_stereo;
     if (C == 2) {
       if (LM != 0) {
-        if (tf_basis_dual_stereo == analyzed_dual_stereo && enable_tf_analysis && std::any_of(tf_res.data(), tf_res.data() + std::min(celt_stereo_analysis_bands, analyzed_intensity), [](int tf) {
-              return tf != 0;
-            }))
-          dual_stereo = stereo_analysis_tf(X, LM, N, analyzed_intensity, isTransient, tf_res.data());
+        if (tf_basis_dual_stereo == analyzed_dual_stereo && enable_tf_analysis && !predict_tf)
+          dual_stereo = celt_stereo_for_tf(X, LM, N, analyzed_intensity, isTransient, tf_res.data(), dual_stereo);
         if (dual_stereo != tf_basis_dual_stereo && shared_stereo) {
           tf_basis_dual_stereo = dual_stereo;
           if (!pair_peak)
@@ -10651,6 +10820,26 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
     codedBands = clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), alloc_trim, &st->intensity, &dual_stereo, nbCompressedBytes, isTransient, &anti_collapse_rsv, &balance, pulses.data(), fine_quant.data(), fine_priority.data(), C, LM, enc, st->lastCodedBands, signal_bandwidth, plan_tail ? &tail_model : nullptr, error, &intensity_split);
 
+    bool energy_needs_refinement = false;
+    if (predict_tf && energy_round == 0 && !tf_predicted) {
+      tf_predicted = true;
+      const auto previous = std::pair{tf_select, energy_stage_tf};
+      const auto predict = [&](bool dual) {
+        tf_select = celt_predicted_tf(X, bandE, pulses.data(), end, intensity_split.coded, dual, isTransient, tf_estimate, energy_stage_tf.data());
+      };
+      predict(dual_stereo != 0);
+      auto predicted_tf = energy_stage_tf;
+      for (int& tf : predicted_tf)
+        tf = tf_select_table[LM][4 * isTransient + 2 * tf_select + tf];
+      if (shared_stereo && celt_stereo_for_tf(X, LM, N, analyzed_intensity, isTransient, predicted_tf.data(), tf_basis_dual_stereo) != tf_basis_dual_stereo) {
+        tf_basis_dual_stereo = !tf_basis_dual_stereo;
+        predict(tf_basis_dual_stereo != 0);
+        restore_energy_stage();
+        energy_round = -1;
+        continue;
+      }
+      energy_needs_refinement = previous != std::pair{tf_select, energy_stage_tf};
+    }
     if (energy_round != 0) {
       if (!upper_attack || fine_quant[end - 2] != 0 || error[end - 2] >= -celt_coarse_fine_power_rounding[0])
         break;
@@ -10663,7 +10852,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       continue;
     }
     upper_attack = upper_attack && fine_quant[end - 2] > 0 && codedBands <= end - 2;
-    bool energy_needs_refinement = false;
     for (int channel = 0; channel < C; ++channel) {
       for (int band = start; band < end; ++band) {
         const int index = channel * nbEBands + band;
