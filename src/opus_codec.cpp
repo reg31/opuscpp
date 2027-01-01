@@ -9037,12 +9037,10 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
       } else {
         follower[i] = std::max(0.f, bandLogE[i] - follower[i]);
       }
+      const celt_glog steady_share = i >= 12 ? .25f : i >= 8 ? .5f
+                                                             : 1.f;
       if (constrained_steady) {
-        if (i >= 12) {
-          follower[i] *= .25f;
-        } else if (i >= 8) {
-          follower[i] *= .5f;
-        }
+        follower[i] *= steady_share;
       } else if (i < 8) {
         follower[i] *= 2;
       } else if (i >= 12) {
@@ -9074,7 +9072,8 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
           const float peak = bandLogE[i] - bracket;
           if (peak >= 4.f && source_energy && source_energy[i] < source_energy[0])
             ++saturated_peaks;
-          follower[i] = std::max(follower[i], peak);
+          const float rise = bandLogE[i] - std::max(bandLogE[i - 1], bandLogE[i + 1]);
+          follower[i] = std::max(follower[i], isTransient ? peak : std::min(rise, steady_share * peak));
         }
       }
       const int quanta = celt_boost_quantum(width);

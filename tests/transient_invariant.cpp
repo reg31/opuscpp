@@ -168,6 +168,30 @@ static bool check_peak_allocation() {
   return step() && !encoder.peak_hold && !offsets[0];
 }
 
+static bool check_shoulder_allocation() {
+  CeltEncoderInternal encoder{};
+  encoder.channels = encoder.stream_channels = 1;
+  encoder.end = kBands;
+  encoder.vbr = encoder.constrained_vbr = true;
+  encoder.lsb_depth = 16;
+  std::array<float, kBands> levels{}, previous{};
+  std::array<int, kBands> offsets{};
+  const auto boost = [&](int band, bool attack) {
+    auto current = levels;
+    int budget = 0;
+    dynalloc_analysis(&encoder, levels.data(), current.data(), previous.data(), offsets.data(), attack, 3, 160, &budget);
+    return offsets[band];
+  };
+  for (int i = 0; i < kBands; ++i)
+    levels[i] = -.25f * i;
+  levels[kBands - 1] = -14.f;
+  if (boost(kBands - 2, false) || boost(kBands - 2, true) < 8)
+    return false;
+  levels[kBands - 2] = 0.f;
+  const int peak = boost(kBands - 2, false);
+  return peak > 0 && boost(kBands - 2, true) > peak;
+}
+
 static bool check_late_attack() {
   CeltEncoderInternal encoder{};
   encoder.peak_hold = 8;
@@ -370,6 +394,10 @@ int main() {
   }
   if (!check_peak_allocation()) {
     std::fprintf(stderr, "peak allocation invariant failed\n");
+    return 1;
+  }
+  if (!check_shoulder_allocation()) {
+    std::fprintf(stderr, "shoulder allocation invariant failed\n");
     return 1;
   }
   int failures = 0;
