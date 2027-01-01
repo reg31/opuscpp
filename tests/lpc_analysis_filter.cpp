@@ -134,8 +134,9 @@ static bool check_celt_iir_helpers() {
     pcm[-1] = .25f;
     for (int i = 0; i < samples; ++i)
       pcm[i] = original[i] = static_cast<float>(i % 17 - 8) * .125f;
-    const auto excitation = [pcm](int index) noexcept {
-      return pcm[index];
+    int index = 0;
+    const auto excitation = [&]() noexcept {
+      return pcm[index++];
     };
     if (std::feclearexcept(FE_ALL_EXCEPT) != 0 || std::feraiseexcept(FE_DIVBYZERO) != 0)
       return finish(false);
