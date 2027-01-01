@@ -36,9 +36,17 @@ static bool shape_matches(test_random& random) {
     energy += z[k] * z[k];
   }
   celt_shape_model model{};
+  const auto loss_at = [&](int eighth_bits) {
+    celt_band_row bits{}, fine{};
+    std::array<float, 24> err;
+    bits[band] = eighth_bits;
+    fine[band] = 12;
+    model.losses(X.data(), bandE.data(), band + 1, joined ? band : band + 1, direct, bits, fine, err);
+    return err[band];
+  };
   float previous = 2.f;
   for (int half_bits = 0; half_bits <= 16; ++half_bits) {
-    const float loss = model.loss(X.data(), bandE.data(), band, .5f * half_bits * count, direct, joined);
+    const float loss = loss_at(4 * half_bits * count);
     if (loss > previous + 1e-5f || loss < 0.f)
       return false;
     previous = loss;
@@ -47,7 +55,7 @@ static bool shape_matches(test_random& random) {
   const double step = sum / (.6375 * count);
   for (int k = 0; k < count; ++k)
     lost += std::min(z[k] * z[k], step * step / 12);
-  return previous < .01f && std::abs(model.loss(X.data(), bandE.data(), band, 2.f * count, direct, joined) - (2 - 2 * std::sqrt(std::max(0., 1 - lost / energy)))) < 1e-4;
+  return previous < .01f && std::abs(loss_at(16 * count) - (2 - 2 * std::sqrt(std::max(0., 1 - lost / energy)))) < 1e-4;
 }
 
 int main() {

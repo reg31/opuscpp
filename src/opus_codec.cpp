@@ -62,6 +62,13 @@ template <class V> static inline V lanes_max(V a, V b) noexcept {
 }
 
 template <class V> static inline V lanes_min(V a, V b) noexcept {
+#if defined(OPUSCPP_SIMD_NEON)
+  if constexpr (std::is_same_v<V, Lanes<float, 4>>)
+    return vminq_f32(a, b);
+  if constexpr (std::is_same_v<V, Lanes<float, 8>>)
+    return lanes_pick<0, 1, 2, 3, 4, 5, 6, 7>(lanes_min(lanes_pick<0, 1, 2, 3>(a, a), lanes_pick<0, 1, 2, 3>(b, b)),
+                                              lanes_min(lanes_pick<4, 5, 6, 7>(a, a), lanes_pick<4, 5, 6, 7>(b, b)));
+#endif
   return a > b ? b : a;
 }
 
@@ -113,6 +120,7 @@ template <class T, int N> struct Lanes {
   OPUSCPP_LANES_OPERATOR(+)
   OPUSCPP_LANES_OPERATOR(-)
   OPUSCPP_LANES_OPERATOR(*)
+  OPUSCPP_LANES_OPERATOR(/)
   OPUSCPP_LANES_OPERATOR(&)
   OPUSCPP_LANES_OPERATOR(|)
   OPUSCPP_LANES_OPERATOR(^)
@@ -341,6 +349,30 @@ template <class V> static inline std::int32_t lanes_sum(V v) noexcept {
   half = lanes_add(half, lanes_pick<2, 3, 0, 1>(half, half));
   return static_cast<std::int32_t>(lanes_add(half, lanes_pick<1, 0, 3, 2>(half, half))[0]);
 #endif
+}
+
+template <class V> static inline bool lanes_any(V mask) noexcept {
+  if constexpr (sizeof(V) == 32) {
+#if defined(OPUSCPP_SIMD_AVX2)
+    return _mm256_movemask_ps(lanes_load<__m256>(&mask)) != 0;
+#else
+    return lanes_any(lanes_pick<0, 1, 2, 3>(mask, mask) | lanes_pick<4, 5, 6, 7>(mask, mask));
+#endif
+  } else
+    return lanes_sum(mask) != 0;
+}
+
+static inline wide_float lanes_sqrt(wide_float v) noexcept {
+#if defined(OPUSCPP_SIMD_AVX2)
+  lanes_store(&v, _mm256_sqrt_ps(lanes_load<__m256>(&v)));
+#elif defined(OPUSCPP_SIMD_NEON)
+  lanes_store(&v, vsqrtq_f32(lanes_load<float32x4_t>(&v)));
+#else
+  unrolled<wide_lanes>([&](int lane) {
+    v[lane] = std::sqrt(v[lane]);
+  });
+#endif
+  return v;
 }
 
 template <class V> static inline std::array<V, 4> lanes_rows(V a, V b, V c, V d) noexcept {
@@ -8757,65 +8789,114 @@ OPUSCPP_COLD_NOINLINE static bool celt_fund_fold_edge(const celt_norm* x, const 
   return false;
 }
 
-static inline float celt_lane_total(float4 v) noexcept {
-  return v[0] + v[1] + v[2] + v[3];
-}
+struct alignas(32) celt_band_row : std::array<int, 24> {
+  [[nodiscard]] wide_int lanes(int i) const noexcept {
+    return lanes_load<wide_int>(data() + i);
+  }
+  void store(int i, wide_int v) noexcept {
+    lanes_store(data() + i, v);
+  }
+};
+
+struct celt_band_rows {
+  celt_band_row number, first, width, log_width;
+};
+constexpr auto celt_band_table = [] consteval {
+  celt_band_rows rows{};
+  for (int i = 0; i < 24; ++i) {
+    const int band = std::min(i, celt_default_nb_ebands - 1);
+    rows.number[i] = i;
+    rows.first[i] = eband5ms[band];
+    rows.width[i] = eband5ms[band + 1] - eband5ms[band];
+    rows.log_width[i] = logN400[band];
+  }
+  return rows;
+}();
 
 struct celt_shape_model {
   alignas(32) std::array<float, celt_max_channels * celt_max_frame_samples> power;
-  alignas(32) std::array<float, celt_default_nb_ebands> sum{}, energy{};
+  alignas(32) std::array<float, 24> sum{}, energy{};
   std::array<unsigned char, celt_default_nb_ebands> mode{};
 
   void measure(const celt_norm* X, const celt_ener* bandE, int band, bool direct, bool joined) noexcept {
     const int first = 8 * eband5ms[band], last = 8 * eband5ms[band + 1];
-    float a1 = .70710678f, a2 = .70710678f;
+    const float mixed = direct ? 0.f : .70710678f;
+    float a1 = direct ? 1.f : mixed, a2 = mixed, b1 = mixed, b2 = direct ? 1.f : -mixed;
     if (joined) {
-      float4 dot{};
-      for (int k = first; k < last; k += 4)
-        dot = dot + lanes_load<float4>(X + k) * lanes_load<float4>(X + celt_max_frame_samples + k);
+      float8 dot{};
+      for (int k = first; k < last; k += 8)
+        dot = dot + lanes_load<float8>(X + k) * lanes_load<float8>(X + celt_max_frame_samples + k);
       const float left_e = bandE[band], right_e = bandE[celt_default_nb_ebands + band];
       const float inv = 1.f / (1e-15f + std::sqrt(1e-15f + left_e * left_e + right_e * right_e));
       a1 = left_e * inv;
-      a2 = celt_lane_total(dot) < 0.f ? -(right_e * inv) : right_e * inv;
+      a2 = celt_lane_sum(dot) < 0.f ? -(right_e * inv) : right_e * inv;
+      b1 = b2 = 0.f;
     }
-    std::array<float4, 2> sums{}, squares{};
-    for (int k = first; k < last; k += 4) {
-      const auto left = lanes_load<float4>(X + k), right = lanes_load<float4>(X + celt_max_frame_samples + k);
-      const std::array parts{direct ? left : joined ? a1 * left + a2 * right
-                                                    : .70710678f * (left + right),
-                             direct ? right : .70710678f * (left - right)};
-      for (int i = 0; i < 2 - joined; ++i) {
-        const auto square = parts[i] * parts[i];
-        lanes_store(power.data() + i * celt_max_frame_samples + k, square);
-        sums[i] = sums[i] + lanes_abs(parts[i]);
-        squares[i] = squares[i] + square;
-      }
+    float8 sums{}, squares{};
+    for (int k = first; k < last; k += 8) {
+      const auto left = lanes_load<float8>(X + k), right = lanes_load<float8>(X + celt_max_frame_samples + k);
+      const auto one = a1 * left + a2 * right, two = b1 * left + b2 * right;
+      const auto first_power = one * one, second_power = two * two;
+      lanes_store(power.data() + first + k, first_power);
+      lanes_store(power.data() + last + k, second_power);
+      sums = sums + (lanes_abs(one) + lanes_abs(two));
+      squares = squares + (first_power + second_power);
     }
-    sum[band] = celt_lane_total(sums[0] + sums[1]);
-    energy[band] = celt_lane_total(squares[0] + squares[1]);
+    sum[band] = celt_lane_sum(sums);
+    energy[band] = celt_lane_sum(squares);
     mode[band] = static_cast<unsigned char>(1 + direct + 2 * joined);
   }
 
-  float loss(const celt_norm* X, const celt_ener* bandE, int band, float bits, bool direct, bool joined) noexcept {
+  void losses(const celt_norm* X, const celt_ener* bandE, int end, int coded, bool dual, const celt_band_row& bits, const celt_band_row& fine, std::array<float, 24>& err) noexcept {
     static constexpr std::array density{0.f, .08282f, .214f, .3944f, .6375f, .9666f, 1.417f, 2.042f, 2.915f, 4.142f, 5.872f, 8.314f, 11.77f, 16.64f, 23.54f, 33.29f, 47.09f};
-    const int first = 8 * eband5ms[band], last = 8 * eband5ms[band + 1], count = (last - first) * (2 - joined);
-    const float spot = std::min(2.f * bits / count, density.size() - 1.001f);
-    const int at = static_cast<int>(spot);
-    const float pulses = count * (density[at] + (spot - at) * (density[at + 1] - density[at]));
-    if (pulses < .5f)
-      return 2.f;
-    const unsigned char wanted = static_cast<unsigned char>(1 + direct + 2 * joined);
-    if (mode[band] != wanted)
-      measure(X, bandE, band, direct, joined);
-    if (!(energy[band] > 0.f))
-      return 2.f;
-    const float step = sum[band] / pulses, bound = step * step / 12;
-    const float4 limit{bound, bound, bound, bound};
-    std::array<float4, 2> losses{};
-    for (int k = first; k < last; k += 4)
-      for (int i = 0; i < 2 - joined; ++i)
-        losses[i] = losses[i] + lanes_min(lanes_load<float4>(power.data() + i * celt_max_frame_samples + k), limit);
-    return 2.f - 2.f * std::sqrt(std::max(1.f - celt_lane_total(losses[0] + losses[1]) / energy[band], 0.f));
+    static constexpr auto rise = [] consteval {
+      std::array<float, density.size() - 1> steps{};
+      for (std::size_t i = 0; i < steps.size(); ++i)
+        steps[i] = density[i + 1] - density[i];
+      return steps;
+    }();
+    alignas(32) std::array<float, 24> count, place, bound, base{}, slope{}, noise{}, lost{};
+    const auto lanes = [](const std::array<float, 24>& row, int i) {
+      return lanes_load<wide_float>(row.data() + i);
+    };
+    for (int b = 0; b < end; ++b) {
+      const bool joined = b >= coded, direct = dual && !joined;
+      if (mode[b] != 1 + direct + 2 * joined)
+        measure(X, bandE, b, direct, joined);
+    }
+    for (int i = 0; i < 24; i += wide_lanes) {
+      const auto size = lanes_convert<wide_float>(celt_band_table.width.lanes(i) * lanes_select(celt_band_table.number.lanes(i) < coded, wide_int{} + 16, wide_int{} + 8));
+      const auto spot = lanes_min(.25f * lanes_convert<wide_float>(bits.lanes(i)) / size, wide_float{} + (density.size() - 1.001f));
+      lanes_store(count.data() + i, size);
+      lanes_store(place.data() + i, spot);
+    }
+    for (int b = 0; b < end; ++b) {
+      const int at = static_cast<int>(place[b]);
+      place[b] -= at;
+      base[b] = density[at];
+      slope[b] = rise[at];
+      noise[b] = .04f / static_cast<float>(1 << 2 * fine[b]);
+    }
+    for (int i = 0; i < 24; i += wide_lanes) {
+      const auto pulses = lanes(count, i) * (lanes(base, i) + lanes(place, i) * lanes(slope, i));
+      const auto step = lanes(sum, i) / lanes_max(pulses, wide_float{} + .5f);
+      lanes_store(bound.data() + i, lanes_select(pulses < .5f, wide_float{} - 1.f, step * step / (wide_float{} + 12.f)));
+    }
+    for (int b = 0; b < end; ++b) {
+      const auto limit = float8{} + bound[b];
+      float8 even{}, odd{};
+      const int first = 16 * eband5ms[b], width = eband5ms[b + 1] - eband5ms[b];
+      for (int k = first; k < first + (b < coded ? 16 * width : 8 * width); k += 16) {
+        even = even + lanes_min(lanes_load<float8>(power.data() + k), limit);
+        odd = odd + lanes_min(lanes_load<float8>(power.data() + k + 8), limit);
+      }
+      lost[b] = celt_lane_sum(even + odd);
+    }
+    for (int i = 0; i < 24; i += wide_lanes) {
+      const auto matched = (lanes(lost, i) > -1.f) & (lanes(energy, i) > 0.f);
+      const auto kept = lanes_select(matched, lanes_max(1.f - lanes(lost, i) / lanes(energy, i), wide_float{}), wide_float{});
+      lanes_store(err.data() + i, 2.f - 2.f * lanes_sqrt(kept) + lanes(noise, i));
+    }
   }
 };
 
@@ -8824,6 +8905,41 @@ static inline bool celt_raises_low_stereo_bands(const CeltEncoderInternal* st, b
 }
 
 static constexpr std::array celt_output_weight{44.07f, 41.93f, 38.22f, 33.75f, 29.18f, 24.96f, 21.28f, 18.15f, 14.46f, 10.86f, 8.362f, 6.603f, 4.858f, 3.392f, 2.504f, 1.825f, 1.324f, .9768f, .6936f, .4781f, .3494f};
+
+struct celt_tilt_model {
+  std::array<float, celt_default_nb_ebands> weight{}, audible{};
+
+  celt_tilt_model(const celt_ener* bandE, int end) noexcept {
+    static constexpr std::array up{.0355f, .0434f, .0579f, .08f, .11f, .1472f, .1897f, .1224f, .1063f, .1674f, .2289f, .1617f, .1383f, .1893f, .1679f, .1675f, .1921f, .1843f, .2085f, .3162f};
+    static constexpr std::array down{.0117f, .0153f, .0224f, .0345f, .0527f, .0777f, .109f, .0608f, .0504f, .0923f, .14f, .0881f, .0715f, .1087f, .0927f, .0923f, .1108f, .1049f, .1237f, .2154f};
+    std::array<float, celt_default_nb_ebands> power{};
+    for (int b = 0; b < end; ++b) {
+      const float left = bandE[b], right = bandE[celt_default_nb_ebands + b];
+      power[b] = celt_output_weight[b] * (left * left + right * right) + 1e-9f;
+      const float root = std::sqrt(power[b]);
+      weight[b] = root * std::sqrt(root);
+    }
+    auto mask = power;
+    for (int b = 1; b < end; ++b)
+      mask[b] += up[b - 1] * mask[b - 1];
+    for (int b = end - 1; b-- > 0;)
+      mask[b] += down[b] * mask[b + 1];
+    for (int b = 0; b < end; ++b)
+      audible[b] = 3.25f * power[b] / mask[b];
+  }
+
+  [[nodiscard]] std::array<float, 2> cost(const std::array<float, 24>& err, int end) const noexcept {
+    static constexpr std::array bark{1.963f, 1.883f, 1.738f, 1.557f, 1.369f, 1.191f, 1.033f, .897f, 1.472f, 1.154f, .936f, .785f, 1.28f, 1.044f, .897f, 1.143f, .932f, .954f, .966f, .834f, .546f};
+    float loss = 0.f, excess = 0.f;
+    for (int b = 0; b < end; ++b) {
+      loss += weight[b] * err[b];
+      if (const float ratio = audible[b] * err[b]; ratio > 1.f)
+        excess += bark[b] * std::log(ratio);
+    }
+    loss = std::log(loss);
+    return {loss, loss + .6514f * excess};
+  }
+};
 
 static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr, celt_upper_stereo upper = celt_upper_stereo::ordinary, int* unraised = nullptr) {
   constexpr int nbEBands = celt_default_nb_ebands;
@@ -10633,7 +10749,29 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   float energy_prediction = 0;
   opus_int32 plain_boost_saving = -1;
   alignas(32) std::array<int, nbEBands> mild_offsets;
+  int tilted_trim = -1;
+  celt_shape_model shapes;
+  const auto expected_bytes = [&](opus_int32 used, opus_int32 charged, opus_int32 boosted, opus_val16 saving) {
+    const int min_allowed = ((used + funded_rounding_frac + boosted + 63) >> 6) + 2;
+    opus_int32 target = compute_vbr(vbr_rate - ((40 * C + 20) << 3) + st->vbr_offset, LM, equiv_rate, st->lastCodedBands, C, analyzed_intensity, true, saving, tot_boost, maxDepth, temporal_vbr, st->content_vbr, tf_estimate);
+    target += charged + funded_rounding_frac;
+    target -= std::max<opus_int32>(0, st->vbr_reservoir) >> 2;
+    if (isTransient && tf_estimate > .9f)
+      target += target >> 1;
+    const int bytes = std::min(vbr_frame_bytes, std::max(min_allowed, (target + 32) >> 6));
+    return std::min(vbr_frame_bytes, bytes + std::max(0, vbr_rate - st->vbr_reservoir - (bytes << 6)) / 64);
+  };
+  const auto allocation_errors = [&](const int* request, int trim, int dual, int bytes, ec_enc& trial, celt_tail_model* tail, std::array<float, 24>& err) {
+    int intensity = analyzed_intensity, reserve = 0;
+    opus_int32 rest = 0;
+    celt_intensity_split trial_split{X, bandE, 0, tf_res.data()};
+    celt_band_row bits{}, fine{}, priority{};
+    clt_compute_allocation<true>(start, end, request, cap.data(), trim, &intensity, &dual, bytes, isTransient, &reserve, &rest, bits.data(), fine.data(), priority.data(), C, LM, &trial, st->lastCodedBands, signal_bandwidth, tail, error, &trial_split);
+    shapes.losses(X, bandE, end, trial_split.coded, dual, bits, fine, err);
+  };
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
+    if (energy_round == 0)
+      tilted_trim = -1;
     energy_prediction = quant_coarse_energy_rd(start, end, bandLogE, oldBandE, total_bits, error, enc, C, LM, nbAvailableBytes, st->prediction_disabled,
                                                &st->delayedIntra, st->complexity >= 4, st->loss_rate, empty_channel,
                                                energy_round == 0 ? nullptr : fine_quant.data(), coarse_trial_bytes);
@@ -10717,10 +10855,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         }
         return spread > .35f * power;
       };
-      celt_shape_model shapes;
-      std::array<unsigned char, 1275> scratch;
       struct alignas(32) boost_estimate {
-        alignas(32) std::array<float, nbEBands> err;
+        alignas(32) std::array<float, 24> err;
         float loss;
         opus_int32 tell;
       };
@@ -10728,7 +10864,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         alignas(32) auto request = wanted;
         result = {};
         ec_enc trial = *enc;
-        trial.buf = scratch.data();
+        trial.storage = 0;
         opus_int32 boosted = 0;
         opus_int32 used = process_celt_dynalloc<true>(&trial, request, cap, start, end, C, LM, total_bits, boosted);
         int trim = 5;
@@ -10742,25 +10878,9 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           used = ec_tell_frac(&trial);
         }
         result.tell = used;
-        const int min_allowed = ((used + funded_rounding_frac + boosted + 63) >> 6) + 2;
-        opus_int32 target = compute_vbr(vbr_rate - ((40 * C + 20) << 3) + st->vbr_offset, LM, equiv_rate, st->lastCodedBands, C, analyzed_intensity, true, trial_saving, tot_boost, maxDepth, temporal_vbr, st->content_vbr, tf_estimate);
-        target += std::max(used, held_tell) + funded_rounding_frac;
-        target -= std::max<opus_int32>(0, st->vbr_reservoir) >> 2;
-        int bytes = std::min(vbr_frame_bytes, std::max(min_allowed, (target + 32) >> 6));
-        bytes = std::min(vbr_frame_bytes, bytes + std::max(0, vbr_rate - st->vbr_reservoir - (bytes << 6)) / 64);
-        int intensity = analyzed_intensity, dual = tf_basis_dual_stereo, reserve = 0;
-        opus_int32 rest = 0;
-        celt_intensity_split trial_split{X, bandE, 0, tf_res.data()};
-        alignas(32) std::array<int, nbEBands> bits{}, fine{}, priority{};
-        clt_compute_allocation<true>(start, end, request.data(), cap.data(), trim, &intensity, &dual, bytes, false, &reserve, &rest, bits.data(), fine.data(), priority.data(), C, LM, &trial, st->lastCodedBands, signal_bandwidth, plan_tail ? &tail_model : nullptr, error, &trial_split);
-        intensity = trial_split.coded;
-        for (int b = 0; b < end; ++b) {
-          const bool direct = dual && b < intensity;
-          const float shape = shapes.loss(X, bandE, b, bits[b] * .125f, direct, b >= intensity);
-          const float band_err = shape + .04f / static_cast<float>(1 << 2 * fine[b]);
-          result.err[b] = band_err;
-          result.loss += audible[b] * band_err;
-        }
+        allocation_errors(request.data(), trim, tf_basis_dual_stereo, expected_bytes(used, std::max(used, held_tell), boosted, trial_saving), trial, plan_tail ? &tail_model : nullptr, result.err);
+        for (int b = 0; b < end; ++b)
+          result.loss += audible[b] * result.err[b];
       };
       if (milder != offsets && upper_audible() && spread_upper()) {
         alignas(32) boost_estimate raised, mild;
@@ -10805,9 +10925,47 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       } else {
         allocation_trim(st->intensity);
         st->stereo_saving = analyzed_stereo_saving;
-        alloc_trim = opposed_peak && dual_stereo && !isTransient && offsets[analyzed_intensity]
-                         ? std::max(4, analyzed_alloc_trim)
-                         : analyzed_alloc_trim;
+        const int lowest_trim = opposed_peak && dual_stereo && !isTransient && offsets[analyzed_intensity] ? 4 : 0;
+        alloc_trim = std::max(lowest_trim, analyzed_alloc_trim);
+        if (tilted_trim >= 0) {
+          alloc_trim = std::max(lowest_trim, tilted_trim);
+        } else if (st->complexity >= 8 && C == 2 && LM == 3 && shared_stereo && !silence && effectiveBytes >= 100 && effectiveBytes < 300 && vbr_rate > 0 && st->constrained_vbr) {
+          const celt_tilt_model tilt{bandE, end};
+          const int middle = alloc_trim;
+          int bytes = 0;
+          const auto price = [&](int trim) {
+            ec_enc trial = *enc;
+            trial.storage = 0;
+            ec_enc_icdf(&trial, trim, trim_icdf.data(), 7);
+            if (trim == middle) {
+              const opus_int32 used = ec_tell_frac(&trial);
+              bytes = expected_bytes(used, used + std::max(0, plain_boost_saving), total_boost, analyzed_stereo_saving);
+            }
+            alignas(32) std::array<float, 24> err;
+            allocation_errors(offsets.data(), trim, dual_stereo, bytes, trial, nullptr, err);
+            return tilt.cost(err, end);
+          };
+          auto least = price(middle);
+          least[0] -= .02f;
+          least[1] -= .02f;
+          const auto better = [&](int trim) {
+            const auto cost = price(trim);
+            const bool closer = cost[0] < least[0], quieter = cost[1] < least[1];
+            if (!(trim > middle ? closer && quieter : closer || quieter))
+              return false;
+            least = {std::min(least[0], cost[0]), std::min(least[1], cost[1])};
+            alloc_trim = trim;
+            return true;
+          };
+          int trim = middle;
+          while (trim < std::min(10, middle + 3) && better(trim + 1))
+            ++trim;
+          if (trim == middle) {
+            while (trim > std::max(lowest_trim, middle - 2) && better(trim - 1))
+              --trim;
+          }
+          tilted_trim = alloc_trim;
+        }
       }
       ec_enc_icdf(enc, alloc_trim, trim_icdf.data(), 7);
       tell = ec_tell_frac(enc);
@@ -11756,6 +11914,13 @@ static int ec_laplace_decode(ec_dec* dec, unsigned fs, int decay) {
 
 constexpr std::array<unsigned char, 231> band_allocation = numeric_blob_array<unsigned char>(
     R"blob(0000000000000000000000000000000000000000005A504B453F383128221D14120A00000000000000006E645A544E47413A332D27201A140C000000000000766E675D56504B46413B352F281F170F04000000007E7770685F59534E48423C362F272019110C010000867F787267615B554E48423C362F29231D17100A019089827C716B655F58524C464039332D27211A0F0198918A847B756F69625C56504A433D37312B241401A29B948E857F79736C66605A544D47413B352E1E01ACA59E988F89837D76706A645E57514B453F382D14C8C8C8C8C8C8C8C8C6C1BCB7B2ADA8A39E99948168)blob");
+alignas(32) constexpr auto celt_allocation_rows = [] consteval {
+  std::array<std::array<opus_int16, 24>, celt_allocation_vector_count> rows{};
+  for (int vector = 0; vector < celt_allocation_vector_count; ++vector)
+    for (int band = 0; band < celt_default_nb_ebands; ++band)
+      rows[vector][band] = band_allocation[vector * celt_default_nb_ebands + band];
+  return rows;
+}();
 static int hybrid_celt_funding_reserve(int LM, int channels, int end, int nominal_bits) noexcept {
   const auto& cap = celt_caps_for(LM, channels);
   const int bands = end - 17;
@@ -13366,9 +13531,18 @@ static void celt_prepare_tail(celt_tail_model& model, const celt_intensity_split
     const auto* first = X + (eband5ms[i] << LM);
     float peak_square = 0.f;
     for (int channel = 0; channel < C; ++channel) {
-      float peak = 0.f, norm = 0.f;
       const auto* v = first + channel * N;
-      for (int bin = 0; bin < width; ++bin) {
+      float8 peaks{}, norms{};
+      int bin = 0;
+      for (; bin + 8 <= width; bin += 8) {
+        const auto value = lanes_load<float8>(v + bin);
+        peaks = lanes_max(peaks, lanes_abs(value));
+        norms = norms + value * value;
+      }
+      float peak = 0.f, norm = celt_lane_sum(norms);
+      for (int lane = 0; lane < 8; ++lane)
+        peak = std::max(peak, peaks[lane]);
+      for (; bin < width; ++bin) {
         peak = std::max(peak, std::abs(v[bin]));
         norm += v[bin] * v[bin];
       }
@@ -13387,26 +13561,30 @@ static void celt_prepare_tail(celt_tail_model& model, const celt_intensity_split
   model.ready = true;
 }
 
-[[nodiscard]] static opus_int32 celt_cap_allocation(int start, int end, int alloc_floor, const int* cap, const int* thresh, int* bits, auto&& level) {
-  opus_int32 sum = 0;
-  bool done = false;
-  for (int band = end; band-- > start;) {
-    const int value = level(band);
-    done |= value >= thresh[band];
-    bits[band] = std::min(done ? value : value >= alloc_floor ? alloc_floor
-                                                              : 0,
-                          cap[band]);
-    sum += bits[band];
+[[nodiscard]] static opus_int32 celt_cap_allocation(int start, int end, int alloc_floor, const celt_band_row& cap,
+                                                    const celt_band_row& thresh, celt_band_row& bits, auto&& level) {
+  for (int i = 0; i < 24; i += wide_lanes)
+    bits.store(i, level(i));
+  int funded = end;
+  while (funded > start && bits[funded - 1] < thresh[funded - 1])
+    --funded;
+  wide_int sum{};
+  for (int i = 0; i < 24; i += wide_lanes) {
+    const auto value = bits.lanes(i);
+    const auto least = lanes_select(value < alloc_floor, wide_int{}, wide_int{} + alloc_floor);
+    const auto kept = lanes_min(lanes_select(celt_band_table.number.lanes(i) < funded, value, least), cap.lanes(i));
+    bits.store(i, kept);
+    sum = sum + kept;
   }
-  return sum;
+  return lanes_sum(sum);
 }
 
 [[nodiscard]] static opus_int32 celt_interpolate_allocation(int start, int end, int alloc_floor, opus_int32 total,
-                                                            const int* cap, const int* thresh, const int* bits1,
-                                                            const int* bits2, int* bits) {
+                                                            const celt_band_row& cap, const celt_band_row& thresh, const celt_band_row& bits1,
+                                                            const celt_band_row& bits2, celt_band_row& bits) {
   const auto sweep = [&](int fraction) {
-    return celt_cap_allocation(start, end, alloc_floor, cap, thresh, bits, [&](int band) {
-      return bits1[band] + (fraction * static_cast<opus_int32>(bits2[band]) >> 6);
+    return celt_cap_allocation(start, end, alloc_floor, cap, thresh, bits, [&](int i) {
+      return bits1.lanes(i) + (bits2.lanes(i) * fraction >> 6);
     });
   };
   int lo = 0, hi = 1 << 6;
@@ -13451,20 +13629,44 @@ static opus_int32 celt_distribute_allocation(int start, int cut, opus_int32 left
 }
 
 static opus_int32 celt_store_allocation(int start, int cut, opus_int32 left, int C, int LM, int edge, int dual,
-                                        const int* cap, int* bits, int* ebits, int* fine_priority) {
-  return celt_distribute_allocation(start, cut, left, C, LM, edge, dual, cap, bits, [&](int band, int shape, int fine, int priority) {
-    bits[band] = shape;
+                                        const celt_band_row& cap, const celt_band_row& bits, int* pulses, int* ebits, int* fine_priority) {
+  const auto& table = celt_band_table;
+  const int coefficients = eband5ms[cut] - eband5ms[start];
+  const int each = celt_udiv(left, coefficients), spare = left - coefficients * each + eband5ms[start];
+  celt_band_row shapes, fines, priorities;
+  wide_int capped = wide_int{} - (LM < 2);
+  for (int i = 0; i < 24; i += wide_lanes) {
+    const auto number = table.number.lanes(i), width = table.width.lanes(i);
+    const auto given = bits.lanes(i) + width * each + lanes_min(lanes_max(spare - table.first.lanes(i), wide_int{}), width);
+    capped = capped | ((given > cap.lanes(i)) & (number > start - 1) & (number < cut));
+    const auto den = width * (C << LM) - (number < (C == 2 && !dual ? edge : 0));
+    const auto scale = den * (table.log_width.lanes(i) + LM * 8);
+    const auto plain = given + (scale >> 1) - den * 21;
+    const auto level = plain + lanes_select(plain < den * 16, scale >> 2, lanes_select(plain < den * 24, scale >> 3, wide_int{}));
+    const auto wanted = lanes_convert<wide_int>(lanes_convert<wide_float>(lanes_max(level + den * 4, wide_int{})) / lanes_convert<wide_float>(den * 8));
+    const auto fine = lanes_min(lanes_select(wanted * C > given >> 3, given >> (C + 2), wanted), wide_int{} + 8);
+    shapes.store(i, given - fine * (8 * C));
+    fines.store(i, fine);
+    priorities.store(i, (fine * den * 8 > level - 1) & 1);
+  }
+  if (!lanes_any(capped)) {
+    std::copy(shapes.begin() + start, shapes.begin() + cut, pulses + start);
+    std::copy(fines.begin() + start, fines.begin() + cut, ebits + start);
+    std::copy(priorities.begin() + start, priorities.begin() + cut, fine_priority + start);
+    return 0;
+  }
+  return celt_distribute_allocation(start, cut, left, C, LM, edge, dual, cap.data(), bits.data(), [&](int band, int shape, int fine, int priority) {
+    pulses[band] = shape;
     ebits[band] = fine;
     fine_priority[band] = priority;
   });
 }
 
 template <bool Encode>
-static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, int bytes, int is_transient, int* anti_collapse_rsv, opus_int32* balance, int* bits, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, celt_tail_model* tail, const celt_glog* coarse_error, celt_intensity_split* split) {
+static int clt_compute_allocation(int start, int end, const int* offsets, const int* cap, int alloc_trim, int* intensity, int* dual_stereo, int bytes, int is_transient, int* anti_collapse_rsv, opus_int32* balance, int* pulses, int* ebits, int* fine_priority, int C, int LM, ec_ctx* ec, int prev, int signalBandwidth, celt_tail_model* tail, const celt_glog* coarse_error, celt_intensity_split* split) {
   opus_int32 total = ((static_cast<opus_int32>(bytes) * 8) << 3) - static_cast<opus_int32>(ec_tell_frac(ec)) - 1;
   *anti_collapse_rsv = is_transient && LM >= 2 && total >= ((LM + 2) << 3) ? (1 << 3) : 0;
   total = std::max(total - *anti_collapse_rsv, 0);
-  constexpr int len = celt_default_nb_ebands;
   const int alloc_floor = C << 3;
   const int stereo = C > 1;
   int skip_start = start;
@@ -13475,29 +13677,24 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
   total -= intensity_rsv;
   const int dual_stereo_rsv = intensity_coded && total >= 1 << 3 ? 1 << 3 : 0;
   total -= dual_stereo_rsv;
-  std::array<std::array<int, celt_default_nb_ebands>, 4> allocation_workspace;
-  auto& [bits1, bits2, thresh, trim_offset] = allocation_workspace;
-  auto& band_channel_width = bits1;
-  for (int band = start; band < end; ++band) {
-    const auto band_width = eband5ms[band + 1] - eband5ms[band];
-    const auto band_min_bits = ((3 * band_width) << LM << 3) >> 4;
-    thresh[band] = std::max(alloc_floor, band_min_bits);
-    band_channel_width[band] = C * band_width;
-    trim_offset[band] = band_channel_width[band] * (alloc_trim - 5 - LM) * (end - band - 1) * (1 << (LM + 3)) >> 6;
-    if ((band_width << LM) == 1) {
-      trim_offset[band] -= alloc_floor;
-    }
+  const auto& table = celt_band_table;
+  celt_band_row bits1, bits2, thresh, trim_offset, widths, row, limits{}, extra{};
+  std::copy(cap + start, cap + end, limits.begin() + start);
+  std::copy(offsets + start, offsets + end, extra.begin() + start);
+  for (int i = 0; i < 24; i += wide_lanes) {
+    const auto width = table.width.lanes(i);
+    thresh.store(i, lanes_max(width * (24 << LM) >> 4, wide_int{} + alloc_floor));
+    widths.store(i, width * (C << LM));
+    const auto tilt = width * (C * (alloc_trim - 5 - LM) * (8 << LM)) * (end - 1 - table.number.lanes(i)) >> 6;
+    trim_offset.store(i, tilt - lanes_select((width << LM) == 1, wide_int{} + alloc_floor, wide_int{}));
   }
-  const auto vector_bits = [&](int vector, int band, bool add_offset) {
-    int value = band_channel_width[band] * band_allocation[vector * len + band] << LM >> 2;
-    if (value > 0) {
-      value = std::max(0, value + trim_offset[band]);
-    }
-    return value + (add_offset ? offsets[band] : 0);
+  const auto vector_bits = [&](int vector, int i) {
+    const auto value = widths.lanes(i) * lanes_widen<wide_int>(celt_allocation_rows[vector].data() + i) >> 2;
+    return lanes_select(value > 0, lanes_max(wide_int{}, value + trim_offset.lanes(i)), value);
   };
   const auto vector_sum = [&](int vector) {
-    return celt_cap_allocation(start, end, alloc_floor, cap, thresh.data(), bits2.data(), [&](int band) {
-      return vector_bits(vector, band, true);
+    return celt_cap_allocation(start, end, alloc_floor, limits, thresh, row, [&](int i) {
+      return vector_bits(vector, i) + extra.lanes(i);
     });
   };
   int lo = 1;
@@ -13510,17 +13707,18 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
       lo = mid + 1;
   }
   hi = lo--;
-  for (int band = start; band < end; ++band) {
-    const int bits1j = vector_bits(lo, band, lo > 0);
-    const int bits2j =
-        hi >= celt_allocation_vector_count ? std::max(0, cap[band] + trim_offset[band]) + offsets[band] : vector_bits(hi, band, true);
-    if (offsets[band] > 0) {
-      skip_start = band;
-    }
-    bits2[band] = std::max(0, bits2j - bits1j);
-    bits1[band] = bits1j;
+  for (int i = 0; i < 24; i += wide_lanes) {
+    const auto offset = extra.lanes(i);
+    const auto low = lo > 0 ? vector_bits(lo, i) + offset : vector_bits(lo, i);
+    const auto high = hi >= celt_allocation_vector_count ? lanes_max(wide_int{}, limits.lanes(i) + trim_offset.lanes(i)) + offset : vector_bits(hi, i) + offset;
+    bits1.store(i, low);
+    bits2.store(i, lanes_max(wide_int{}, high - low));
   }
-  opus_int32 psum = celt_interpolate_allocation(start, end, alloc_floor, total, cap, thresh.data(), bits1.data(), bits2.data(), bits);
+  for (int band = start; band < end; ++band)
+    if (offsets[band] > 0)
+      skip_start = band;
+  opus_int32 psum = celt_interpolate_allocation(start, end, alloc_floor, total, limits, thresh, bits1, bits2, row);
+  int* const bits = row.data();
   std::array<std::array<float, 9>, celt_default_nb_ebands> amplitude_losses;
   bool amplitude_known = false;
   int codedBands = end;
@@ -13640,13 +13838,13 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
   }
   const bool dual_fold = Encode && is_transient && dual_stereo_rsv != 0 && *dual_stereo && codedBands < end && kept > start + 1;
   if (dual_fold) [[unlikely]]
-    *balance = celt_store_allocation(start, codedBands, total - psum, C, LM, kept, 1, cap, bits, ebits, fine_priority);
+    *balance = celt_store_allocation(start, codedBands, total - psum, C, LM, kept, 1, limits, row, pulses, ebits, fine_priority);
   if (intensity_rsv > 0) {
     int signalled = kept;
     if (Encode && codedBands < end && kept > start + 1 && !*dual_stereo) [[unlikely]]
       signalled = celt_fold_intensity(*split, start, end, LM, codedBands, bits, kept, is_transient);
     else if (dual_fold) [[unlikely]]
-      signalled = celt_dual_fold_intensity(*split, start, LM, codedBands, bits, kept);
+      signalled = celt_dual_fold_intensity(*split, start, LM, codedBands, pulses, kept);
     *intensity = start + ec_code<ec_enc_uint, ec_dec_uint>(ec, Encode, Encode ? signalled - start : 0, codedBands + 1 - start);
   } else
     *intensity = 0;
@@ -13656,10 +13854,10 @@ static int clt_compute_allocation(int start, int end, const int* offsets, const 
   } else
     *dual_stereo = ec_code<ec_enc_bit_logp, ec_dec_bit_logp>(ec, Encode, *dual_stereo, 1U);
   if (!dual_fold)
-    *balance = celt_store_allocation(start, codedBands, total - psum, C, LM, *intensity, *dual_stereo, cap, bits, ebits, fine_priority);
+    *balance = celt_store_allocation(start, codedBands, total - psum, C, LM, *intensity, *dual_stereo, limits, row, pulses, ebits, fine_priority);
   for (int band = codedBands; band < end; ++band) {
     ebits[band] = bits[band] >> stereo >> 3;
-    bits[band] = 0;
+    pulses[band] = 0;
     fine_priority[band] = ebits[band] < 1;
   }
   if (Encode) {
