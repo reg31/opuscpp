@@ -232,6 +232,7 @@ template <int N> static inline void unrolled(const auto& body) noexcept {
 }
 
 using float4 = Lanes<float, 4>;
+using float8 = Lanes<float, 8>;
 static inline void for_channel_lanes(int channels, const auto& run) noexcept {
   if (channels == 2)
     run(std::integral_constant<int, 2>{}, [](const auto& sample) {
@@ -340,6 +341,20 @@ template <class V> static inline std::int32_t lanes_sum(V v) noexcept {
   half = lanes_add(half, lanes_pick<2, 3, 0, 1>(half, half));
   return static_cast<std::int32_t>(lanes_add(half, lanes_pick<1, 0, 3, 2>(half, half))[0]);
 #endif
+}
+
+template <class V> static inline std::array<V, 4> lanes_rows(V a, V b, V c, V d) noexcept {
+  const auto weave = [](V x, V y) {
+    if constexpr (sizeof(V) == 32)
+      return std::array{lanes_pick<0, 8, 1, 9, 4, 12, 5, 13>(x, y), lanes_pick<2, 10, 3, 11, 6, 14, 7, 15>(x, y)};
+    else
+      return std::array{lanes_pick<0, 4, 1, 5>(x, y), lanes_pick<2, 6, 3, 7>(x, y)};
+  };
+  const auto [low02, high02] = weave(a, c);
+  const auto [low13, high13] = weave(b, d);
+  const auto [first, second] = weave(low02, low13);
+  const auto [third, fourth] = weave(high02, high13);
+  return {first, second, third, fourth};
 }
 
 namespace opuscpp_simd {
@@ -3389,36 +3404,73 @@ static frame_activity_metrics measure_frame_activity(const opus_res* pcm, int fr
   opus_val32 energy = 0, sample_max = 0, xx = 0, xy = 0, yy = 0;
   opus_val64 mono_energy = 0, mono_diff_energy = 0;
   opus_val32 right_difference_energy = 0, left_difference_energy = 0;
-  opus_val32 previous_mono = pcm[0];
-  opus_val32 previous_left = 0, previous_right = 0;
   int zero_crossings = 0;
-  for (int i = 0; i < frame_size; ++i) {
-    const auto left = pcm[i * channels];
-    const auto right = pcm[i * channels + channels - 1];
-    const auto mono = channels == 1 ? left : .5f * (left + right);
-    energy += channels == 1 ? left * left : left * left + right * right;
-    sample_max = std::max(sample_max, channels == 1 ? std::abs(left) : std::max(std::abs(left), std::abs(right)));
+  const auto mix = [&](const auto& left, const auto& right) {
+    return channels == 1 ? left : .5f * (left + right);
+  };
+  const auto power = [&](const auto& left, const auto& right) {
+    return channels == 1 ? left * left : left * left + right * right;
+  };
+  const auto measure = [&](int i) {
+    const auto left = pcm[i * channels], right = pcm[i * channels + channels - 1], mono = mix(left, right);
+    energy += power(left, right);
+    sample_max = std::max(sample_max, std::max(std::abs(left), std::abs(right)));
     mono_energy += static_cast<opus_val64>(mono) * mono;
-    if (i != 0) {
-      zero_crossings += (mono >= 0) != (previous_mono >= 0);
-      const auto delta = mono - previous_mono;
-      mono_diff_energy += static_cast<opus_val64>(delta) * delta;
-    }
-    previous_mono = mono;
+    xx += left * left;
+    xy += left * right;
+    yy += right * right;
+    if (i == 0)
+      return;
+    const auto left_before = pcm[(i - 1) * channels], right_before = pcm[i * channels - 1], mono_before = mix(left_before, right_before);
+    zero_crossings += (mono >= 0) != (mono_before >= 0);
+    const auto delta = mono - mono_before, left_delta = left - left_before, right_delta = right - right_before;
+    mono_diff_energy += static_cast<opus_val64>(delta) * delta;
+    left_difference_energy += left_delta * left_delta;
+    right_difference_energy += right_delta * right_delta;
+  };
+  measure(0);
+  int index = 1;
+  const auto nonnegative = [](float4 v) {
+    return (v > 0.f) | (v == 0.f);
+  };
+  const auto shifted = [](auto before, auto now) {
+    return lanes_pick<3, 4, 5, 6>(before, now);
+  };
+  float4 peaks{sample_max}, squares{xx, yy}, products{mono_energy, 0.f, xy, energy};
+  float4 left_before = float4{} + pcm[0], right_before = float4{} + pcm[channels - 1], mono_before = mix(left_before, right_before);
+  int4 crossings{}, sign_before = nonnegative(mono_before);
+  for (; index + 4 <= frame_size; index += 4) {
+    const auto first = lanes_load<float4>(pcm + index * channels), second = lanes_load<float4>(pcm + index * channels + 4 * (channels - 1));
+    const float4 left = channels == 1 ? first : lanes_stride<0, 2>(first, second), right = channels == 1 ? first : lanes_stride<1, 2>(first, second);
+    const float4 mono = mix(left, right), delta = mono - shifted(mono_before, mono);
+    const int4 sign = nonnegative(mono);
+    peaks = lanes_max(peaks, lanes_max(lanes_abs(left), lanes_abs(right)));
+    crossings = crossings + (sign ^ shifted(sign_before, sign));
+    const auto one = lanes_rows(mono, delta, left, power(left, right)), two = lanes_rows(mono, delta, right, float4{} + 1.f);
+    unrolled<4>([&](int step) {
+      products = products + one[step] * two[step];
+    });
     if constexpr (MeasureWidth) {
-      xx += left * left;
-      xy += left * right;
-      yy += right * right;
-      if (i != 0) {
-        const auto right_delta = right - previous_right;
-        right_difference_energy += right_delta * right_delta;
-        const auto left_delta = left - previous_left;
-        left_difference_energy += left_delta * left_delta;
-      }
-      previous_left = left;
-      previous_right = right;
+      for (const auto& row : lanes_rows(left, right, left - shifted(left_before, left), right - shifted(right_before, right)))
+        squares = squares + row * row;
+      left_before = left;
+      right_before = right;
     }
+    mono_before = mono;
+    sign_before = sign;
   }
+  sample_max = std::max({peaks[0], peaks[1], peaks[2], peaks[3]});
+  zero_crossings = -lanes_sum(crossings);
+  mono_energy = products[0];
+  mono_diff_energy = products[1];
+  xy = products[2];
+  energy = products[3];
+  xx = squares[0];
+  yy = squares[1];
+  left_difference_energy = squares[2];
+  right_difference_energy = squares[3];
+  for (; index < frame_size; ++index)
+    measure(index);
   float predictability = -1;
   bool shape_match = false;
   if constexpr (MeasureWidth) {
@@ -8131,8 +8183,6 @@ static float celt_rough_log2(float x) noexcept {
   return static_cast<float>((bits >> 23) - 127) + (2.f - m / 3) * m - 5.f / 3;
 }
 
-using float8 = Lanes<float, 8>;
-
 static inline float celt_lane_sum(float8 v) noexcept {
   const auto half = lanes_pick<0, 1, 2, 3>(v, v) + lanes_pick<4, 5, 6, 7>(v, v);
   return half[0] + half[1] + (half[2] + half[3]);
@@ -8975,15 +9025,34 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
   return maxDepth;
 }
 
-static int tone_lpc(const opus_val16* x, int len, int delay, opus_val32* lpc) {
-  opus_val32 r00 = 0, r01 = 0, r11 = 0, r02 = 0, r12 = 0, r22 = 0;
+static std::array<std::array<float, 3>, 2> tone_correlations(const opus_val16* x, int len, int delay) {
+  float4 sums{};
+  const auto add = [&](int i, int from) {
+    sums = sums + x[i] * float4{x[i], x[i + delay], x[i + 2 * delay], x[from]};
+  };
+  int i = 0;
+  for (; i + 4 <= len - 4 * delay; i += 4) {
+    const auto at = [&](int shift) {
+      return lanes_load<float4>(x + i + shift);
+    };
+    const auto rows = lanes_rows(at(0), at(delay), at(2 * delay), at(4 * delay));
+    unrolled<4>([&](int step) {
+      sums = sums + x[i + step] * rows[step];
+    });
+  }
+  for (; i < len - 4 * delay; ++i)
+    add(i, i + 4 * delay);
+  const std::array longer{sums[0], sums[2], sums[3]};
+  for (; i < len - 2 * delay; ++i)
+    add(i, i);
+  return {std::array{sums[0], sums[1], sums[2]}, longer};
+}
+
+static int tone_lpc(const opus_val16* x, int len, int delay, const std::array<float, 3>& correlations, opus_val32* lpc) {
+  auto [r00, r01, r02] = correlations;
+  opus_val32 r11 = 0, r12 = 0, r22 = 0;
   if (len <= 2 * delay) {
     return 1;
-  }
-  for (int i = 0; i < len - 2 * delay; i++) {
-    r00 += (static_cast<opus_val32>(x[i]) * static_cast<opus_val32>(x[i]));
-    r01 += (static_cast<opus_val32>(x[i]) * static_cast<opus_val32>(x[i + delay]));
-    r02 += (static_cast<opus_val32>(x[i]) * static_cast<opus_val32>(x[i + 2 * delay]));
   }
   opus_val32 edge11 = 0, edge22 = 0, edge12 = 0;
   for (int i = 0; i < delay; i++) {
@@ -9025,10 +9094,13 @@ static int tone_lpc(const opus_val16* x, int len, int delay, opus_val32* lpc) {
 static inline opus_val16 tone_detect(const celt_sig* x, int N, opus_val32* toneishness, opus_int32 Fs) {
   int delay = 1;
   std::array<opus_val32, 2> lpc;
-  int fail = tone_lpc(x, N, delay, lpc.data());
-  for (; delay <= Fs / 3000 && (fail || (lpc[0] > (1.f) && lpc[1] < 0));) {
+  auto correlations = tone_correlations(x, N, delay);
+  int fail = tone_lpc(x, N, delay, correlations[0], lpc.data());
+  for (bool known = true; delay <= Fs / 3000 && (fail || (lpc[0] > (1.f) && lpc[1] < 0)); known = !known) {
     delay *= 2;
-    fail = tone_lpc(x, N, delay, lpc.data());
+    if (!known)
+      correlations = tone_correlations(x, N, delay);
+    fail = tone_lpc(x, N, delay, correlations[known], lpc.data());
   }
   if (!fail && ((lpc[0]) * (lpc[0])) + (((3.999999)) * (lpc[1])) < 0) {
     *toneishness = -lpc[1];
@@ -9297,9 +9369,10 @@ static auto celt_encode_prefilter(CeltEncoderInternal* st, celt_sig* in, celt_si
       }
       comb_filter(samples[c], pre[c] + max_period, st->prefilter_period, pitch_index, N, -st->prefilter_gain, -gain1,
                   0, 0, overlap);
-      for (int i = 0; i < N; ++i) {
-        output_abs_sum[c] += std::abs(samples[c][i]);
-      }
+    }
+    for (int i = 0; i < N; ++i) {
+      output_abs_sum[0] += std::abs(samples[0][i]);
+      output_abs_sum[1] += std::abs(samples[CC - 1][i]);
     }
     if (CC == 2) {
       std::array<opus_val16, 2> thresh;
@@ -9420,11 +9493,14 @@ struct celt_input_metrics {
       lanes_store(envelope + channels * i, lanes_load<packed>(&v)[0]);
     };
     float4 filter0{}, filter1{}, energies{}, memory{}, largest{};
-    for (int i = 0; i < len2; ++i) {
-      auto y0 = highpass(filter0, filter1, input(2 * i));
-      auto y1 = highpass(filter0, filter1, input(2 * i + 1));
-      if (i < 6)
-        y0 = y1 = float4{};
+    for (int i = 0; i < 6; ++i) {
+      highpass(filter0, filter1, input(2 * i));
+      highpass(filter0, filter1, input(2 * i + 1));
+      store(i, float4{});
+    }
+    for (int i = 6; i < len2; ++i) {
+      const auto y0 = highpass(filter0, filter1, input(2 * i));
+      const auto y1 = highpass(filter0, filter1, input(2 * i + 1));
       const float4 energy = y0 * y0 + y1 * y1;
       energies = energies + energy;
       memory = energy + (1.f - forward_decay) * memory;
@@ -12808,23 +12884,32 @@ static void pitch_downsample(celt_sig* const* x, int channels, opus_val16* x_lp,
   }
   const auto lowpass_channel = [&](int channel, auto store) {
     const auto* head = x[channel];
-    const auto segment = [&](const celt_sig* data, int first, int last, int base, opus_val16 previous_odd) {
-      for (int i = first; i < last; ++i) {
-        const opus_val16 next_odd = .25f * data[2 * i + 1];
-        store(x_lp[base + i], previous_odd + next_odd + .5f * data[2 * i]);
-        previous_odd = next_odd;
+    const auto segment = [&](const celt_sig* data, int i, int last, int base, opus_val16 previous_odd) {
+      store(x_lp + base + i, previous_odd + .25f * data[2 * i + 1] + .5f * data[2 * i]);
+      for (++i; i + wide_lanes <= last; i += wide_lanes) {
+        const auto pairs = [&](int from) {
+          return std::array{lanes_load<wide_float>(data + from), lanes_load<wide_float>(data + from + wide_lanes)};
+        };
+        const auto [low, high] = pairs(2 * i);
+        const auto [low_before, high_before] = pairs(2 * i - 2);
+        const auto before = .25f * lanes_stride<1, 2>(low_before, high_before), next = .25f * lanes_stride<1, 2>(low, high);
+        store(x_lp + base + i, before + next + .5f * lanes_stride<0, 2>(low, high));
       }
-      return previous_odd;
+      for (; i < last; ++i) {
+        const opus_val16 before = .25f * data[2 * i - 1], next = .25f * data[2 * i + 1];
+        store(x_lp + base + i, before + next + .5f * data[2 * i]);
+      }
+      return .25f * data[2 * last - 1];
     };
     segment(tail[channel], 0, len - split, split, segment(head, 1, split, 0, .25f * head[1]));
-    store(x_lp[0], .25f * head[1] + .5f * head[0]);
+    store(x_lp, .25f * head[1] + .5f * head[0]);
   };
-  lowpass_channel(0, [](opus_val16& out, opus_val16 value) {
-    out = value;
+  lowpass_channel(0, [](opus_val16* out, auto value) {
+    lanes_store(out, value);
   });
   if (channels == 2)
-    lowpass_channel(1, [](opus_val16& out, opus_val16 value) {
-      out += value;
+    lowpass_channel(1, [](opus_val16* out, auto value) {
+      lanes_store(out, lanes_load<decltype(value)>(out) + value);
     });
   pitch_whiten(x_lp, len);
 }
@@ -12836,11 +12921,9 @@ static opus_val16 compute_pitch_gain(opus_val32 xy, opus_val32 xx, opus_val32 yy
 constexpr std::array<opus_uint8, 16> second_check{0, 0, 3, 2, 3, 2, 5, 2, 3, 2, 3, 2, 5, 2, 3, 2};
 static opus_val16 refine_pitch(const opus_val16* x, int N, int* T0_, int prev_period, opus_val16 prev_gain,
                                pitch_window_power& power) {
-  const bool shared_power = power.active;
   constexpr int maxperiod = celt_max_pitch_period / 2;
   constexpr int minperiod = celt_min_pitch_period / 2;
   constexpr int minperiod0 = celt_min_pitch_period;
-  opus_val32 xy, xx;
   *T0_ /= 2;
   prev_period /= 2;
   N /= 2;
@@ -12850,49 +12933,46 @@ static opus_val16 refine_pitch(const opus_val16* x, int N, int* T0_, int prev_pe
   }
   int T = *T0_;
   const int T0 = T;
-  if (shared_power) {
-    xx = power.lookup[0];
-    xy = celt_inner_prod_c(x, x - T0, N);
-  } else {
-    dual_inner_prod_c(x, x, x - T0, N, xx, xy);
-    prepare_pitch_window_power(x, N, xx, power);
-  }
+  if (!power.active)
+    prepare_pitch_window_power(x, N, celt_inner_prod_c(x, x, N), power);
   const auto* yy_lookup = power.lookup.data();
-  auto yy = yy_lookup[T0];
-  opus_val32 best_xy = xy;
-  opus_val32 best_yy = yy;
-  opus_val16 g = compute_pitch_gain(xy, xx, yy);
-  const opus_val16 g0 = g;
-  for (int group = 2; group <= 15; group += 4) {
-    int periods[4], second_periods[4];
-    int count = 0;
-    for (; count < 4 && group + count <= 15; ++count) {
-      const int k = group + count;
-      const int T1 = celt_udiv(2 * T0 + k, 2 * k);
-      if (T1 < minperiod)
-        break;
-      periods[count] = T1;
-      second_periods[count] = k == 2 ? (T1 + T0 > maxperiod ? T0 : T0 + T1) : celt_udiv(2 * second_check[k] * T0 + k, 2 * k);
-    }
-    if (count == 0)
+  const opus_val32 xx = yy_lookup[0];
+  opus_val32 best_xy = 0, best_yy = 0;
+  opus_val16 g = 0, g0 = 0;
+  std::array<int, 16> periods, second_periods;
+  periods[0] = second_periods[0] = T0;
+  int count = 1;
+  for (; count < 15; ++count) {
+    const int k = count + 1;
+    const int T1 = celt_udiv(2 * T0 + k, 2 * k);
+    if (T1 < minperiod)
       break;
-    const opus_val16 *a[4], *b[4];
-    for (int lane = 0; lane < 4; ++lane) {
-      a[lane] = x - periods[lane < count ? lane : 0];
-      b[lane] = x - second_periods[lane < count ? lane : 0];
-    }
-    opus_val32 sa[4]{}, sb[4]{};
-    for (int index = 0; index < N; ++index)
-      unrolled<4>([&](int lane) {
-        sa[lane] += x[index] * a[lane][index];
-        sb[lane] += x[index] * b[lane][index];
+    periods[count] = T1;
+    second_periods[count] = k == 2 ? (T1 + T0 > maxperiod ? T0 : T0 + T1) : celt_udiv(2 * second_check[k] * T0 + k, 2 * k);
+  }
+  for (int i = count; i < 16; ++i)
+    periods[i] = second_periods[i] = minperiod;
+  for (int group = 0; group < count; group += 8) {
+    std::array<float8, 2> sums{};
+    for (int index = 0; index < N; index += 4)
+      unrolled<2>([&](int half) {
+        const auto pair = [&](int lane) {
+          const int i = group + 4 * half + lane;
+          return lanes_pick<0, 1, 2, 3, 4, 5, 6, 7>(lanes_load<float4>(x - periods[i] + index), lanes_load<float4>(x - second_periods[i] + index));
+        };
+        const auto rows = lanes_rows<float8>(pair(0), pair(1), pair(2), pair(3));
+        unrolled<4>([&](int step) {
+          sums[half] = sums[half] + x[index + step] * rows[step];
+        });
       });
-    for (int lane = 0; lane < count; ++lane) {
-      const int k = group + lane;
-      const int T1 = periods[lane];
-      xy = (.5f * (sa[lane] + sb[lane]));
-      yy = (.5f * (yy_lookup[T1] + yy_lookup[second_periods[lane]]));
+    for (int lane = 0; lane < std::min(8, count - group); ++lane) {
+      const int k = group + lane + 1;
+      const int T1 = periods[group + lane];
+      const auto xy = .5f * (sums[lane / 4][lane % 4] + sums[lane / 4][lane % 4 + 4]);
+      const auto yy = .5f * (yy_lookup[T1] + yy_lookup[second_periods[group + lane]]);
       const opus_val16 g1 = compute_pitch_gain(xy, xx, yy);
+      if (k == 1)
+        g0 = g1;
       const opus_val16 cont = std::abs(T1 - prev_period) <= 1                     ? prev_gain
                               : std::abs(T1 - prev_period) <= 2 && 5 * k * k < T0 ? .5f * prev_gain
                                                                                   : 0;
@@ -12900,7 +12980,7 @@ static opus_val16 refine_pitch(const opus_val16* x, int N, int* T0_, int prev_pe
       if (T1 < 3 * minperiod) {
         thresh = std::max(.4f, .85f * g0 - cont);
       }
-      if (g1 > thresh) {
+      if (k == 1 || g1 > thresh) {
         best_xy = xy;
         best_yy = yy;
         T = T1;
@@ -12911,7 +12991,7 @@ static opus_val16 refine_pitch(const opus_val16* x, int N, int* T0_, int prev_pe
   if (T < minperiod * 2) {
     const int T1 = T * 5 / 8;
     const int T2 = T * 6 / 8;
-    opus_val32 xy2;
+    opus_val32 xy, xy2;
     dual_inner_prod_c(x, &x[-T1], &x[-T2], N, xy, xy2);
     const opus_val16 g1 = compute_pitch_gain(xy, xx, yy_lookup[T1]);
     const opus_val16 g2 = compute_pitch_gain(xy2, xx, yy_lookup[T2]);
