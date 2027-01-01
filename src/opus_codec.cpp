@@ -8521,30 +8521,7 @@ template <bool Encode> static inline void process_tf_changes(int start, int end,
   }
 }
 
-enum class celt_upper_stereo {
-  ordinary,
-  steady,
-  peaked
-};
-
-static celt_upper_stereo celt_upper_profile(const celt_glog* energy, const celt_glog* previous) noexcept {
-  constexpr int bands = celt_default_nb_ebands;
-  float drift = 0.f, contrast = 0.f;
-  for (int c : {0, bands}) {
-    const int first = c + bands - 4;
-    for (int i = first; i < c + bands; ++i) {
-      if (energy[i] <= 0.f || previous[i] <= 0.f)
-        return celt_upper_stereo::ordinary;
-      drift += std::abs(energy[i] - previous[i]);
-    }
-    contrast += energy[first + 1] + energy[first + 2] - energy[first] - energy[first + 3];
-  }
-  if (!(drift < 4.f))
-    return celt_upper_stereo::ordinary;
-  return contrast > 0.f ? celt_upper_stereo::peaked : celt_upper_stereo::steady;
-}
-
-static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog* bandLogE, int end, int LM, int C, int N0, opus_val16* stereo_saving, int intensity, opus_int32 equiv_rate, opus_val16 tf_estimate, bool steady_upper) {
+static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog* bandLogE, int end, int LM, int C, int N0, opus_val16* stereo_saving, int intensity, opus_int32 equiv_rate, opus_val16 tf_estimate) {
   opus_val32 diff = 0;
   opus_val16 trim = (5.f);
   if (equiv_rate < 64000) {
@@ -8580,7 +8557,7 @@ static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog*
   const opus_val16 trim_adjust = (diff + (1.f)) / 6;
   trim -= std::max(-(2.f), std::min(2.f, trim_adjust));
   trim -= 2.f * tf_estimate;
-  if (equiv_rate >= 64000 && !steady_upper) {
+  if (equiv_rate >= 64000) {
     trim += (1.f);
   }
   return std::clamp(static_cast<int>(std::floor(.5f + trim)), 0, 10);
@@ -8964,7 +8941,7 @@ struct celt_tilt_model {
   }
 };
 
-static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr, celt_upper_stereo upper = celt_upper_stereo::ordinary, int* unraised = nullptr) {
+static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_glog* bandLogE, celt_glog* bandLogE2, const celt_glog* oldBandE, int* offsets, int isTransient, int LM, int effectiveBytes, opus_int32* tot_boost_, const celt_ener* source_energy = nullptr, bool common_follower_source = false, const celt_norm* shapes = nullptr, int* unraised = nullptr) {
   constexpr int nbEBands = celt_default_nb_ebands;
   const int start = st->start;
   const int end = st->end;
@@ -9025,7 +9002,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
     const bool stereo_low_boost = celt_raises_low_stereo_bands(st, isTransient, effectiveBytes);
     const int low_boost_end = stereo_low_boost ? 4 : effectiveBytes > 320 ? 1
                                                                           : 0;
-    const auto low_boost = stereo_low_boost ? std::min<celt_glog>(4.f, 2e-2f * (effectiveBytes - 60)) : std::min<celt_glog>(1.5f, 1e-3f * (effectiveBytes - 320));
+    const auto low_boost = stereo_low_boost ? std::min<celt_glog>(2.f, 2e-2f * (effectiveBytes - 60)) : std::min<celt_glog>(1.5f, 1e-3f * (effectiveBytes - 320));
     const celt_glog boost_rounding = C == 2 && start == 0 ? .5f : 0.f;
     for (i = start; i < end; i++) {
       if (C == 2) {
@@ -9056,9 +9033,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
       if (unraised)
         unraised[i] = steps(follower[i]);
       if (i < low_boost_end)
-        follower[i] += upper == celt_upper_stereo::ordinary ? low_boost : .25f * low_boost;
-      if (upper == celt_upper_stereo::peaked && (i == end - 4 || i == end - 1))
-        follower[i] += .25f;
+        follower[i] += low_boost;
       if (C == 1) {
         if (source_energy != nullptr)
           follower[i] = std::max(0.f, follower[i] - celt_roex_demand_reduction(start, end, i, source_energy));
@@ -10397,7 +10372,6 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
   const int CC = st->channels;
   const int C = st->stream_channels;
   auto [prefilter_mem, oldBandE, energyError] = make_celt_encoder_views(st);
-  auto upper = celt_upper_stereo::ordinary;
   if (CC == 2 && C == 1)
     for (int band = 0; band < nbEBands; ++band)
       oldBandE[band] = std::max(oldBandE[band], oldBandE[band + nbEBands]);
@@ -10618,10 +10592,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     if (transient_enabled)
       ec_enc_bit_logp(enc, isTransient, 3);
     enable_tf_analysis = effectiveBytes >= 15 * C && !hybrid && st->complexity >= 2 && toneishness < .98f;
-    if (C == 2 && start == 0 && end == nbEBands && !isTransient && st->constrained_vbr && st->intensity >= end - 2)
-      upper = celt_upper_profile(bandLogE, oldBandE);
     maxDepth = dynalloc_analysis(st, bandLogE, bandLogE2, oldBandE, offsets.data(), isTransient, LM, effectiveBytes,
-                                 &tot_boost, bandE, common_source && !second_mdct && LM > 0, freq, upper, unraised_offsets.data());
+                                 &tot_boost, bandE, common_source && !second_mdct && LM > 0, freq, unraised_offsets.data());
     if (C == 2 && shortBlocks >= 4 && !second_mdct && !silence) {
       if (preserve_hybrid_tf_time_support && bandLogE[start] > 0.f && bandLogE[start + nbEBands] > 0.f)
         celt_limit_folded_attack(freq, bandLogE, start, end, LM, true);
@@ -10845,7 +10817,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     const auto allocation_trim = [&](int intensity) {
       if (analyzed_alloc_trim < 0) {
         opus_val16 saving = std::get<1>(energy_stage_state);
-        analyzed_alloc_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &saving, intensity, equiv_rate, tf_estimate, upper != celt_upper_stereo::ordinary);
+        analyzed_alloc_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &saving, intensity, equiv_rate, tf_estimate);
         analyzed_stereo_saving = saving;
       }
       return analyzed_alloc_trim;
