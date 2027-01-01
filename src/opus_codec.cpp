@@ -3784,6 +3784,27 @@ static void update_voip_noise_confidence(OpusEncoder* st, const frame_activity_m
   return high < (held ? 1e-3f : 1e-6f) * low;
 }
 
+[[nodiscard]] static bool sharp_attack(std::span<const opus_res> x, opus_int32 rate) noexcept {
+  using V = Lanes<float, 8>;
+  V peaks{}, sums{};
+  const int last = static_cast<int>(x.size()) - 11;
+  for (int i = 0; last >= 0 && i < last + 8; i += 8) {
+    const auto at = [p = x.data() + std::min(i, last)](int offset) {
+      return lanes_load<V>(p + offset);
+    };
+    const V detail = at(3) - at(0) - 3.f * (at(2) - at(1)), power = detail * detail;
+    peaks = lanes_max(peaks, power);
+    sums = sums + power;
+  }
+  float peak = 0.f, sum = 0.f;
+  for (int i = 0; i < 8; ++i) {
+    peak = std::max(peak, peaks[i]);
+    sum += sums[i];
+  }
+  const float step = 48000.f / static_cast<float>(rate), limit = .01f * step * step * step;
+  return peak > limit * limit && peak * static_cast<float>(x.size()) > 32.f * sum;
+}
+
 [[nodiscard]] static opus_int32 quality_mode_threshold(int voice_weight, opus_val16 stereo_width, bool voip_style, int prev_mode) noexcept {
   const auto mode_voice =
       static_cast<opus_int32>((1.0f - stereo_width) * mono_voice_mode_threshold + stereo_width * stereo_voice_mode_threshold);
@@ -4358,7 +4379,9 @@ static opus_int32 encode_native(OpusEncoder* st, const opus_res* pcm, int frame_
   };
   if (st->mode == opus_mode_celt_only) {
     st->auto_bandwidth = select_auto_bandwidth(equiv_rate);
-    st->bandwidth = st->low_tone_music ? 1101 : celt_bandwidth(st->auto_bandwidth, equiv_rate);
+    const bool narrow = st->low_tone_music && !sharp_attack({encoder_delay_buffer(st), static_cast<std::size_t>(st->encoder_buffer)}, st->Fs) &&
+                        !sharp_attack({pcm, static_cast<std::size_t>(frame_size)}, st->Fs);
+    st->bandwidth = narrow ? 1101 : celt_bandwidth(st->auto_bandwidth, equiv_rate);
     st->silk_mode.LBRR_coded = 0;
   } else {
     const bool inherited_bandwidth = !first && !st->silk_mode.allowBandwidthSwitch;
@@ -5221,7 +5244,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
       metrics.mono_diff_ratio > .05f && frame_size >= st->Fs / 100) {
     const auto& diffuse = background.diffuse;
     const bool early = !st->voice_denoise && background.blocks >= 2 && background.correlation < 1.f / 6.f &&
-                       diffuse.active >= 5 && 6.f * diffuse.coherence_sum < diffuse.active;
+                       diffuse.active >= 5 && 6.f * diffuse.coherence_sum < diffuse.active && diffuse.previous_mean > 0.f;
     const bool sustained = background_noise || previous == whistle::sustained;
     if ((sustained || early || previous == whistle::diffuse) &&
         attenuate_voice_whistle(pcm, frame_pcm.first(frame_size), st->Fs, !sustained)) {

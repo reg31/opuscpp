@@ -114,6 +114,11 @@ int main() {
       for (int i = 0; i < 30; ++i)
         CHECK(encode(440.f) > 0, "encode sustained tone");
       CHECK(encoder->low_tone_music && (packet[0] >> 3) == 19, "encode low tones with narrowband CELT");
+      make_tone(signal, 440.f, .25f, phase);
+      signal[test_frame / 2] += .05f;
+      CHECK(opus_encode_float(encoder, signal.data(), test_frame, packet.data(), packet.size()) > 0 && encoder->low_tone_music &&
+                (packet[0] >> 3) > 19,
+            "keep the upper bands of an attack over low tones");
       CHECK(encode(7000.f) > 0 && !encoder->low_tone_music, "release on a high-frequency onset");
       encoder->low_tone_music = true;
       CHECK(opus_encoder_ctl(encoder, OPUS_RESET_STATE) == OPUS_OK && !encoder->low_tone_music, "reset tone classifier");
@@ -127,6 +132,27 @@ int main() {
             "clear provisional detection when denoising takes over");
       opus_encoder_destroy(encoder);
     }
+  }
+  for (const float previous_mean : {0.f, .01f}) {
+    int error = OPUS_OK;
+    auto* encoder = opus_encoder_create(test_fs, 1, OPUS_APPLICATION_VOIP, &error);
+    CHECK(encoder && error == OPUS_OK, "create whistle encoder");
+    if (!encoder)
+      return 1;
+    std::array<unsigned char, 1275> packet{};
+    std::array<float, test_frame> signal{};
+    for (int i = 0; i < test_frame; ++i) {
+      const float t = 2.f * test_pi * i / test_fs;
+      signal[i] = .04f * (std::sin(150.f * t) + std::sin(400.f * t)) + .1f * std::sin(4000.f * t);
+    }
+    auto& background = encoder->hum.background;
+    background = {.peak = 1.f, .low = .03f, .high = .03f, .blocks = 2};
+    background.diffuse.active = 5;
+    background.diffuse.previous_mean = previous_mean;
+    CHECK(opus_encode_float(encoder, signal.data(), test_frame, packet.data(), packet.size()) > 0, "encode a hiss over speech");
+    CHECK((background.whistle != voice_background::whistle_evidence::none) == (previous_mean > 0.f),
+          "a provisional whistle needs an earlier diffuse background");
+    opus_encoder_destroy(encoder);
   }
   for (const int rate : {16000, 24000, 48000}) {
     const int n = rate / 50;
