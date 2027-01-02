@@ -10746,7 +10746,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     const int min_allowed = ((used + funded_rounding_frac + boosted + 63) >> 6) + 2;
     opus_int32 target = compute_vbr(vbr_rate - ((40 * C + 20) << 3) + st->vbr_offset, LM, equiv_rate, st->lastCodedBands, C, analyzed_intensity, true, saving, tot_boost, maxDepth, temporal_vbr, st->content_vbr, tf_estimate);
     target += charged + funded_rounding_frac;
-    target -= std::max<opus_int32>(0, st->vbr_reservoir) >> 2;
+    target -= std::max<opus_int32>(0, st->vbr_reservoir) >> 3;
     if (isTransient && tf_estimate > .9f)
       target += target >> 1;
     const int bytes = std::min(vbr_frame_bytes, std::max(min_allowed, (target + 32) >> 6));
@@ -10986,7 +10986,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
       const opus_int32 raw_target = target;
       const bool stereo_music = !hybrid && st->channels == 2 && st->bitrate >= 40000 && st->constrained_vbr;
       if (stereo_music) {
-        target -= std::max<opus_int32>(0, st->vbr_reservoir) >> 2;
+        target -= std::max<opus_int32>(0, st->vbr_reservoir) >> 3;
       }
       if (stereo_music && isTransient && tf_estimate > .9f) {
         target += target >> 1;
