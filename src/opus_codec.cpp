@@ -9050,7 +9050,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
         }
       }
       const int quanta = celt_boost_quantum(width);
-      const int boost = steps(follower[i]);
+      const int boost = steps(follower[i]) + (i == 0 && !isTransient && !stereo_low_boost && effectiveBytes >= 14 << LM && effectiveBytes < 20 << LM);
       if ((!st->vbr || (st->constrained_vbr && !isTransient)) && (tot_boost + boost * quanta) >> 3 >> 3 > 2 * effectiveBytes / 3) {
         offsets[i] = std::max(0, ((2 * effectiveBytes / 3) << 3 << 3) - tot_boost) / quanta;
         tot_boost += offsets[i] * quanta;
