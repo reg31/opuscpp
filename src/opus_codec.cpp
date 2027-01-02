@@ -5097,9 +5097,6 @@ static bool opus_prepare_frame_highpass(OpusEncoder* st, silk_encoder* silk_enc,
   if (apply_mono_preprocess && st->bitrate_bps >= 20000 && st->bitrate_bps < 28000 && st->lightweight_music_score_Q7 > 16 &&
       st->lightweight_voice_score_Q7 == 0) {
     apply_previous_sample_tilt(frame_pcm, frame_size, 1, .08f);
-  } else if (st->channels == 1 && st->bitrate_bps >= 28000 && st->bitrate_bps <= 40000 &&
-             st->lightweight_high_z_tonal_Q7 < 64) {
-    apply_previous_sample_tilt(frame_pcm, frame_size, 1, -.035f);
   }
   return false;
 }
