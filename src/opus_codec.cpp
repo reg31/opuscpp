@@ -8999,7 +8999,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
     const bool stereo_low_boost = celt_raises_low_stereo_bands(st, isTransient, effectiveBytes);
     const int low_boost_end = stereo_low_boost ? 4 : effectiveBytes > 320 ? 1
                                                                           : 0;
-    const auto low_boost = stereo_low_boost ? std::min<celt_glog>(2.f, 2e-2f * (effectiveBytes - 60)) : std::min<celt_glog>(1.5f, 1e-3f * (effectiveBytes - 320));
+    const auto low_boost = stereo_low_boost ? std::min<celt_glog>(1.f, 2e-2f * (effectiveBytes - 60)) : std::min<celt_glog>(1.5f, 1e-3f * (effectiveBytes - 320));
     const celt_glog boost_rounding = C == 2 && start == 0 ? .5f : 0.f;
     for (i = start; i < end; i++) {
       if (C == 2) {
