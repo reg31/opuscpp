@@ -8519,11 +8519,11 @@ template <bool Encode> static inline void process_tf_changes(int start, int end,
   }
 }
 
-static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog* bandLogE, int end, int LM, int C, int N0, opus_val16* stereo_saving, int intensity, opus_int32 equiv_rate, opus_val16 tf_estimate) {
+static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog* bandLogE, int end, int LM, int C, int N0, opus_val16* stereo_saving, int intensity, opus_int32 equiv_rate, opus_val16 tf_estimate, bool low_step) {
   opus_val32 diff = 0;
   opus_val16 trim = (5.f);
   if (equiv_rate < 64000) {
-    trim = (4.f);
+    trim = low_step ? 4.f - .5f / C : 4.f;
   } else if (equiv_rate < 80000) {
     opus_int32 frac = (equiv_rate - 64000) >> 10;
     trim = (4.f) + (1.f / 16.f) * frac;
@@ -8902,6 +8902,10 @@ static inline bool celt_raises_low_stereo_bands(const CeltEncoderInternal* st, b
   return st->channels == 2 && st->bitrate >= 40000 && st->constrained_vbr && !transient && bytes > 60;
 }
 
+static inline bool celt_steps_lowest_band(const CeltEncoderInternal* st, bool transient, int bytes, int LM) noexcept {
+  return !transient && LM == 3 && bytes >= 56 && bytes < 160 && !celt_raises_low_stereo_bands(st, transient, bytes);
+}
+
 static constexpr std::array celt_output_weight{44.07f, 41.93f, 38.22f, 33.75f, 29.18f, 24.96f, 21.28f, 18.15f, 14.46f, 10.86f, 8.362f, 6.603f, 4.858f, 3.392f, 2.504f, 1.825f, 1.324f, .9768f, .6936f, .4781f, .3494f};
 
 struct celt_tilt_model {
@@ -8998,6 +9002,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
     }
     const bool constrained_steady = (!st->vbr || st->constrained_vbr) && !isTransient;
     const bool stereo_low_boost = celt_raises_low_stereo_bands(st, isTransient, effectiveBytes);
+    const bool low_step = celt_steps_lowest_band(st, isTransient, effectiveBytes, LM);
     const int low_boost_end = stereo_low_boost ? 4 : effectiveBytes > 320 ? 1
                                                                           : 0;
     const auto low_boost = stereo_low_boost ? std::min<celt_glog>(1.f, 2e-2f * (effectiveBytes - 60)) : std::min<celt_glog>(1.5f, 1e-3f * (effectiveBytes - 320));
@@ -9050,7 +9055,7 @@ static inline celt_glog dynalloc_analysis(CeltEncoderInternal* st, const celt_gl
         }
       }
       const int quanta = celt_boost_quantum(width);
-      const int boost = steps(follower[i]) + (i == 0 && !isTransient && !stereo_low_boost && effectiveBytes >= 14 << LM && effectiveBytes < 20 << LM);
+      const int boost = steps(follower[i]) + (i == 0 && low_step);
       if ((!st->vbr || (st->constrained_vbr && !isTransient)) && (tot_boost + boost * quanta) >> 3 >> 3 > 2 * effectiveBytes / 3) {
         offsets[i] = std::max(0, ((2 * effectiveBytes / 3) << 3 << 3) - tot_boost) / quanta;
         tot_boost += offsets[i] * quanta;
@@ -10823,7 +10828,8 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     const auto allocation_trim = [&](int intensity) {
       if (analyzed_alloc_trim < 0) {
         opus_val16 saving = std::get<1>(energy_stage_state);
-        analyzed_alloc_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &saving, intensity, equiv_rate, tf_estimate);
+        const bool low_step = offsets[0] > 0 && effectiveBytes < 112 && celt_steps_lowest_band(st, isTransient, effectiveBytes, LM);
+        analyzed_alloc_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &saving, intensity, equiv_rate, tf_estimate, low_step);
         analyzed_stereo_saving = saving;
       }
       return analyzed_alloc_trim;
