@@ -1253,7 +1253,7 @@ struct CeltEncoderInternal {
   opus_uint32 rng;
   opus_uint16 prefilter_period;
   opus_uint8 consec_transient, lastCodedBands;
-  bool lowrate_refinement, content_vbr;
+  bool lowrate_refinement, content_vbr, music;
   opus_uint8 coarse_rd_succ_lm = 0;
   opus_uint8 wide_noise = 0, flat_tail = 0, previous_end = 0;
   bool hybrid_edge = false;
@@ -5408,6 +5408,7 @@ static opus_int32 opus_encode_frame_native(OpusEncoder* st, const opus_res* pcm,
   }
   celt_enc->start = st->mode == opus_mode_celt_only ? 0 : hybrid_first_band;
   celt_enc->content_vbr = false;
+  celt_enc->music = st->classical_leak.out_info.valid && st->classical_leak.out_info.music_prob >= .5f;
   if (st->mode != opus_mode_silk_only) {
     celt_enc->vbr = st->use_vbr;
     if (st->use_vbr) {
@@ -9712,19 +9713,19 @@ static float celt_upper_band_rise(const celt_sig* spectrum, const celt_glog* his
   return rise / (end - start);
 }
 
-static double celt_upper_band_density(const celt_sig* spectrum, int start, int end,
-                                      int scale, int channels, int frame_samples) {
-  double density = 0;
+static float celt_band_density(const celt_sig* spectrum, int start, int end,
+                               int scale, int channels, int frame_samples) {
+  float density = 0;
   for (int ch = 0; ch < channels; ++ch) {
     for (int band = start; band < end; ++band) {
-      double l1 = 0, l2 = 0;
-      for (int i = scale * eband5ms[band]; i < scale * eband5ms[band + 1]; ++i) {
-        const double x = spectrum[ch * frame_samples + i];
-        l1 += std::abs(x);
-        l2 += x * x;
+      float8 l1{}, l2{};
+      for (int i = scale * eband5ms[band]; i < scale * eband5ms[band + 1]; i += 8) {
+        const auto x = lanes_load<float8>(spectrum + ch * frame_samples + i);
+        l1 = l1 + lanes_abs(x);
+        l2 = l2 + x * x;
       }
-      if (l2 > 1e-12)
-        density += l1 / std::sqrt(l2);
+      if (const float energy = celt_lane_sum(l2); energy > 1e-12f)
+        density += celt_lane_sum(l1) / std::sqrt(energy);
     }
   }
   return density;
@@ -10504,15 +10505,23 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
           for (int ch = 0; ch < spectral_channels; ++ch)
             predictable = predictable || celt_predictable_upper_envelope(freq + ch * N, start, end, M);
         if (predictable) {
-          const double long_density = celt_upper_band_density(freq, start, history_end, M, spectral_channels, N);
+          const float long_density = celt_band_density(freq, start, history_end, M, spectral_channels, N);
           auto* short_spectrum = have_long_spectrum ? freq + N : freq;
           compute_mdcts(M, in, short_spectrum, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
-          isTransient = celt_upper_band_density(short_spectrum, start, history_end, M, spectral_channels, N) < long_density;
+          isTransient = celt_band_density(short_spectrum, start, history_end, M, spectral_channels, N) < long_density;
         }
         if (std::fesetenv(&environment) != 0)
           isTransient = 0;
       }
       errno = saved_errno;
+    }
+    if (st->music && !hybrid && C == CC && LM == 3 && transient_enabled && !isTransient && transient_mask > 100 &&
+        equiv_rate >= (C == 2 ? 44000 : 60000)) {
+      compute_mdcts(M, in, freq, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
+      const float short_density = celt_band_density(freq, start, end, M, spectral_channels, N);
+      compute_mdcts(0, in, freq, spectral_channels, input_channels, LM, st->upsample, forward_scratch);
+      have_long_spectrum = true;
+      isTransient = short_density < celt_band_density(freq, start, end, M, spectral_channels, N);
     }
     shortBlocks = isTransient ? 1 << LM : 0;
     preserve_hybrid_tf_time_support = [&] {
@@ -10542,7 +10551,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     }
     auto* energy_prefix = forward_scratch + celt_max_frame_samples;
     static_assert(forward_scratch_offset + celt_max_frame_samples + 2 * celt_default_nb_ebands <= frequency_capacity);
-    const bool fused_energy = shortBlocks == 0 && C == 2 && CC == 2 && LM == 3 && st->upsample == 1 && !common_source && FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST;
+    const bool fused_energy = shortBlocks == 0 && !have_long_spectrum && C == 2 && CC == 2 && LM == 3 && st->upsample == 1 && !common_source && FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST;
     if (fused_energy) {
       clt_mdct_forward_energy_prefix(in, freq, forward_scratch, energy_prefix, end);
       if (celt_reflect_mdct(in, freq, N))
