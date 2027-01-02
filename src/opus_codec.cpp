@@ -8519,7 +8519,7 @@ template <bool Encode> static inline void process_tf_changes(int start, int end,
   }
 }
 
-static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog* bandLogE, int end, int LM, int C, int N0, opus_val16* stereo_saving, int intensity, opus_int32 equiv_rate, opus_val16 tf_estimate, bool low_step) {
+static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog* bandLogE, int end, int LM, int C, int N0, opus_val16* stereo_saving, int intensity, opus_int32 equiv_rate, opus_val16 tf_estimate, bool low_step, bool searched) {
   opus_val32 diff = 0;
   opus_val16 trim = (5.f);
   if (equiv_rate < 64000) {
@@ -8555,7 +8555,7 @@ static inline int alloc_trim_analysis_value(const celt_norm* X, const celt_glog*
   const opus_val16 trim_adjust = (diff + (1.f)) / 6;
   trim -= std::max(-(2.f), std::min(2.f, trim_adjust));
   trim -= 2.f * tf_estimate;
-  if (equiv_rate >= 64000) {
+  if (equiv_rate >= 64000 && !searched) {
     trim += (1.f);
   }
   return std::clamp(static_cast<int>(std::floor(.5f + trim)), 0, 10);
@@ -10771,6 +10771,7 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
     clt_compute_allocation<true>(start, end, offsets.data(), cap.data(), trim, &intensity, &dual, bytes, isTransient, &reserve, &rest, bits.data(), fine.data(), priority.data(), C, LM, &trial, st->lastCodedBands, signal_bandwidth, nullptr, error, &trial_split);
     shapes.losses(X, bandE, end, trial_split.coded, dual, bits, fine, err);
   };
+  const bool search_tilt = st->complexity >= 8 && C == 2 && LM == 3 && shared_stereo && !silence && effectiveBytes >= 100 && effectiveBytes < 300 && vbr_rate > 0 && st->constrained_vbr;
   for (int energy_round = 0; energy_round < 2; ++energy_round) {
     if (energy_round == 0)
       tilted_trim = -1;
@@ -10849,14 +10850,14 @@ static int celt_encode_with_ec(CeltEncoderInternal* st, const opus_res* pcm, int
         if (analyzed_alloc_trim < 0) {
           const bool low_step = offsets[0] > 0 && effectiveBytes < 112 && celt_low_band_steps(st, C, isTransient, effectiveBytes, LM) == 1;
           analyzed_stereo_saving = st->stereo_saving;
-          analyzed_alloc_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &analyzed_stereo_saving, st->intensity, equiv_rate, tf_estimate, low_step);
+          analyzed_alloc_trim = alloc_trim_analysis_value(X, bandLogE, end, LM, C, N, &analyzed_stereo_saving, st->intensity, equiv_rate, tf_estimate, low_step, search_tilt);
         }
         st->stereo_saving = analyzed_stereo_saving;
         const int lowest_trim = opposed_peak && dual_stereo && !isTransient && offsets[analyzed_intensity] ? 4 : 0;
         alloc_trim = std::max(lowest_trim, analyzed_alloc_trim);
         if (tilted_trim >= 0) {
           alloc_trim = std::max(lowest_trim, tilted_trim);
-        } else if (st->complexity >= 8 && C == 2 && LM == 3 && shared_stereo && !silence && effectiveBytes >= 100 && effectiveBytes < 300 && vbr_rate > 0 && st->constrained_vbr) {
+        } else if (search_tilt) {
           const celt_tilt_model tilt{bandE, end};
           const auto expected_bytes = [&](opus_int32 used) {
             const int min_allowed = ((used + funded_rounding_frac + total_boost + 63) >> 6) + 2;
