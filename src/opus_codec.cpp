@@ -8905,7 +8905,9 @@ static inline bool celt_steady_stereo_vbr(const CeltEncoderInternal* st, int C, 
 static inline int celt_low_band_steps(const CeltEncoderInternal* st, int C, bool transient, int bytes, int LM) noexcept {
   if (celt_steady_stereo_vbr(st, C, transient, bytes) && LM >= 2)
     return LM == 3 ? (bytes < 130 ? 3 : 2) : (bytes < 80 ? 1 : 2);
-  return !transient && LM == 3 && bytes >= 56 && bytes < 160;
+  if (transient || LM != 3 || bytes < 56 || bytes >= 160)
+    return 0;
+  return C == 2 && bytes >= 130 ? 2 : 1;
 }
 
 static float celt_sparse_upper_bands(const celt_glog* level, int end) noexcept {
